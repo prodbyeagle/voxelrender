@@ -56,12 +56,13 @@ selectors! {
     make_key_and_order_front = "makeKeyAndOrderFront:";
     occlusion_state = "occlusionState";
     set_accepts_mouse_moved_events = "setAcceptsMouseMovedEvents:";
+    set_collection_behavior = "setCollectionBehavior:";
     set_content_size = "setContentSize:";
     set_layer = "setLayer:";
     set_released_when_closed = "setReleasedWhenClosed:";
     set_title = "setTitle:";
     set_wants_layer = "setWantsLayer:";
-    window_number = "windowNumber";
+    toggle_full_screen = "toggleFullScreen:";
 
     // NSEvent
     button_number = "buttonNumber";
@@ -80,40 +81,93 @@ selectors! {
     set_device = "setDevice:";
     set_display_sync_enabled = "setDisplaySyncEnabled:";
     set_drawable_size = "setDrawableSize:";
+    set_framebuffer_only = "setFramebufferOnly:";
     texture = "texture";
 
     // MTLDevice
     name = "name";
+    new_buffer_with_bytes = "newBufferWithBytes:length:options:";
+    new_buffer_with_length = "newBufferWithLength:options:";
     new_command_queue = "newCommandQueue";
+    new_compute_pipeline = "newComputePipelineStateWithFunction:error:";
+    new_library_with_source = "newLibraryWithSource:options:error:";
     new_texture = "newTextureWithDescriptor:";
     supports_raytracing = "supportsRaytracing";
 
-    // MTLCommandQueue, MTLCommandBuffer, encoders
+    // MTLCompileOptions, MTLLibrary, MTLComputePipelineState
+    max_threads_per_group = "maxTotalThreadsPerThreadgroup";
+    new_function_with_name = "newFunctionWithName:";
+    set_math_mode = "setMathMode:";
+    thread_execution_width = "threadExecutionWidth";
+
+    // MTLCommandQueue, MTLCommandBuffer, MTLComputeCommandEncoder
     command_buffer = "commandBuffer";
-    command_queue = "commandQueue";
     commit = "commit";
+    compute_command_encoder = "computeCommandEncoder";
+    dispatch_threads = "dispatchThreads:threadsPerThreadgroup:";
+    draw_primitives = "drawPrimitives:vertexStart:vertexCount:instanceCount:";
     end_encoding = "endEncoding";
     error = "error";
     gpu_end_time = "GPUEndTime";
     gpu_start_time = "GPUStartTime";
     present_drawable = "presentDrawable:";
+    set_buffer = "setBuffer:offset:atIndex:";
+    set_bytes = "setBytes:length:atIndex:";
+    set_pipeline = "setComputePipelineState:";
     render_command_encoder = "renderCommandEncoderWithDescriptor:";
+    set_fragment_texture = "setFragmentTexture:atIndex:";
+    set_render_pipeline = "setRenderPipelineState:";
+    set_vertex_buffer = "setVertexBuffer:offset:atIndex:";
+    set_vertex_bytes = "setVertexBytes:length:atIndex:";
+    set_texture = "setTexture:atIndex:";
     status = "status";
     wait_until_completed = "waitUntilCompleted";
 
-    // MTLRenderPassDescriptor
-    color_attachments = "colorAttachments";
-    object_at_indexed_subscript = "objectAtIndexedSubscript:";
-    render_pass_descriptor = "renderPassDescriptor";
-    set_clear_color = "setClearColor:";
-    set_load_action = "setLoadAction:";
-    set_store_action = "setStoreAction:";
-    set_texture = "setTexture:";
-
-    // MTLTexture and MTLTextureDescriptor
+    // MTLBuffer, MTLTexture, MTLTextureDescriptor
+    contents = "contents";
+    replace_region = "replaceRegion:mipmapLevel:withBytes:bytesPerRow:";
     get_bytes = "getBytes:bytesPerRow:fromRegion:mipmapLevel:";
+    pixel_format = "pixelFormat";
     set_pixel_format = "setPixelFormat:";
     set_storage_mode = "setStorageMode:";
     set_usage = "setUsage:";
     texture_2d_descriptor = "texture2DDescriptorWithPixelFormat:width:height:mipmapped:";
+    texture_height = "height";
+    texture_width = "width";
+
+    // MTLRenderPipelineDescriptor, MTLRenderPassDescriptor and their attachments
+    color_attachments = "colorAttachments";
+    new_render_pipeline = "newRenderPipelineStateWithDescriptor:error:";
+    object_at_indexed_subscript = "objectAtIndexedSubscript:";
+    render_pass_descriptor = "renderPassDescriptor";
+    set_attachment_texture = "setTexture:";
+    set_blending_enabled = "setBlendingEnabled:";
+    set_destination_alpha_blend_factor = "setDestinationAlphaBlendFactor:";
+    set_destination_rgb_blend_factor = "setDestinationRGBBlendFactor:";
+    set_fragment_function = "setFragmentFunction:";
+    set_load_action = "setLoadAction:";
+    set_store_action = "setStoreAction:";
+    set_vertex_function = "setVertexFunction:";
+
+    // MTLFXTemporalScalerDescriptor and MTLFXTemporalScaler
+    encode_to_command_buffer = "encodeToCommandBuffer:";
+    new_temporal_scaler = "newTemporalScalerWithDevice:";
+    set_auto_exposure_enabled = "setAutoExposureEnabled:";
+    set_color_texture = "setColorTexture:";
+    set_color_texture_format = "setColorTextureFormat:";
+    set_depth_reversed = "setDepthReversed:";
+    set_depth_texture = "setDepthTexture:";
+    set_depth_texture_format = "setDepthTextureFormat:";
+    set_input_height = "setInputHeight:";
+    set_input_width = "setInputWidth:";
+    set_jitter_offset_x = "setJitterOffsetX:";
+    set_jitter_offset_y = "setJitterOffsetY:";
+    set_motion_texture = "setMotionTexture:";
+    set_motion_texture_format = "setMotionTextureFormat:";
+    set_output_height = "setOutputHeight:";
+    set_output_texture = "setOutputTexture:";
+    set_output_texture_format = "setOutputTextureFormat:";
+    set_output_width = "setOutputWidth:";
+    set_reset = "setReset:";
+    supports_device = "supportsDevice:";
 }

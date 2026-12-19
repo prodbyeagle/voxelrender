@@ -8,7 +8,10 @@ const ACTIVATION_POLICY_REGULAR: isize = 0;
 const BACKING_STORE_BUFFERED: usize = 2;
 /// Titled, closable, miniaturizable, resizable.
 const STYLE_MASK: usize = 0b1111;
+/// Gives the window its own space when the green button is clicked.
+const FULL_SCREEN_PRIMARY: usize = 1 << 7;
 const OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
+const MODIFIER_SHIFT: usize = 1 << 17;
 const MODIFIER_COMMAND: usize = 1 << 20;
 /// Clicks this close to the edge, in points, resize the window instead of capturing the mouse.
 const RESIZE_MARGIN: f64 = 6.0;
@@ -23,6 +26,7 @@ mod event {
     pub const RIGHT_DRAGGED: usize = 7;
     pub const KEY_DOWN: usize = 10;
     pub const KEY_UP: usize = 11;
+    pub const FLAGS_CHANGED: usize = 12;
     pub const SCROLL: usize = 22;
     pub const OTHER_DOWN: usize = 25;
     pub const OTHER_UP: usize = 26;
@@ -35,6 +39,8 @@ pub struct Window {
     view: Obj,
     captured: bool,
     quit: bool,
+    /// Whether clicks capture the mouse.
+    pub captures_clicks: bool,
 }
 
 impl Window {
@@ -61,6 +67,8 @@ impl Window {
             msg![window.id(), sel::set_released_when_closed(), false => bool; ()];
             msg![window.id(), sel::set_accepts_mouse_moved_events(), true => bool; ()];
 
+            msg![window.id(), sel::set_collection_behavior(), FULL_SCREEN_PRIMARY => usize; ()];
+
             let view = Obj::retain(msg![window.id(), sel::content_view(); Id]).expect("no view");
             // Layer first, then wantsLayer: this order makes the view host our layer.
             msg![view.id(), sel::set_layer(), layer.id() => Id; ()];
@@ -72,6 +80,7 @@ impl Window {
                 view,
                 captured: false,
                 quit: false,
+                captures_clicks: true,
             };
             this.set_title(title);
             msg![this.window.id(), sel::center(); ()];
@@ -85,14 +94,20 @@ impl Window {
         unsafe { msg![self.window.id(), sel::set_title(), nsstring(title).id() => Id; ()] }
     }
 
+    /// Makes the next [`Window::pump`] return false.
+    pub fn close(&mut self) {
+        self.quit = true;
+    }
+
+    pub fn toggle_full_screen(&self) {
+        unsafe {
+            msg![self.window.id(), sel::toggle_full_screen(), std::ptr::null_mut() => Id; ()];
+        }
+    }
+
     pub fn set_content_size(&self, width: f64, height: f64) {
         let size = Size { width, height };
         unsafe { msg![self.window.id(), sel::set_content_size(), size => Size; ()] }
-    }
-
-    /// The window server's ID, as used by `screencapture -l`.
-    pub fn number(&self) -> isize {
-        unsafe { msg![self.window.id(), sel::window_number(); isize] }
     }
 
     /// Content size in pixels, and pixels per point.
@@ -106,6 +121,11 @@ impl Window {
 
     fn content_size(&self) -> Size {
         unsafe { msg![self.view.id(), sel::bounds(); Rect].size }
+    }
+
+    /// Whether the mouse is captured and steers the camera.
+    pub fn is_captured(&self) -> bool {
+        self.captured
     }
 
     /// Whether any part of the window is on screen.
@@ -137,13 +157,6 @@ impl Window {
                 self.set_captured(false);
             }
         }
-        if input.pressed(key::ESCAPE) {
-            if self.captured {
-                self.set_captured(false);
-            } else {
-                self.quit = true;
-            }
-        }
         !self.quit && !self.was_closed()
     }
 
@@ -163,10 +176,15 @@ impl Window {
                     // AppKit beeps at key-downs that no view handles.
                     return false;
                 }
+                event::FLAGS_CHANGED => {
+                    let flags = msg![event, sel::modifier_flags(); usize];
+                    input.set_key(key::SHIFT, flags & MODIFIER_SHIFT != 0);
+                }
                 event::LEFT_DOWN | event::RIGHT_DOWN | event::OTHER_DOWN => {
                     if self.captured || self.hits_content(event) {
                         input.set_button(msg![event, sel::button_number(); isize] as usize, true);
-                        if kind == event::LEFT_DOWN {
+                        self.record_cursor(event, input);
+                        if kind == event::LEFT_DOWN && self.captures_clicks {
                             self.set_captured(true);
                         }
                     }
@@ -178,6 +196,7 @@ impl Window {
                 | event::LEFT_DRAGGED
                 | event::RIGHT_DRAGGED
                 | event::OTHER_DRAGGED => {
+                    self.record_cursor(event, input);
                     input.mouse_delta.0 += msg![event, sel::delta_x(); f64];
                     input.mouse_delta.1 += msg![event, sel::delta_y(); f64];
                 }
@@ -186,6 +205,12 @@ impl Window {
             }
             true
         }
+    }
+
+    unsafe fn record_cursor(&self, event: Id, input: &mut Input) {
+        // AppKit counts up from the bottom.
+        let Point { x, y } = unsafe { msg![event, sel::location_in_window(); Point] };
+        input.cursor = (x, self.content_size().height - y);
     }
 
     unsafe fn hits_content(&self, event: Id) -> bool {
@@ -199,7 +224,7 @@ impl Window {
     }
 
     /// Hides the cursor and pins it in place, leaving only relative movement.
-    fn set_captured(&mut self, captured: bool) {
+    pub fn set_captured(&mut self, captured: bool) {
         if self.captured == captured {
             return;
         }

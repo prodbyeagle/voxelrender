@@ -172,9 +172,9 @@ mod tests {
 
     #[test]
     #[cfg(debug_assertions)]
-    #[should_panic(expected = "does not respond to commandQueue")]
+    #[should_panic(expected = "does not respond to newCommandQueue")]
     fn unknown_selectors_panic_in_debug() {
         let string = nsstring("not a device");
-        unsafe { msg![string.id(), sel::command_queue(); Id] };
+        unsafe { msg![string.id(), sel::new_command_queue(); Id] };
     }
 }

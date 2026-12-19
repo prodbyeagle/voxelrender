@@ -2,4 +2,29 @@
 
 # voxelrender
 
+Brickstorm, a path-traced voxel renderer in Rust for Macs with Apple silicon. It has no dependencies: not one crate, only macOS's own frameworks. [PLAN.md](PLAN.md) covers the design and what comes next.
+
+```
+cargo run --release
+```
+
+| Input | Action |
+|---|---|
+| Click, then mouse | Look around |
+| W A S D, Space, C | Fly, up, down |
+| Shift | Fly faster |
+| Tab | Settings: time of day, weather, light, quality |
+| F | Full screen |
+| H | Toggle the statistics |
+| P | Save a screenshot |
+| Esc | Release the mouse, then quit |
+
+Settings are saved to `brickstorm.cfg` when the menu closes. For the highest frame rate, set Beleuchtung to Einfach, Auflösung to 40 % and turn VSync off. Shaders in `crates/bs-render/shaders` reload as you save them. Run `scripts/check.sh` before committing.
+
+To render an image without opening a window:
+
+```
+cargo run --release -- --screenshot out.png --size 1920x1080
+```
+
 Created in [T3 Code](https://t3.codes).

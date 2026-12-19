@@ -7,8 +7,12 @@ name = "bs-app"
 version = "0.1.0"
 dependencies = [
  "bs-core",
+ "bs-gen",
  "bs-gpu",
+ "bs-render",
  "bs-sys",
+ "bs-ui",
+ "bs-world",
 ]
 
 [[package]]
@@ -16,12 +20,48 @@ name = "bs-core"
 version = "0.1.0"
 
 [[package]]
+name = "bs-gen"
+version = "0.1.0"
+dependencies = [
+ "bs-core",
+ "bs-world",
+]
+
+[[package]]
 name = "bs-gpu"
 version = "0.1.0"
 dependencies = [
+ "bs-core",
  "bs-sys",
+]
+
+[[package]]
+name = "bs-render"
+version = "0.1.0"
+dependencies = [
+ "bs-core",
+ "bs-gen",
+ "bs-gpu",
+ "bs-sys",
+ "bs-world",
 ]
 
 [[package]]
 name = "bs-sys"
 version = "0.1.0"
+
+[[package]]
+name = "bs-ui"
+version = "0.1.0"
+dependencies = [
+ "bs-core",
+ "bs-gpu",
+ "bs-sys",
+]
+
+[[package]]
+name = "bs-world"
+version = "0.1.0"
+dependencies = [
+ "bs-core",
+]

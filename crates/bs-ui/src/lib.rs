@@ -1,0 +1,21 @@
+//! A small user interface toolkit: text in the system font, panels, sliders, switches.
+//!
+//! It knows nothing about the game. Interfaces are rebuilt from scratch every frame: call a
+//! function per control, and it draws the control and changes the value it was given.
+//!
+//! ```ignore
+//! ui.begin(input, scale, seconds);
+//! ui.panel("Settings", area, |ui| {
+//!     ui.slider(&Slider { label: "Volume", text: "50 %", range: (0.0, 1.0), step: 0.1 }, &mut volume);
+//! });
+//! ui.render(&mut commands, &target);
+//! ```
+
+mod painter;
+mod text;
+pub mod theme;
+mod widgets;
+
+pub use painter::{Align, Color, Fill, Painter, Rect, Vec2};
+pub use text::Style;
+pub use widgets::{Input, Slider, Ui};

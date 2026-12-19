@@ -1,0 +1,307 @@
+//! Checks the GPU tracer against the CPU, and the fast lighting against brute force.
+
+use bs_core::{Config, Pod, Vec3, math::vec3};
+use bs_gen::{Builder, Focus};
+use bs_gpu::{Device, Math, Queue, Texture};
+use bs_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
+use bs_sys::AutoreleasePool;
+use bs_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
+use bs_world::{cell_index, materials, measure_empty_space};
+
+const RAYS: usize = 20_000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Ray {
+    origin: [f32; 3],
+    direction: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct ProbeHit {
+    t: f32,
+    material: u32,
+    face: u32,
+    level: u32,
+    voxel: [i32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Probe {
+    rings: [RingView; RING_LEVELS],
+    coarsen: [f32; 4],
+}
+
+unsafe impl Pod for Ray {}
+unsafe impl Pod for ProbeHit {}
+unsafe impl Pod for Probe {}
+
+/// Xorshift, returning values in 0..1.
+fn random(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state >> 8) as f32 / (1 << 24) as f32
+}
+
+#[test]
+fn gpu_and_cpu_tracers_agree() {
+    let _pool = AutoreleasePool::new();
+    let device = Device::system_default().expect("no Metal device");
+    let focus = [40, 120, -60];
+    let (mut world, mut rings) = (World::default(), Rings::new(&device));
+    let mut builder = Builder::new(1, 8);
+    let viewer = Focus {
+        position: focus,
+        velocity: [0; 3],
+    };
+    while let Some(update) = builder.advance(viewer) {
+        world.apply(&update);
+        rings.apply(update);
+        builder.release(rings.retire_all());
+    }
+
+    let mut seed = 0x1234_5678;
+    let mut point = |size: f32, height: f32| {
+        let mut next = || random(&mut seed) * 2.0 - 1.0;
+        vec3(next() * size, next() * size * height, next() * size)
+    };
+    // Some rays start far from the center, in coarse rings.
+    let rays: Vec<Ray> = (0..RAYS)
+        .map(|i| Ray {
+            origin: point([100.0, 900.0, 20_000.0][i % 3], 0.4).to_array(),
+            direction: point(1.0, 1.0).normalized().to_array(),
+        })
+        .collect();
+    let library = compile_embedded(&device, Math::Safe).unwrap();
+    let pipeline = library.pipeline("probe").unwrap();
+    let ray_buffer = device.new_buffer(&rays);
+
+    for coarsen in [0.0, 50.0] {
+        let hits = device.new_zeroed_buffer(RAYS * size_of::<ProbeHit>());
+        let buffers = [&rings.cells, &rings.bricks, &ray_buffer, &hits];
+        let constants = Probe {
+            rings: rings.views(focus, RING_LEVELS),
+            coarsen: [coarsen; 4],
+        };
+        let mut commands = device.new_queue().new_commands();
+        commands.dispatch(&pipeline, (RAYS, 1), &buffers, &[], &constants);
+        commands.commit().wait().unwrap();
+
+        let (mut hit_count, mut different) = (0, 0);
+        for (ray, gpu) in rays.iter().zip(hits.read::<ProbeHit>()) {
+            let [origin, direction] = [ray.origin, ray.direction].map(|[x, y, z]| Vec3 { x, y, z });
+            let gpu = (gpu.material != 0).then_some(Hit {
+                t: gpu.t,
+                level: gpu.level,
+                voxel: gpu.voxel,
+                material: gpu.material as u16,
+                face: gpu.face,
+            });
+            let cpu = trace(&world, focus, origin, direction, coarsen);
+            hit_count += usize::from(cpu.is_some());
+            let same = match (cpu, gpu) {
+                (Some(cpu), Some(gpu)) => {
+                    let close = (cpu.t - gpu.t).abs() <= 1e-3 * cpu.t.max(1.0);
+                    close && Hit { t: 0.0, ..cpu } == Hit { t: 0.0, ..gpu }
+                }
+                _ => cpu == gpu,
+            };
+            different += usize::from(!same);
+        }
+        println!("coarsen {coarsen}: {hit_count} hits, {different} differ");
+        assert!(hit_count > RAYS / 4, "{hit_count} hits test little");
+        // The two skip empty space in different steps. Where a ray grazes an edge, rounding may
+        // then decide differently.
+        assert!(different <= RAYS / 2000, "{different} rays differ");
+    }
+}
+
+/// A world with a camera in it, and an image to render to.
+struct Scene {
+    device: Device,
+    queue: Queue,
+    rings: Vec<RingUpdate>,
+    camera: Camera,
+    output: Texture,
+}
+
+impl Scene {
+    fn new(rings: Vec<RingUpdate>, camera: Camera) -> Self {
+        let device = Device::system_default().expect("no Metal device");
+        Self {
+            rings,
+            queue: device.new_queue(),
+            camera,
+            output: device.new_readable_texture(640, 360),
+            device,
+        }
+    }
+
+    /// Renders one frame per camera and returns the last image.
+    fn render(
+        &self,
+        config: &Config,
+        lighting: Lighting,
+        cameras: impl Iterator<Item = Camera>,
+    ) -> Vec<[u8; 4]> {
+        let mut renderer = Renderer::new(&self.device).unwrap();
+        for ring in &self.rings {
+            renderer.apply_now(ring.clone());
+        }
+        for camera in cameras {
+            let _pool = AutoreleasePool::new();
+            let mut commands = self.queue.new_commands();
+            renderer.draw(&mut commands, config, lighting, &camera, &self.output);
+            commands.commit().wait().unwrap();
+        }
+        self.output.read()
+    }
+
+    fn render_resting(&self, lighting: Lighting, frames: usize) -> Vec<[u8; 4]> {
+        let cameras = std::iter::repeat_n(self.camera, frames);
+        self.render(&native(), lighting, cameras)
+    }
+}
+
+/// Settings that trace every pixel of the output, without upscaling.
+fn native() -> Config {
+    Config {
+        render_scale: 1.0,
+        metalfx: 0.0,
+        ..Config::default()
+    }
+}
+
+/// Mean absolute difference per channel, out of 255.
+fn difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
+    let pairs = a.as_flattened().iter().zip(b.as_flattened());
+    pairs.map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / (a.len() * 3) as f64
+}
+
+fn meadow() -> Scene {
+    let camera = Camera {
+        position: [136.0, 420.0, -1478.0],
+        yaw: -2.0,
+        pitch: -0.3,
+        fov: 1.2,
+    };
+    let focus = Focus {
+        position: camera.voxel(),
+        velocity: [0; 3],
+    };
+    let mut builder = Builder::new(1, 8);
+    // Only the last version of each ring matters.
+    let mut rings: Vec<Option<RingUpdate>> = vec![None; RING_LEVELS];
+    while let Some(mut update) = builder.advance(focus) {
+        let level = update.level;
+        if let Some(old) = rings[level].take() {
+            update.bricks.splice(0..0, old.bricks);
+        }
+        rings[level] = Some(update);
+    }
+    Scene::new(rings.into_iter().flatten().collect(), camera)
+}
+
+#[test]
+fn outdoor_light_matches_brute_force() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    let truth = scene.render_resting(Lighting::Reference, 400);
+    let error = difference(&scene.render_resting(Lighting::Path, 60), &truth);
+    let average = truth
+        .as_flattened()
+        .iter()
+        .map(|c| f64::from(*c))
+        .sum::<f64>()
+        / truth.as_flattened().len() as f64;
+    println!("outdoors: {error:.2}, average brightness {average:.0}");
+    // All black or all sky would be easy to match.
+    assert!((60.0..180.0).contains(&average));
+    assert!(error < 4.0, "the light is off by {error}");
+}
+
+/// A wrong sign in the motion or the shift of a frame would blur the image.
+#[test]
+fn upscaling_beats_stretching() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    let small = |metalfx| Config {
+        render_scale: 0.5,
+        metalfx,
+        ..Config::default()
+    };
+    for speed in [0.0, 0.4] {
+        let path = || {
+            (0..60).rev().map(|i| {
+                let mut camera = scene.camera;
+                camera.move_by(vec3(i as f32 * speed, 0.0, i as f32 * -speed));
+                camera.turn(i as f32 * speed * 0.004, 0.0);
+                camera
+            })
+        };
+        let truth = scene.render(&native(), Lighting::Path, path());
+        let [stretched, upscaled] = [0.0, 1.0].map(|metalfx| {
+            difference(
+                &scene.render(&small(metalfx), Lighting::Path, path()),
+                &truth,
+            )
+        });
+        println!("speed {speed}: stretched {stretched:.2}, upscaled {upscaled:.2}");
+        let goal = if speed == 0.0 { 0.9 } else { 1.0 };
+        assert!(upscaled < stretched * goal, "{upscaled} vs {stretched}");
+    }
+}
+
+/// A closed room lit by one glowing brick: hard to render, as few paths find the light.
+fn dark_room() -> Scene {
+    const N: usize = RING_CELLS;
+    let mut cells = vec![Cell::EMPTY; N.pow(3)];
+    for (x, y, z) in (0..8).flat_map(|x| (0..6).flat_map(move |y| (0..8).map(move |z| (x, y, z)))) {
+        let wall = [x, z].iter().any(|c| [0, 7].contains(c)) || [0, 5].contains(&y);
+        let material = match (x, y, z) {
+            (5, 4, 2) => materials::CRYSTAL,
+            (3, 1, 2) => materials::WOOD,
+            _ if wall => materials::STONE,
+            _ => materials::AIR,
+        };
+        cells[cell_index([x + N / 2, y + N / 2, z + N / 2])] = Cell::uniform(material);
+    }
+    measure_empty_space(&mut cells);
+    let ring = RingUpdate {
+        level: 0,
+        origin: [-((N * BRICK_SIZE / 2) as i32); 3],
+        filled: [[0; 3], [N as i32; 3]],
+        cells,
+        bricks: Vec::new(),
+        freed: Vec::new(),
+    };
+    let camera = Camera {
+        position: [32.0, 26.0, 52.0],
+        yaw: 0.0,
+        pitch: -0.1,
+        fov: 1.2,
+    };
+    Scene::new(vec![ring], camera)
+}
+
+#[test]
+fn caves_are_smooth_in_motion() {
+    let _pool = AutoreleasePool::new();
+    let scene = dark_room();
+    let path = (0..60).rev().map(|i| {
+        let back = i as f32;
+        let mut camera = scene.camera;
+        camera.move_by(vec3(back * 0.2, back * 0.1, back * -0.3));
+        camera.turn(back * 0.012, 0.0);
+        camera
+    });
+    let truth = scene.render_resting(Lighting::Reference, 4000);
+    let brute_force = difference(&scene.render_resting(Lighting::Reference, 60), &truth);
+    let moving = difference(&scene.render(&native(), Lighting::Path, path), &truth);
+    println!("moving {moving:.2}, brute force with as many frames at rest {brute_force:.2}");
+    assert!(moving < 9.0, "the light is off by {moving}");
+    assert!(moving < brute_force, "the cache does not help");
+}

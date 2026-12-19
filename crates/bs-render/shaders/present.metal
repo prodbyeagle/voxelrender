@@ -1,0 +1,148 @@
+// The last steps: combining light with surface color, then, after upscaling, mapping the result to
+// the display's range.
+
+struct Finish {
+    float4 grade; // x: exposure, y: saturation.
+};
+
+// Fitted ACES curve by Krzysztof Narkowicz.
+static float3 tonemap(float3 x) {
+    return saturate(x * (2.51 * x + 0.03) / (x * (2.43 * x + 0.59) + 0.14));
+}
+
+static float3 srgb(float3 c) {
+    return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);
+}
+
+// Light is known at every other pixel. Blends the closest ones that lie on the same surface.
+static float3 spread_light(Cache cache, World world, const device Material *materials,
+                           constant Frame &frame, texture2d<float, access::read> light,
+                           texture2d<uint, access::read> surfaces, uint2 pixel, Surface surface,
+                           float3 position) {
+    float3 n = face_normal(surface.face);
+    float tolerance = plane_tolerance(surface.t);
+    bool mirrors = materials[surface.material].reflectance > 0.0;
+    int2 size = int2(light.get_width(), light.get_height());
+    int2 corner = int2(pixel / 2);
+    float2 f = float2(pixel % 2) * 0.5;
+    float3 sum = 0.0;
+    float total = 0.0;
+    // The four around the pixel usually do. Otherwise look one further.
+    for (int ring = 0; ring < 2 && total == 0.0; ring++) {
+        for (int y = -ring; y <= 1 + ring; y++) {
+            for (int x = -ring; x <= 1 + ring; x++) {
+                int2 tap = corner + int2(x, y);
+                float2 distance = abs(float2(x, y) - f);
+                float weight = ring == 0 ? (1.0 - distance.x) * (1.0 - distance.y)
+                                         : 1.0 / (1.0 + dot(distance, distance));
+                if (weight <= 0.0 || any(tap < 0) || any(tap >= size)) continue;
+                Surface other = unpack_surface(surfaces.read(uint2(tap)).xy);
+                if (other.material == 0 || other.face != surface.face) continue;
+                if ((materials[other.material].reflectance > 0.0) != mirrors) continue;
+                float3 place =
+                    surface_position(frame.camera, pixel_uv(uint2(tap) * 2, frame), other.t);
+                if (abs(dot(place - position, n)) > tolerance) continue;
+                sum += light.read(uint2(tap)).rgb * weight;
+                total += weight;
+            }
+        }
+    }
+    if (total > 0.0) return sum / total;
+    // A detail too small for the half resolution, like the side of a distant step. Use what lies
+    // right next to it, whichever way it faces, made darker or brighter like the cache says.
+    float4 cached = 0.0;
+    float open = 1.0;
+    if (frame.mode != MODE_SIMPLE) {
+        uint seed = hash(int3(position * 64.0)) + frame.index;
+        cached = cached_light(cache, world, surface.level, position, surface.face, open, seed);
+    }
+    float facing = max(dot(n, frame.light.sun.xyz), 0.0);
+    if (any(cached.rgb > 0.0)) {
+        return cached.rgb * mix(NEAR_SHADE, 1.0, open)
+            + frame.light.sunlight.rgb * facing * cached.w;
+    }
+    for (int i = 0; i < 4; i++) {
+        uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
+        float3 place = surface_position(frame.camera, pixel_uv(tap * 2, frame),
+                                        unpack_surface(surfaces.read(tap).xy).t);
+        if (distance(place, position) > 4.0 * float(1 << surface.level)) continue;
+        sum += light.read(tap).rgb;
+        total += 1.0;
+    }
+    return total > 0.0 ? sum / total * 0.7 : ambient(n, frame.light) * 0.5;
+}
+
+static float stars(float3 d) {
+    float3 p = d * 220.0;
+    int3 cell = int3(floor(p));
+    uint h = hash(cell);
+    if (h % 90 != 0 || d.y < 0.0) return 0.0;
+    float3 center = float3(cell) + 0.5;
+    return saturate(1.0 - length(p - center) * 2.2) * (0.3 + float(h >> 24) / 255.0);
+}
+
+// Writes the finished color of every traced pixel, with the depth and motion that the upscaler
+// needs to match it with past frames.
+kernel void compose(const device Material *materials [[buffer(0)]],
+                    device atomic_uint *keys [[buffer(1)]],
+                    device Patch *patches [[buffer(2)]],
+                    constant Frame &frame [[buffer(3)]],
+                    texture2d<float, access::read> light [[texture(0)]],
+                    texture2d<uint, access::read> surfaces [[texture(1)]],
+                    texture2d<uint, access::read> half_surfaces [[texture(2)]],
+                    texture2d<float, access::write> colors [[texture(3)]],
+                    texture2d<float, access::write> depths [[texture(4)]],
+                    texture2d<float, access::write> motions [[texture(5)]],
+                    uint2 at [[thread_position_in_grid]]) {
+    World world = {nullptr, nullptr, frame.rings};
+    Cache cache = {keys, nullptr, patches};
+    constant Light &sky_light = frame.light;
+    float3 d = view_ray(frame.camera, pixel_uv(at, frame));
+    Surface surface = unpack_surface(surfaces.read(at).xy);
+    float3 color;
+    float t = 1e7;
+    if (surface.material == 0) {
+        color = sky(d, sky_light) + stars(d) * sky_light.zenith.w;
+        float off_center = length(cross(d, sky_light.sun.xyz));
+        if (dot(d, sky_light.sun.xyz) > 0.0 && off_center < sky_light.sun.w) {
+            color += sky_light.sunlight.rgb * 7.0;
+        }
+    } else {
+        t = surface.t;
+        float3 position = frame.camera.position.xyz + d * t;
+        float3 n = face_normal(surface.face);
+        color = spread_light(cache, world, materials, frame, light, half_surfaces, at, surface,
+                             position);
+        if (materials[surface.material].reflectance == 0.0) {
+            int3 voxel = int3(floor(voxel_position(world, surface.level, position, n)));
+            float3 albedo = voxel_albedo(materials, surface.material, world, surface.level, voxel);
+            color = albedo * (color + materials[surface.material].emission * sky_light.glow.w);
+        }
+        // The glow around the sun is mostly behind everything, not in front of it.
+        float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);
+        float3 air = mix(sky_light.horizon.rgb, sky_light.zenith.rgb, near_horizon)
+            + sky_light.glow.rgb * (0.12 * pow(saturate(dot(d, sky_light.sun.xyz)), 4.0));
+        color = mix(air, color, exp(-t * sky_light.sunlight.w));
+    }
+    colors.write(float4(min(color, 100.0), 1.0), at);
+    depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);
+    float2 here = float2(at) + 0.5 + frame.jitter.xy;
+    float2 before = project(frame.previous, frame.camera.position.xyz + d * t) * float2(frame.size);
+    motions.write(float4(before - here, 0.0, 0.0), at);
+}
+
+kernel void finish(constant Finish &constants [[buffer(0)]],
+                   texture2d<float, access::sample> image [[texture(0)]],
+                   texture2d<float, access::write> screen [[texture(1)]],
+                   uint2 at [[thread_position_in_grid]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 uv = (float2(at) + 0.5) / float2(screen.get_width(), screen.get_height());
+    float3 color = max(image.sample(smooth, uv).rgb, 0.0) * constants.grade.x;
+    color = max(mix(float3(luminance(color)), color, constants.grade.y), 0.0);
+    color = srgb(tonemap(color));
+
+    // Hide the steps between the 256 shades of the display, which show in smooth skies.
+    uint seed = at.x + at.y * 8192u;
+    color += (random(seed) - 0.5) / 255.0;
+    screen.write(float4(color, 1.0), at);
+}

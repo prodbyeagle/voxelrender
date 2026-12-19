@@ -1,0 +1,128 @@
+//! The world in GPU memory.
+
+use bs_core::Pod;
+use bs_gpu::{Buffer, Device};
+use bs_world::{Brick, Cell, CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RingUpdate};
+
+const CELLS: usize = RING_CELLS.pow(3);
+/// Room for new versions of rings while the GPU still reads the old ones.
+const SPARE_SLOTS: usize = 3;
+/// Frames until the GPU is certainly done with something. At most three are in flight.
+const RETIRE_FRAMES: u32 = 4;
+
+/// `Ring` in `shaders/common.metal`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct RingView {
+    origin: [i32; 4],
+    low: [f32; 4],
+    first: [i32; 4],
+    end: [i32; 4],
+}
+
+unsafe impl Pod for RingView {}
+
+pub struct Rings {
+    pub cells: Buffer,
+    pub bricks: Buffer,
+    loaded: [Option<Loaded>; RING_LEVELS],
+    free_slots: Vec<usize>,
+    retired: Vec<Retired>,
+    /// Brick slots that can be used again.
+    released: Vec<u32>,
+    frame: u32,
+}
+
+struct Loaded {
+    origin: [i32; 3],
+    filled: CellBox,
+    slot: usize,
+}
+
+struct Retired {
+    frame: u32,
+    slot: Option<usize>,
+    bricks: Vec<u32>,
+}
+
+impl Rings {
+    pub fn new(device: &Device) -> Self {
+        let slots = RING_LEVELS + SPARE_SLOTS;
+        Self {
+            cells: device.new_zeroed_buffer(slots * CELLS * size_of::<Cell>()),
+            // Memory that is never touched costs nothing.
+            bricks: device.new_zeroed_buffer(MAX_BRICKS * size_of::<Brick>()),
+            loaded: Default::default(),
+            free_slots: (0..slots).collect(),
+            retired: Vec::new(),
+            released: Vec::new(),
+            frame: 0,
+        }
+    }
+
+    pub fn has_room(&self) -> bool {
+        !self.free_slots.is_empty()
+    }
+
+    pub fn apply(&mut self, update: RingUpdate) {
+        let slot = self.free_slots.pop().expect("check has_room first");
+        self.cells.write(slot * CELLS, &update.cells);
+        for (index, brick) in &update.bricks {
+            self.bricks
+                .write(*index as usize, std::slice::from_ref(brick));
+        }
+        let new = Loaded {
+            origin: update.origin,
+            filled: update.filled,
+            slot,
+        };
+        let old = self.loaded[update.level].replace(new);
+        self.retired.push(Retired {
+            frame: self.frame,
+            slot: old.map(|old| old.slot),
+            bricks: update.freed,
+        });
+    }
+
+    /// Call once per frame. Returns brick slots that nothing uses anymore.
+    pub fn advance(&mut self) -> Vec<u32> {
+        self.frame = self.frame.wrapping_add(1);
+        for old in self
+            .retired
+            .extract_if(.., |old| self.frame.wrapping_sub(old.frame) > RETIRE_FRAMES)
+        {
+            self.free_slots.extend(old.slot);
+            self.released.extend(old.bricks);
+        }
+        std::mem::take(&mut self.released)
+    }
+
+    /// Reclaims everything that was replaced, without waiting. Only while the GPU is idle.
+    pub fn retire_all(&mut self) -> Vec<u32> {
+        for old in self.retired.drain(..) {
+            self.free_slots.extend(old.slot);
+            self.released.extend(old.bricks);
+        }
+        std::mem::take(&mut self.released)
+    }
+
+    /// The rings as shaders see them, without those past `levels`.
+    pub fn views(&self, base: [i32; 3], levels: usize) -> [RingView; RING_LEVELS] {
+        let last = self.loaded[..levels].iter().rposition(Option::is_some);
+        std::array::from_fn(|level| match &self.loaded[level] {
+            Some(ring) if level < levels => {
+                let low = |a: usize| (ring.origin[a] - base[a]) as f32;
+                let state = if last == Some(level) { 2.0 } else { 1.0 };
+                let [first, end] = ring.filled;
+                let extend = |v: [i32; 3], w| [v[0], v[1], v[2], w];
+                RingView {
+                    origin: extend(ring.origin, 0),
+                    low: [low(0), low(1), low(2), state],
+                    first: extend(first, (ring.slot * CELLS) as i32),
+                    end: extend(end, 0),
+                }
+            }
+            _ => RingView::default(),
+        })
+    }
+}

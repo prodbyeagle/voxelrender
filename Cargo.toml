@@ -12,9 +12,17 @@ publish = false
 [workspace.dependencies]
 bs-sys = { path = "crates/bs-sys" }
 bs-core = { path = "crates/bs-core" }
+bs-gen = { path = "crates/bs-gen" }
 bs-gpu = { path = "crates/bs-gpu" }
+bs-render = { path = "crates/bs-render" }
+bs-ui = { path = "crates/bs-ui" }
+bs-world = { path = "crates/bs-world" }
 
 [profile.release]
 lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
+
+# Generation is far too slow unoptimized. Debug assertions stay on.
+[profile.dev]
+opt-level = 3

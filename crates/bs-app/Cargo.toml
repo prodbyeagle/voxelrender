@@ -7,8 +7,12 @@ publish.workspace = true
 
 [dependencies]
 bs-core.workspace = true
+bs-gen.workspace = true
 bs-gpu.workspace = true
+bs-render.workspace = true
 bs-sys.workspace = true
+bs-ui.workspace = true
+bs-world.workspace = true
 
 [[bin]]
 name = "brickstorm"

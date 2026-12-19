@@ -1,6 +1,6 @@
 # Brickstorm: voxel renderer plan
 
-*Working name. Rust, Apple silicon, Metal, zero crates. Status: P0 and P1 built, 2026-12-19; next is P2.*
+*Working name. Rust, Apple silicon, Metal, zero crates. Status: P0 to P5 and P7 built, 2026-12-19. See section 11.*
 
 ## 1. North star
 
@@ -15,7 +15,7 @@ Fly across a procedurally generated world with a 3 km view radius, with 5 cm vox
 
 ## 3. Architecture
 
-Cargo workspace with nine local crates, none from crates.io. Each is created when a phase first needs it; so far `bs-sys`, `bs-core`, `bs-gpu` and `bs-app` exist.
+Cargo workspace with ten local crates, none from crates.io. Each is created when a phase first needs it; `bs-sim` and `bs-bench` do not exist yet.
 
 | Crate | Responsibility |
 |---|---|
@@ -25,6 +25,7 @@ Cargo workspace with nine local crates, none from crates.io. Each is created whe
 | `bs-gen` | Own noise (Perlin or OpenSimplex2-style), terrain, caves, ores, trees. |
 | `bs-gpu` | Metal wrapper: device, queues, shared buffers, textures, compute pipelines, acceleration structures, shared events. |
 | `bs-render` | Frame graph and passes: G-buffer, DDA reference, RT trace, accumulate, denoise, tonemap, overlay. |
+| `bs-ui` | Interface toolkit that knows nothing about the game: text in the system font (CoreText), panels, sliders, switches, drawn in one GPU call. |
 | `bs-sim` | GPU cellular automaton: sand, water, lava, temperature. |
 | `bs-app` | Binary: window, input, camera, game loop. `build.rs` compiles `.metal` to `.metallib` for release. |
 | `bs-bench` | Binaries for benchmarks and golden tests. |
@@ -38,7 +39,7 @@ camera (camera-relative f32)
  → one-bounce indirect (cosine-weighted, 1 spp)
  → temporal accumulate (reprojection; per-brick version stamps reject stale history)
  → À-trous denoise, 4–5 passes, guided by G-buffer
- → tonemap → overlay (bitmap font, GPU timings) → present
+ → tonemap → interface (`bs-ui`) → present
 ```
 
 ## 4. Decisions (defaults; change any of them)
@@ -49,8 +50,8 @@ camera (camera-relative f32)
    - One autorelease pool per frame. Without it, autoreleased objects leak.
    - No Objective-C blocks. If one is unavoidable, hand-build a no-capture global block literal.
    - No subclassing. The AppKit loop polls `nextEventMatchingMask:untilDate:inMode:dequeue:`, forwards events with `sendEvent:`, and treats a hidden window as a quit signal.
-3. **Shaders are MSL.** Dev builds compile source at runtime with `newLibraryWithSource:options:error:` and hot-reload on mtime change. Release builds run `xcrun metal` and `metallib` from `build.rs`.
-4. **Brick = 8³ voxels, 352 bytes.** 64 B occupancy bitmask, 256 B of 4-bit palette indices, 32 B per-brick palette of 16 × u16 material IDs. CPU chunks use the same paletted idea.
+3. **Shaders are MSL.** Dev builds compile source at runtime with `newLibraryWithSource:options:error:` and hot-reload on mtime change. Release builds embed the same source, which needs no build script and no Xcode.
+4. **Brick = 8³ voxels, 352 bytes.** 64 B occupancy bitmask, 256 B of 4-bit palette indices, 32 B per-brick palette of 16 × u16 material IDs. The CPU uses the same bricks, so there is no separate chunk format and nothing to convert. Empty cells store the distance to the nearest solid cell, which lets rays cross open space in one step.
 5. **Clipmap LOD.** Base voxel 5 cm, so a brick is 40 cm. Eight nested rings, each a 128³ brick-index grid (8 × 128³ × 4 B = 64 MB total). Each ring doubles voxel size. Ring k covers ±25.6 m × 2^k, so ring 7 reaches ±3.3 km with 6.4 m voxels at the horizon. Rings shift with toroidal addressing, so a shift only rewrites the index, never moves brick data. Each ring holds about 128² surface cells per layer, so memory follows visible surface, not view distance: a few hundred thousand resident bricks, about 100 MB.
 6. **Two tracers, one truth.**
    - **Reference:** compute DDA (Amanatides–Woo) over the clipmap. Slow and simple, and the oracle for every test.
@@ -80,7 +81,7 @@ Each phase ends in something you can see or measure.
 | **P7 Path tracing and denoise** | One sample per pixel, reprojection, À-trous denoise, sun and sky. | 1280×720 at 60 fps (v1 target), or a documented gap with a profile. |
 | **P8 Lights** | Emissive light list with uniform sampling first. | 500 emissive voxels in a cave; noise bounded; falloff correct. Stretch: ReSTIR DI (Bitterli et al. 2020). |
 | **P9 Simulation** | GPU cellular automaton for sand, water and lava with diffusing temperature. Lava emits light. Brush tool. Dirty-tile mask read back one frame late, then BLAS rebuilds for those tiles. | 720p at 60 fps target while water and lava change every frame in a 128³ region. |
-| **P10 Persistence and tools** | Region files with our compressor, undo, trace export, bitmap-font overlay. | Save and load round-trips byte-identical. Undo works for 100 edits. |
+| **P10 Persistence and tools** | Region files with our compressor, undo, trace export. | Save and load round-trips byte-identical. Undo works for 100 edits. |
 
 ★ First milestone that is a real voxel renderer.
 
@@ -132,7 +133,40 @@ Windows, Linux, Intel Macs, Vulkan, audio, networking, scripting languages, and 
 
 ## 11. Status
 
-- **P0:** done. `scripts/check.sh` runs formatting, clippy, tests, the release build and the zero-crate check.
-- **P1:** built. `leaks` found 0 leaks over 3,600 frames of constant resizing, and memory held at 25 MB over a 2-minute resize soak (shorter than the 10 minutes planned). Keyboard, mouse capture and closing the window still need a check by hand.
-- **Known limit:** AppKit blocks our loop while the user drags the window or its edges, so rendering pauses until they let go.
-- **Next:** P2, with runtime shader compilation, hot reload, a compute pass and PNG screenshots.
+| Phase | State |
+|---|---|
+| P0, P2, P3, P4 | Done. GPU and CPU tracers agree on 20,000 rays, also where rays switch to coarser voxels. |
+| P1 | Built. Full screen with F, settings with Tab. |
+| P5 | Built. The world is endless, with ten rings of detail reaching 13 km. |
+| P7 | Built, and since reworked around a light cache. |
+| P6 | Not started. Tracing uses compute shaders only, not the M5's ray tracing units. |
+
+**Where this differs from the plan above**
+
+- **Light cache (new).** Indirect light is stored in the world, in patches of 4³ voxels per face direction, and refined by a fixed 57,600 paths per frame. Caves are therefore smooth in motion, and the cost of bounced light hardly depends on the resolution. See `shaders/cache.metal`.
+- **Lighting is traced at half the resolution** of what is visible, and spread to pixels on the same surface.
+- **The interface** is its own crate, `bs-ui`, instead of a bitmap font in the renderer. What the menu and the statistics show is decided in `bs-app`.
+- **MetalFX** upscales from 60 % by default and smooths edges. Planned for P11.
+- **Rings are cubes that get rebuilt, not toroidal.** A ring starts as a small box around the viewer and grows outwards. The most urgent ring is built first, looking ahead in the direction of flight.
+- **Levels of detail blend.** Each pixel and frame switches levels at a slightly different distance.
+
+**Frame rates** in a 2560×1300 window, flying, vsync off:
+
+| Lighting | Resolution | Frame time (median) |
+|---|---|---|
+| Path tracing | 60 % | 8.4 ms |
+| Path tracing | 50 % | 6.4 ms |
+| Simple | 40 % | 4.2 ms |
+
+Before the rework, path tracing at 2560×1440 took 41 ms outdoors and 92 ms in caves.
+
+**Known limits**
+
+- With vsync on a 240 Hz display, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
+- Views from high up over forest are the slowest.
+- Blending levels of detail makes distant trees look slightly see-through while they change.
+- Simple lighting has no bounced light, so caves are too bright and lava does not light them.
+- AppKit blocks our loop while the user drags the window or its edges, so rendering pauses until they let go.
+- GPU timings drift by up to 2× with clock speed and other apps. Compare builds by alternating them, never one after the other.
+
+**Next:** P6 (hardware ray tracing) or MetalFX frame interpolation for higher frame rates, then P8 to P10.

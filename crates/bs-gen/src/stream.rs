@@ -1,0 +1,507 @@
+//! Keeps the rings centered on the viewer, generating what comes into range in the background.
+
+use crate::Terrain;
+use crate::terrain::TreeCache;
+use bs_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS};
+use bs_world::{CellBox, RingUpdate, Voxels, cell_index, measure_empty_space};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+const CELLS: i32 = RING_CELLS as i32;
+/// Rings move in steps of this many cells.
+const SHIFT_CELLS: i32 = 8;
+/// How far the viewer may be from a ring's center before it moves, in cells. More than half a
+/// step, so that walking back and forth across a line does not move the ring every time.
+const SLACK_CELLS: i32 = 6;
+/// A ring starts as a box of this many cells around the viewer, and then grows to its full size in
+/// steps. The first box takes a fraction of the time, and holds what matters most.
+const CORE_CELLS: i32 = 56;
+const GROW_CELLS: i32 = 12;
+/// A ring is no use once the viewer is this close to the end of what is filled, in cells.
+const MARGIN_CELLS: i32 = 10;
+/// Rings look this many seconds ahead, but no further than some cells.
+const LOOK_AHEAD: f32 = 0.35;
+const MAX_LEAD_CELLS: i32 = 8;
+/// Fine rings are not worth starting if the viewer flies out of them within this many seconds.
+const MIN_USE: f32 = 0.35;
+
+/// Where the viewer is, and where it is going, in voxels and voxels per second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Focus {
+    pub position: [i32; 3],
+    pub velocity: [i32; 3],
+}
+
+impl Focus {
+    fn speed(&self) -> f32 {
+        let fastest = self.velocity.iter().map(|v| v.abs()).max();
+        fastest.unwrap_or(0) as f32
+    }
+
+    /// The point a ring should be centered on.
+    fn target(&self, level: usize) -> [i32; 3] {
+        let limit = (MAX_LEAD_CELLS * BRICK_SIZE as i32) << level;
+        std::array::from_fn(|a| {
+            let lead = self.velocity[a] as f32 * LOOK_AHEAD;
+            self.position[a] + (lead as i32).clamp(-limit, limit)
+        })
+    }
+}
+
+struct Ring {
+    origin: [i32; 3],
+    filled: CellBox,
+    cells: Vec<Cell>,
+}
+
+impl Ring {
+    /// The cell a world position is in. May lie outside of the ring.
+    fn cell_at(&self, level: usize, position: [i32; 3]) -> [i32; 3] {
+        let size = (BRICK_SIZE as i32) << level;
+        std::array::from_fn(|a| (position[a] - self.origin[a]).div_euclid(size))
+    }
+
+    fn is_full(&self) -> bool {
+        self.filled == [[0; 3], [CELLS; 3]]
+    }
+}
+
+/// Builds rings, reusing what the last version of each already holds.
+pub struct Builder {
+    terrain: Terrain,
+    threads: usize,
+    rings: [Option<Ring>; RING_LEVELS],
+    /// Brick slots that were used before and are free again.
+    free: Vec<u32>,
+    /// Slots from here on were never used.
+    next: u32,
+}
+
+impl Builder {
+    pub fn new(seed: u32, threads: usize) -> Self {
+        Self {
+            terrain: Terrain::new(seed),
+            threads,
+            rings: Default::default(),
+            free: Vec::new(),
+            next: 0,
+        }
+    }
+
+    /// Takes back the slots of an update's `freed` list, once nothing reads them anymore.
+    pub fn release(&mut self, slots: Vec<u32>) {
+        self.free.extend(slots);
+    }
+
+    /// Does the most urgent piece of work, or returns `None` if every ring is as it should be.
+    pub fn advance(&mut self, focus: Focus) -> Option<RingUpdate> {
+        // First, rings the viewer is not inside of. From coarse to fine, as each one is a visible
+        // step up from the last.
+        for level in (0..RING_LEVELS).rev() {
+            if self.surrounds(level, focus.position) {
+                continue;
+            }
+            let core = (CORE_CELLS / 2 * BRICK_SIZE as i32) << level;
+            if self.rings[level].is_some() && core as f32 / focus.speed().max(1.0) < MIN_USE {
+                continue;
+            }
+            let half = CORE_CELLS / 2;
+            let core = [[CELLS / 2 - half; 3], [CELLS / 2 + half; 3]];
+            return Some(self.build(level, centered(level, focus.target(level)), core));
+        }
+        // Then the one that needs it most: rings that are off center, or not full yet.
+        let (level, _) = (0..RING_LEVELS)
+            .filter(|level| self.surrounds(*level, focus.position))
+            .map(|level| (level, self.urgency(level, focus)))
+            .filter(|(_, urgency)| *urgency >= 1.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        let ring = self.rings[level].as_ref().expect("the ring is loaded");
+        let origin = if self.off_center(level, focus) > SLACK_CELLS {
+            centered(level, focus.target(level))
+        } else {
+            ring.origin
+        };
+        // Keep what is there, and grow it by a step in every direction.
+        let cell_size = (BRICK_SIZE as i32) << level;
+        let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - ring.origin[a]) / cell_size);
+        let [low, high] = ring.filled;
+        let filled = [
+            std::array::from_fn(|a| (low[a] - moved[a] - GROW_CELLS).clamp(0, CELLS)),
+            std::array::from_fn(|a| (high[a] - moved[a] + GROW_CELLS).clamp(0, CELLS)),
+        ];
+        Some(self.build(level, origin, filled))
+    }
+
+    fn surrounds(&self, level: usize, position: [i32; 3]) -> bool {
+        self.rings[level].as_ref().is_some_and(|ring| {
+            let at = ring.cell_at(level, position);
+            let [low, high] = ring.filled;
+            (0..3).all(|a| at[a] >= low[a] + MARGIN_CELLS && at[a] < high[a] - MARGIN_CELLS)
+        })
+    }
+
+    /// Cells between a ring's center and where it should be.
+    fn off_center(&self, level: usize, focus: Focus) -> i32 {
+        let ring = self.rings[level].as_ref().expect("the ring is loaded");
+        let at = ring.cell_at(level, focus.target(level));
+        let distance = at.iter().map(|c| (c - CELLS / 2).abs()).max();
+        distance.unwrap_or(0)
+    }
+
+    /// Work with an urgency of less than 1 can wait.
+    fn urgency(&self, level: usize, focus: Focus) -> f32 {
+        let ring = self.rings[level].as_ref().expect("the ring is loaded");
+        let shift = self.off_center(level, focus) as f32 / (SLACK_CELLS + 1) as f32;
+        // Detail close to the viewer is easier to notice.
+        let growth = 1.4 - 0.04 * level as f32;
+        if ring.is_full() {
+            shift
+        } else {
+            shift.max(growth)
+        }
+    }
+
+    /// Builds a ring so that the given box is filled.
+    fn build(&mut self, level: usize, origin: [i32; 3], filled: CellBox) -> RingUpdate {
+        const N: usize = RING_CELLS;
+        let cell_size = (BRICK_SIZE as i32) << level;
+        let old = self.rings[level].take();
+        let terrain = &self.terrain;
+
+        // Each z slab is one job. Bricks are numbered afterwards, in order, so that the result
+        // does not depend on how the threads take turns.
+        let mut cells = vec![Cell::EMPTY; N * N * N];
+        let mut new_bricks: Vec<Vec<(usize, Brick)>> = (0..N).map(|_| Vec::new()).collect();
+        let jobs = cells.chunks_mut(N * N).zip(&mut new_bricks).enumerate();
+        let jobs = jobs.filter(|(z, _)| (filled[0][2]..filled[1][2]).contains(&(*z as i32)));
+        let jobs = Mutex::new(jobs);
+        thread::scope(|scope| {
+            for _ in 0..self.threads {
+                scope.spawn(|| {
+                    let mut trees = TreeCache::default();
+                    loop {
+                        let job = jobs.lock().expect("a generator thread panicked").next();
+                        let Some((z, (cells, bricks))) = job else {
+                            break;
+                        };
+                        let slab = Slab {
+                            level,
+                            origin,
+                            filled,
+                            z,
+                        };
+                        slab.fill(terrain, old.as_ref(), cells, bricks, &mut trees);
+                    }
+                });
+            }
+        });
+
+        let mut bricks = Vec::new();
+        for (index, brick) in new_bricks.into_iter().flatten() {
+            let slot = self.free.pop().or_else(|| {
+                let slot = self.next;
+                ((slot as usize) < MAX_BRICKS).then(|| {
+                    self.next += 1;
+                    slot
+                })
+            });
+            cells[index] = match slot {
+                Some(slot) => {
+                    bricks.push((slot, brick));
+                    Cell::brick(slot as usize)
+                }
+                // Out of room. A plain block looks better than a hole.
+                None => Cell::uniform(bs_world::materials::STONE),
+            };
+        }
+        measure_empty_space(&mut cells);
+
+        let freed = old.map_or(Vec::new(), |old| {
+            let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - old.origin[a]) / cell_size);
+            let leaves = |i: usize| {
+                let at = [i % N, i / N % N, i / (N * N)];
+                let now = |a: usize| at[a] as i32 - moved[a];
+                (0..3).any(|a| !(filled[0][a]..filled[1][a]).contains(&now(a)))
+            };
+            let bricks = old.cells.iter().enumerate();
+            let bricks = bricks.filter_map(|(i, cell)| Some((i, cell.as_brick()?)));
+            bricks
+                .filter(|(i, _)| leaves(*i))
+                .map(|(_, slot)| slot as u32)
+                .collect()
+        });
+        self.rings[level] = Some(Ring {
+            origin,
+            filled,
+            cells: cells.clone(),
+        });
+        RingUpdate {
+            level,
+            origin,
+            filled,
+            cells,
+            bricks,
+            freed,
+        }
+    }
+}
+
+/// The origin of a ring centered on a position, rounded to the nearest step.
+fn centered(level: usize, position: [i32; 3]) -> [i32; 3] {
+    let step = (BRICK_SIZE as i32 * SHIFT_CELLS) << level;
+    position.map(|p| (p + step / 2).div_euclid(step) * step - (RING_VOXELS << level) / 2)
+}
+
+/// One layer of cells of a ring.
+struct Slab {
+    level: usize,
+    origin: [i32; 3],
+    filled: CellBox,
+    z: usize,
+}
+
+impl Slab {
+    fn fill(
+        &self,
+        terrain: &Terrain,
+        old: Option<&Ring>,
+        cells: &mut [Cell],
+        bricks: &mut Vec<(usize, Brick)>,
+        trees: &mut TreeCache,
+    ) {
+        const N: usize = RING_CELLS;
+        let cell_size = (BRICK_SIZE as i32) << self.level;
+        let first = self.origin.map(|o| o / cell_size);
+        let known = |at: [usize; 3]| {
+            let old = old?;
+            let moved = |a: usize| at[a] as i32 + (self.origin[a] - old.origin[a]) / cell_size;
+            let at = [moved(0), moved(1), moved(2)];
+            let [low, high] = old.filled;
+            let inside = (0..3).all(|a| (low[a]..high[a]).contains(&at[a]));
+            inside.then(|| old.cells[cell_index(at.map(|c| c as usize))])
+        };
+        let [low, high] = self.filled.map(|corner| corner.map(|c| c as usize));
+        for x in low[0]..high[0] {
+            let mut column = None;
+            for y in low[1]..high[1] {
+                if let Some(cell) = known([x, y, self.z]) {
+                    cells[x + y * N] = cell;
+                    continue;
+                }
+                let column = column.get_or_insert_with(|| {
+                    terrain.column(
+                        self.level,
+                        first[0] + x as i32,
+                        first[2] + self.z as i32,
+                        trees,
+                    )
+                });
+                let Some(voxels) = terrain.brick(column, first[1] + y as i32) else {
+                    continue;
+                };
+                if voxels.iter().all(|v| *v == voxels[0]) {
+                    cells[x + y * N] = Cell::uniform(voxels[0]);
+                } else {
+                    bricks.push((cell_index([x, y, self.z]), pack(&voxels)));
+                }
+            }
+        }
+    }
+}
+
+fn pack(voxels: &Voxels) -> Brick {
+    Brick::pack(voxels).expect("terrain uses too many materials in one brick")
+}
+
+/// Runs a [`Builder`] on background threads.
+pub struct Streamer {
+    shared: Arc<Shared>,
+    updates: Receiver<Option<RingUpdate>>,
+    released: Sender<Vec<u32>>,
+}
+
+#[derive(Default)]
+struct Shared {
+    focus: Mutex<Focus>,
+    stop: AtomicBool,
+}
+
+impl Streamer {
+    pub fn new(seed: u32, focus: Focus) -> Self {
+        let shared = Arc::new(Shared {
+            focus: Mutex::new(focus),
+            ..Default::default()
+        });
+        // No queue to speak of: work done far ahead would only go stale.
+        let (sender, updates) = sync_channel(1);
+        let (released, slots) = channel();
+        let worker = shared.clone();
+        thread::spawn(move || work(seed, &worker, &sender, &slots));
+        Self {
+            shared,
+            updates,
+            released,
+        }
+    }
+
+    /// Tells the generator where the viewer is.
+    pub fn set_focus(&self, focus: Focus) {
+        *self.shared.focus.lock().expect("the generator panicked") = focus;
+    }
+
+    /// The next finished ring, if there is one.
+    pub fn poll(&self) -> Option<RingUpdate> {
+        match self.updates.try_recv() {
+            Ok(Some(update)) => Some(update),
+            _ => None,
+        }
+    }
+
+    /// Waits for the next ring, or returns `None` once everything around the viewer is in place.
+    pub fn wait(&self) -> Option<RingUpdate> {
+        self.updates.recv().expect("world generation failed")
+    }
+
+    /// See [`Builder::release`].
+    pub fn release(&self, slots: Vec<u32>) {
+        // Fails only if the generator is gone, and then nobody needs the slots.
+        let _ = self.released.send(slots);
+    }
+}
+
+impl Drop for Streamer {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Relaxed);
+    }
+}
+
+/// Sends rings as they get done, and `None` whenever there is nothing left to do.
+fn work(
+    seed: u32,
+    shared: &Shared,
+    updates: &SyncSender<Option<RingUpdate>>,
+    slots: &Receiver<Vec<u32>>,
+) {
+    // Leave two cores to the renderer and the system.
+    let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
+    let mut builder = Builder::new(seed, threads);
+    while !shared.stop.load(Relaxed) {
+        slots.try_iter().for_each(|slots| builder.release(slots));
+        let focus = *shared.focus.lock().expect("the viewer panicked");
+        let update = builder.advance(focus);
+        let idle = update.is_none();
+        match updates.try_send(update) {
+            Ok(()) => {}
+            Err(TrySendError::Full(Some(update))) => {
+                if updates.send(Some(update)).is_err() {
+                    break;
+                }
+            }
+            Err(TrySendError::Full(None)) => {}
+            Err(TrySendError::Disconnected(_)) => break,
+        }
+        if idle {
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bs_core::bytes_of;
+    use bs_world::World;
+
+    const FULL: CellBox = [[0; 3], [CELLS; 3]];
+
+    /// 64-bit FNV-1a.
+    fn fingerprint(update: &RingUpdate) -> u64 {
+        let bricks: Vec<Brick> = update.bricks.iter().map(|(_, brick)| *brick).collect();
+        let bytes = bytes_of(&update.cells).iter().chain(bytes_of(&bricks));
+        bytes.fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01B3)
+        })
+    }
+
+    #[test]
+    fn worlds_only_change_on_purpose() {
+        let mut builder = Builder::new(1, 8);
+        let hash = [0, 4]
+            .map(|level| fingerprint(&builder.build(level, centered(level, [0, 100, 0]), FULL)));
+        // If you changed the generator deliberately, update these values.
+        assert_eq!(
+            hash,
+            [0x91b5_01db_c5a2_9908, 0xcc40_60d3_9d68_246c],
+            "new hashes: {hash:#018x?}"
+        );
+    }
+
+    /// Moving a ring must give the same world as building it from scratch, without losing slots.
+    #[test]
+    fn moving_a_ring_matches_building_it_anew() {
+        let here = centered(1, [0, 100, 0]);
+        let there = centered(1, [300, 40, -170]);
+        let half = [[10, 20, 0], [CELLS, 100, 90]];
+        let mut moving = Builder::new(1, 8);
+        let first = moving.build(1, here, half);
+        let second = moving.build(1, there, FULL);
+        let fresh = Builder::new(1, 3).build(1, there, FULL);
+        assert_eq!(second.origin, fresh.origin);
+
+        let used = |cells: &[Cell]| cells.iter().filter(|c| c.as_brick().is_some()).count();
+        let kept = first.bricks.len() - second.freed.len();
+        assert_eq!(used(&second.cells), kept + second.bricks.len());
+        assert!(kept > 1000, "nothing was reused");
+
+        let mut worlds = [World::default(), World::default()];
+        worlds[0].apply(&first);
+        worlds[0].apply(&second);
+        worlds[1].apply(&fresh);
+        let [moved, fresh] = worlds;
+        assert!(moved.same_voxels(&fresh, 1));
+    }
+
+    /// Runs a builder until it is done and returns how many updates that took.
+    fn settle(builder: &mut Builder, focus: Focus) -> usize {
+        let updates = std::iter::from_fn(|| {
+            let update = builder.advance(focus)?;
+            builder.release(update.freed);
+            Some(())
+        });
+        updates.take(200).count()
+    }
+
+    #[test]
+    fn every_ring_ends_up_full_and_centered() {
+        let mut builder = Builder::new(1, 8);
+        for position in [[0, 100, 0], [40, 9000, 700], [900, 100, 0]] {
+            let focus = Focus {
+                position,
+                velocity: [0; 3],
+            };
+            assert!(settle(&mut builder, focus) < 100, "never settles");
+            for level in 0..RING_LEVELS {
+                assert!(builder.rings[level].as_ref().unwrap().is_full());
+                assert!(builder.off_center(level, focus) <= SLACK_CELLS);
+            }
+        }
+    }
+
+    #[test]
+    fn landing_brings_back_detail_first() {
+        let mut builder = Builder::new(1, 8);
+        let at = |y| Focus {
+            position: [0, y, 0],
+            velocity: [0; 3],
+        };
+        settle(&mut builder, at(9000));
+        // The five finest rings do not reach the ground from up there. Each needs one step.
+        for level in (0..5).rev() {
+            assert_eq!(builder.advance(at(100)).unwrap().level, level);
+            assert!(builder.surrounds(level, [0, 100, 0]));
+        }
+    }
+}
