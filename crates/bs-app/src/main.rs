@@ -1,4 +1,5 @@
 mod args;
+mod assets;
 mod input;
 mod menu;
 mod player;
@@ -6,8 +7,9 @@ mod stats;
 mod window;
 
 use args::{Args, USAGE};
-use bs_core::{Config, FrameStats, Vec3, error, info, math::vec3, png};
-use bs_gen::{Focus, Streamer, Terrain};
+use assets::Assets;
+use bs_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
+use bs_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
 use bs_gpu::{Device, Queue, Submission, Surface, Texture};
 use bs_render::{Camera, Lighting, Renderer};
 use bs_sys::AutoreleasePool;
@@ -20,6 +22,7 @@ use stats::Stats;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use window::Window;
 
@@ -29,6 +32,10 @@ const BOOST: f32 = 8.0;
 /// How long the keys are explained at the start, and how long that takes to fade, in seconds.
 const HINT_SECONDS: f32 = 12.0;
 const HINT_FADE: f32 = 0.6;
+/// How quickly the mood follows when entering another biome, per second.
+const MOOD_SPEED: f32 = 1.0;
+/// Seconds to wait for further changes before building the world anew.
+const REBUILD_DELAY: f32 = 0.4;
 /// Frames the GPU may still be working on when the next one starts.
 const MAX_IN_FLIGHT: usize = 2;
 const RADIANS_PER_POINT: f32 = 0.0025;
@@ -61,38 +68,71 @@ fn run(args: &Args) -> Result<(), String> {
     info!("GPU: {} (ray tracing: {raytracing})", device.name());
 
     let mut renderer = Renderer::new(&device)?;
-    let seed = config.seed as u32;
+    let (assets, materials, biomes) = Assets::load();
+    renderer.set_materials(&materials);
+    let terrain = Arc::new(Terrain::new(world_settings(&config), biomes));
+    let biome = match &args.biome {
+        Some(name) => Some(find_biome(&terrain, name)?),
+        None => None,
+    };
     let mut camera = args
         .camera
-        .unwrap_or_else(|| starting_camera(&Terrain::new(seed)));
+        .unwrap_or_else(|| starting_camera(&terrain, [0, 0], biome));
+    camera.move_by(vec3(0.0, args.above, 0.0));
     camera.fov = config.fov.to_radians();
     let focus = Focus {
         position: camera.voxel(),
         velocity: [0; 3],
     };
-    let streamer = Streamer::new(seed, focus);
+    let streamer = Streamer::new(terrain.clone(), focus);
     match &args.screenshot {
         Some(path) => {
-            let scene = (&mut renderer, &streamer, camera);
+            let scene = (&mut renderer, &streamer, &*terrain, camera);
             render_to_file(args, &device, &config, scene, path)
         }
-        None => Session::new(&device, config, renderer, streamer, camera)?.run(args),
+        None => {
+            let world = (assets, terrain, streamer);
+            Session::new(&device, config, renderer, world, camera)?.run(args)
+        }
     }
 }
 
-/// Stands on the meadow closest to the origin.
-fn starting_camera(terrain: &Terrain) -> Camera {
-    // Search in growing squares.
-    let (x, z) = (0..400)
-        .flat_map(|radius: i32| (-radius..=radius).map(move |i| (radius, i)))
-        .flat_map(|(radius, i)| [(i, -radius), (i, radius), (-radius, i), (radius, i)])
-        .map(|(x, z)| (x * 16, z * 16))
-        .find(|(x, z)| terrain.is_meadow(*x, *z))
-        .unwrap_or((0, 0));
+/// The part of the settings that decides what the world is like.
+fn world_settings(config: &Config) -> WorldSettings {
+    WorldSettings {
+        seed: config.seed as u32,
+        mountains: config.mountains,
+        hills: config.hills,
+        caves: config.caves,
+        trees: config.trees,
+        biome_size: config.biome_size,
+    }
+}
+
+/// Finds a biome by the start of its name, in any case.
+fn find_biome(terrain: &Terrain, name: &str) -> Result<usize, String> {
+    let name = name.to_lowercase();
+    let found = terrain
+        .biomes()
+        .iter()
+        .position(|biome| biome.name.to_lowercase().starts_with(&name));
+    found.ok_or_else(|| format!("there is no biome `{name}`"))
+}
+
+/// The mood of a place, as far as the settings allow.
+fn mood_at(terrain: &Terrain, camera: &Camera, config: &Config) -> Mood {
+    let [x, _, z] = camera.voxel();
+    Mood::default().towards(&terrain.mood_at(x, z), config.mood)
+}
+
+/// Stands on the closest good spot, in a certain biome if there is one to choose.
+fn starting_camera(terrain: &Terrain, from: [i32; 2], biome: Option<usize>) -> Camera {
+    let [x, z] = terrain.find_spot(from, biome).unwrap_or(from);
+    let ground = terrain.height(x, z).max(0);
     Camera {
         position: [
             f64::from(x),
-            f64::from(terrain.height(x, z)) + f64::from(1.8 / VOXEL_METERS),
+            f64::from(ground) + f64::from(1.0 / VOXEL_METERS),
             f64::from(z),
         ],
         yaw: 0.6,
@@ -106,7 +146,7 @@ fn render_to_file(
     args: &Args,
     device: &Device,
     config: &Config,
-    (renderer, streamer, mut camera): (&mut Renderer, &Streamer, Camera),
+    (renderer, streamer, terrain, mut camera): (&mut Renderer, &Streamer, &Terrain, Camera),
     path: &Path,
 ) -> Result<(), String> {
     let start = Instant::now();
@@ -139,15 +179,16 @@ fn render_to_file(
         } else {
             queue.new_commands()
         };
-        let unused = renderer.draw(&mut commands, config, lighting, &camera, &output);
+        let mood = mood_at(terrain, &camera, config);
+        let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
         streamer.release(unused);
         if let Some(ui) = &mut ui {
             let size = (args.size.0 as f32, args.size.1 as f32);
             ui.begin(bs_ui::Input::default(), config.ui_scale, 1.0);
             let size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
             let resolution = describe_resolution(args.size.0 as u32, args.size.1 as u32, config);
-            stats.show(ui, [&resolution, &describe_position(&camera)]);
-            menu::show(ui, &mut config.clone(), &mut false, size);
+            stats.show(ui, [&resolution, &describe_position(terrain, &camera)]);
+            menu::show(ui, &mut config.clone(), &mut false, terrain.biomes(), size);
             ui.render(&mut commands, &output);
         }
         for (i, (name, ms)) in commands.times().iter().enumerate() {
@@ -204,7 +245,13 @@ struct Session {
     surface: Surface,
     window: Window,
     renderer: Renderer,
+    assets: Assets,
+    terrain: Arc<Terrain>,
     streamer: Streamer,
+    /// The mood around the camera, which follows the place with some delay.
+    mood: Mood,
+    /// Seconds until the world is built anew, after a change of its settings.
+    rebuild_in: Option<f32>,
     camera: Camera,
     /// The body on the ground. `None` while flying.
     player: Option<Player>,
@@ -228,7 +275,7 @@ impl Session {
         device: &Device,
         config: Config,
         renderer: Renderer,
-        streamer: Streamer,
+        (assets, terrain, streamer): (Assets, Arc<Terrain>, Streamer),
         camera: Camera,
     ) -> Result<Self, String> {
         let surface = Surface::new(device, config.vsync > 0.0);
@@ -238,7 +285,11 @@ impl Session {
             window: Window::open("Brickstorm", width, height, surface.layer()),
             surface,
             renderer,
+            mood: mood_at(&terrain, &camera, &config),
+            assets,
+            terrain,
             streamer,
+            rebuild_in: None,
             camera,
             input: Input::default(),
             player: None,
@@ -403,7 +454,7 @@ impl Session {
 
         if self.stats.visible {
             let resolution = describe_resolution(width, height, &self.config);
-            let position = describe_position(&self.camera);
+            let position = describe_position(&self.terrain, &self.camera);
             self.stats.show(&mut self.ui, [&resolution, &position]);
         }
         // Whoever looks around or opens the menu has understood.
@@ -417,13 +468,29 @@ impl Session {
         }
         if self.menu_open {
             let mut flying = self.player.is_none();
-            let action = menu::show(&mut self.ui, &mut self.config, &mut flying, size);
+            let action = menu::show(
+                &mut self.ui,
+                &mut self.config,
+                &mut flying,
+                self.terrain.biomes(),
+                size,
+            );
             if flying != self.player.is_none() {
                 self.toggle_flying();
             }
             match action {
-                Some(Action::GoToStart) => self.go_to_start(),
-                Some(Action::NewWorld) => self.create_world()?,
+                Some(Action::GoToStart) => self.go_to([0, 0], None),
+                Some(Action::GoToBiome(biome)) => {
+                    let [x, _, z] = self.camera.voxel();
+                    self.go_to([x, z], Some(biome));
+                }
+                Some(Action::NewWorld) => {
+                    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+                    let time = time.map_or(0, |t| t.as_millis());
+                    self.config.seed = (time % 1_000_000) as f32;
+                    self.build_world(None)?;
+                    self.go_to([0, 0], None);
+                }
                 Some(Action::ResetSettings) => self.reset_settings(),
                 None => {}
             }
@@ -442,11 +509,13 @@ impl Session {
         };
     }
 
-    fn go_to_start(&mut self) {
+    /// Moves to a good spot close to a place, or to the closest one in a biome.
+    fn go_to(&mut self, from: [i32; 2], biome: Option<usize>) {
         let fov = self.camera.fov;
-        self.camera = starting_camera(&Terrain::new(self.config.seed as u32));
+        self.camera = starting_camera(&self.terrain, from, biome);
         self.camera.fov = fov;
         self.velocity = Vec3::default();
+        self.mood = mood_at(&self.terrain, &self.camera, &self.config);
         if self.player.is_some() {
             self.player = Some(Player::with_eyes_at(
                 self.camera.position,
@@ -455,17 +524,55 @@ impl Session {
         }
     }
 
-    /// Replaces the world with a random one.
-    fn create_world(&mut self) -> Result<(), String> {
-        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-        self.config.seed = (time.map_or(0, |t| t.as_millis()) % 1_000_000) as f32;
-        self.go_to_start();
-        self.renderer = Renderer::new(&self.device)?;
+    /// Builds the world anew from the settings, and from other biomes if there are any.
+    fn build_world(&mut self, biomes: Option<Vec<Biome>>) -> Result<(), String> {
+        let biomes = biomes.unwrap_or_else(|| self.terrain.biomes().to_vec());
+        self.terrain = Arc::new(Terrain::new(world_settings(&self.config), biomes));
+        self.rebuild_in = None;
+        self.renderer.forget_world();
+        // The ground may be somewhere else now.
+        let [x, y, z] = self.camera.voxel();
+        let ground = self.terrain.height(x, z).max(0) + 20;
+        if y < ground || self.player.is_some() {
+            self.camera.position[1] = f64::from(ground);
+        }
+        if self.player.is_some() {
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config),
+            ));
+        }
         let focus = Focus {
             position: self.camera.voxel(),
             velocity: [0; 3],
         };
-        self.streamer = Streamer::new(self.config.seed as u32, focus);
+        self.streamer = Streamer::new(self.terrain.clone(), focus);
+        Ok(())
+    }
+
+    /// Applies changed files and settings, and lets the mood follow the camera.
+    fn update_world(&mut self, seconds: f32) -> Result<(), String> {
+        let changes = self.assets.poll();
+        if let Some(materials) = changes.materials {
+            self.renderer.set_materials(&materials);
+        }
+        if changes.biomes.is_some() {
+            self.build_world(changes.biomes)?;
+        }
+        if world_settings(&self.config) == *self.terrain.settings() {
+            self.rebuild_in = None;
+        } else {
+            // Wait until the slider is let go.
+            let dragging = self.input.buttons & 1 != 0;
+            let left = self.rebuild_in.unwrap_or(REBUILD_DELAY) - seconds;
+            self.rebuild_in = Some(if dragging { REBUILD_DELAY } else { left });
+            if left <= 0.0 && !dragging {
+                self.build_world(None)?;
+            }
+        }
+        let goal = mood_at(&self.terrain, &self.camera, &self.config);
+        let share = 1.0 - (-MOOD_SPEED * seconds).exp();
+        self.mood = self.mood.towards(&goal, share);
         Ok(())
     }
 
@@ -547,6 +654,7 @@ impl Session {
             return Ok(false);
         };
         self.build_interface((width, height), scale as f32, seconds)?;
+        self.update_world(seconds)?;
         self.camera.fov = self.config.fov.to_radians();
 
         stream(
@@ -558,9 +666,13 @@ impl Session {
         let lighting = Lighting::from_config(&self.config);
         let mut commands = self.queue.new_commands();
         let target = drawable.texture();
-        let unused =
-            self.renderer
-                .draw(&mut commands, &self.config, lighting, &self.camera, &target);
+        let unused = self.renderer.draw(
+            &mut commands,
+            (&self.config, &self.mood),
+            lighting,
+            &self.camera,
+            &target,
+        );
         self.streamer.release(unused);
         self.ui.render(&mut commands, &target);
         commands.present(drawable);
@@ -571,9 +683,13 @@ impl Session {
                 .device
                 .new_readable_texture(width as usize, height as usize);
             let mut commands = self.queue.new_commands();
-            let unused =
-                self.renderer
-                    .draw(&mut commands, &self.config, lighting, &self.camera, &image);
+            let unused = self.renderer.draw(
+                &mut commands,
+                (&self.config, &self.mood),
+                lighting,
+                &self.camera,
+                &image,
+            );
             self.streamer.release(unused);
             commands.commit().wait()?;
             if let Err(e) = save(&image, &screenshot_path()) {
@@ -626,9 +742,11 @@ fn describe_resolution(width: u32, height: u32, config: &Config) -> String {
     format!("{width} × {height} Pixel, {scale:.0} % berechnet")
 }
 
-fn describe_position(camera: &Camera) -> String {
+fn describe_position(terrain: &Terrain, camera: &Camera) -> String {
+    let [x, _, z] = camera.voxel();
+    let biome = &terrain.biome_at(x, z).name;
     let [x, y, z] = camera.position.map(|p| p * f64::from(VOXEL_METERS));
-    format!("x {x:.0} m   z {z:.0} m   Höhe {y:.0} m")
+    format!("{biome}   x {x:.0}  z {z:.0}  Höhe {y:.0} m")
 }
 
 fn screenshot_path() -> PathBuf {

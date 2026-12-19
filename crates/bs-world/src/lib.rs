@@ -6,7 +6,8 @@ mod ring;
 mod trace;
 
 pub use brick::{BRICK_SIZE, BRICK_VOXELS, Brick, Cell, PaletteOverflow, Voxels, voxel_index};
-pub use material::{Material, Voxel, materials};
+pub use material::{DEFAULT_MATERIALS, Material, Voxel, materials};
+pub use material::{find_material, parse_materials};
 pub use ring::{
     CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS, RingUpdate, World, cell_index,
     locate, measure_empty_space,

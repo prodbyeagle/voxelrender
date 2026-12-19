@@ -66,7 +66,8 @@ struct Frame {
     float lod_distance;  // How far the finest voxels reach. Each further level reaches twice as far.
     float cache_history; // Samples that patches of the light cache average over.
     uint view;
-    uint padding[3];
+    uint is_still;       // 1 if nothing changed for a while: not the camera, the light or the world.
+    uint padding[2];
     Ring rings[RING_LEVELS];
 };
 

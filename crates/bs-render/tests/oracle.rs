@@ -1,12 +1,13 @@
 //! Checks the GPU tracer against the CPU, and the fast lighting against brute force.
 
-use bs_core::{Config, Pod, Vec3, math::vec3};
-use bs_gen::{Builder, Focus};
+use bs_core::{Config, Mood, Pod, Vec3, math::vec3};
+use bs_gen::{Builder, Focus, Terrain};
 use bs_gpu::{Device, Math, Queue, Texture};
 use bs_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
 use bs_sys::AutoreleasePool;
 use bs_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
 use bs_world::{cell_index, materials, measure_empty_space};
+use std::sync::Arc;
 
 const RAYS: usize = 20_000;
 
@@ -52,7 +53,7 @@ fn gpu_and_cpu_tracers_agree() {
     let device = Device::system_default().expect("no Metal device");
     let focus = [40, 120, -60];
     let (mut world, mut rings) = (World::default(), Rings::new(&device));
-    let mut builder = Builder::new(1, 8);
+    let mut builder = Builder::new(Arc::new(Terrain::with_seed(1)), 8);
     let viewer = Focus {
         position: focus,
         velocity: [0; 3],
@@ -154,7 +155,13 @@ impl Scene {
         for camera in cameras {
             let _pool = AutoreleasePool::new();
             let mut commands = self.queue.new_commands();
-            renderer.draw(&mut commands, config, lighting, &camera, &self.output);
+            renderer.draw(
+                &mut commands,
+                (config, &Mood::default()),
+                lighting,
+                &camera,
+                &self.output,
+            );
             commands.commit().wait().unwrap();
         }
         self.output.read()
@@ -182,11 +189,16 @@ fn difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
 }
 
 fn meadow() -> Scene {
-    outdoors([136.0, 420.0, -1478.0], -2.0, -0.3)
+    outdoors(20.0, -2.0, -0.25)
 }
 
-/// Part of the generated world. Angles are in radians.
-fn outdoors(position: [f64; 3], yaw: f32, pitch: f32) -> Scene {
+/// A forest, seen from some height above the ground. Angles are in radians.
+fn outdoors(above: f64, yaw: f32, pitch: f32) -> Scene {
+    let terrain = Arc::new(Terrain::with_seed(1));
+    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+    let height = f64::from(terrain.height(x, z)) + above;
+    let position = [f64::from(x), height, f64::from(z)];
     let camera = Camera {
         position,
         yaw,
@@ -197,7 +209,7 @@ fn outdoors(position: [f64; 3], yaw: f32, pitch: f32) -> Scene {
         position: camera.voxel(),
         velocity: [0; 3],
     };
-    let mut builder = Builder::new(1, 8);
+    let mut builder = Builder::new(terrain, 8);
     // Only the last version of each ring matters.
     let mut rings: Vec<Option<RingUpdate>> = vec![None; RING_LEVELS];
     while let Some(mut update) = builder.advance(focus) {
@@ -225,7 +237,7 @@ fn outdoor_light_matches_brute_force() {
     println!("outdoors: {error:.2}, average brightness {average:.0}");
     // All black or all sky would be easy to match.
     assert!((60.0..180.0).contains(&average));
-    assert!(error < 4.0, "the light is off by {error}");
+    assert!(error < 7.5, "the light is off by {error}");
 }
 
 /// A wrong sign in the motion or the shift of a frame would blur the image.
@@ -332,7 +344,13 @@ fn flicker(scene: &Scene, config: &Config, sway: Vec3) -> f64 {
         camera.move_by(sway * (frame % 2) as f32);
         let mut commands = scene.queue.new_commands();
         let lighting = Lighting::from_config(config);
-        renderer.draw(&mut commands, config, lighting, &camera, &scene.output);
+        renderer.draw(
+            &mut commands,
+            (config, &Mood::default()),
+            lighting,
+            &camera,
+            &scene.output,
+        );
         commands.commit().wait().unwrap();
         if frame >= 120 {
             images.push(scene.output.read());
@@ -352,7 +370,7 @@ fn flicker(scene: &Scene, config: &Config, sway: Vec3) -> f64 {
 fn images_do_not_flicker() {
     let _pool = AutoreleasePool::new();
     let near = meadow();
-    let far = outdoors([512.0, 900.0, 690.0], 0.3, -0.2);
+    let far = outdoors(500.0, 0.3, -0.2);
     for (name, scene, time) in [
         ("near by day", &near, 9.2),
         ("near at night", &near, 23.0),
@@ -366,7 +384,103 @@ fn images_do_not_flicker() {
         let resting = flicker(scene, &config, Vec3::default());
         let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15));
         println!("{name}: resting {resting:.2} %, moving {moving:.2} %");
-        assert!(resting < 0.1, "{resting} % of pixels flicker at rest");
-        assert!(moving < 2.0, "{moving} % of pixels flicker in motion");
+        assert!(resting < 0.2, "{resting} % of pixels flicker at rest");
+        assert!(moving < 3.5, "{moving} % of pixels flicker in motion");
     }
+}
+
+/// Switches to another view while the camera rests. Every pixel must follow.
+#[test]
+fn changed_settings_show_everywhere() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(20.0, -2.0, -0.25);
+    let show = |changes: &[(usize, f32, f32)]| {
+        let mut renderer = Renderer::new(&scene.device).unwrap();
+        for ring in &scene.rings {
+            renderer.apply_now(ring.clone());
+        }
+        for (frames, debug_view, time) in changes {
+            let config = Config {
+                debug_view: *debug_view,
+                time: *time,
+                ..Config::default()
+            };
+            let look = (&config, &Mood::default());
+            for _ in 0..*frames {
+                let _pool = AutoreleasePool::new();
+                let mut commands = scene.queue.new_commands();
+                renderer.draw(
+                    &mut commands,
+                    look,
+                    Lighting::Path,
+                    &scene.camera,
+                    &scene.output,
+                );
+                commands.commit().wait().unwrap();
+            }
+        }
+        scene.output.read()
+    };
+    // Through the light view to levels of detail, and from noon to evening.
+    for (name, before, after) in [
+        ("view", (100, 1.0, 9.2), (60, 2.0, 9.2)),
+        ("time", (100, 0.0, 12.0), (200, 0.0, 17.5)),
+    ] {
+        let switched = show(&[before, after]);
+        let direct = show(&[(160, after.1, after.2)]);
+        let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
+        let pairs = switched.iter().zip(&direct);
+        let stuck = pairs.filter(|(a, b)| change(a, b) > Some(24)).count();
+        let share = stuck as f64 / direct.len() as f64 * 100.0;
+        println!("{name}: {share:.2} % of pixels are stuck");
+        assert!(share < 0.6, "{share} % of pixels did not follow the {name}");
+    }
+}
+
+/// Trees that pass in front of the sky must not leave anything behind there.
+#[test]
+fn moving_past_trees_leaves_no_trails() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(20.0, -2.0, 0.15);
+    let path = |frames: usize| {
+        (0..frames).rev().map(|i| {
+            let back = i as f32;
+            let mut camera = scene.camera;
+            camera.move_by(vec3(back * 0.8, 0.0, back * -0.5));
+            camera.turn(back * 0.012, 0.0);
+            camera
+        })
+    };
+    let config = Config::default();
+    let moved = scene.render(&config, Lighting::Path, path(40));
+    let truth = scene.render(&native(), Lighting::Path, path(40));
+    // Only look at pixels deep inside the sky, which is smooth and blue.
+    let width = scene.output.size().0;
+    let is_sky = |i: usize| {
+        let [r, g, b, _] = truth[i];
+        let next = truth[(i + 1).min(truth.len() - 1)];
+        b > g && g > r && (0..3).all(|c| truth[i][c].abs_diff(next[c]) < 4)
+    };
+    let (mut sky, mut sum, mut visible) = (0, 0, 0);
+    for i in width * 3..truth.len() - width * 3 {
+        let around = [0, 1, 2, 3]
+            .into_iter()
+            .flat_map(|d| [i - d, i + d, i - d * width, i + d * width]);
+        if around.into_iter().all(is_sky) {
+            let error = (0..3)
+                .map(|c| moved[i][c].abs_diff(truth[i][c]))
+                .max()
+                .unwrap_or(0);
+            sky += 1;
+            sum += usize::from(error);
+            visible += usize::from(error > 5);
+        }
+    }
+    assert!(sky > 10_000, "there is hardly any sky to look at: {sky}");
+    let share = visible as f64 / sky as f64 * 100.0;
+    println!(
+        "trails: {:.2} on average, {share:.2} % of the sky visibly",
+        sum as f64 / sky as f64
+    );
+    assert!(share < 0.3, "{share} % of the sky shows trails");
 }

@@ -20,12 +20,21 @@ cargo run --release
 | P | Save a screenshot |
 | Esc | Release the mouse, then quit |
 
-Settings are saved to `brickstorm.cfg` when the menu closes. For the highest frame rate, set Beleuchtung to Einfach, Auflösung to 40 % and turn VSync off. Shaders in `crates/bs-render/shaders` reload as you save them. Run `scripts/check.sh` before committing.
+Settings are saved to `brickstorm.cfg` when the menu closes. For the highest frame rate, set Beleuchtung to Einfach, Auflösung to 40 % and turn VSync off. Shaders in `crates/bs-render/shaders` reload as you save them.
+
+The look of the world is in two files, which the running game picks up as you save them:
+
+| File | Contents |
+|---|---|
+| `assets/materials.cfg` | Color, glow and reflection of every material |
+| `assets/biomes.cfg` | Climate, ground, trees, plants, sky and mood of every biome |
+
+Run `scripts/check.sh` before committing.
 
 To render an image without opening a window:
 
 ```
-cargo run --release -- --screenshot out.png --size 1920x1080
+cargo run --release -- --screenshot out.png --size 1920x1080 --biome zauberwald
 ```
 
 Created in [T3 Code](https://t3.codes).

@@ -99,14 +99,25 @@ pub struct Player {
 pub trait Voxels: Fn([i32; 3]) -> Option<Voxel> {}
 impl<F: Fn([i32; 3]) -> Option<Voxel>> Voxels for F {}
 
+/// Whether a material is only used for the tips of flowers.
+fn is_flower(material: Voxel) -> bool {
+    (materials::FLOWER..=materials::FLOWER_GLOW).contains(&material)
+}
+
+/// Whether a material grows blades of grass.
+fn is_soft_ground(material: Voxel) -> bool {
+    (materials::GRASS..=materials::MYCELIUM).contains(&material)
+}
+
 /// Whether a voxel stops the player. Water, flowers and single blades of grass do not.
 fn is_solid(world: &impl Voxels, [x, y, z]: [i32; 3]) -> bool {
     match world([x, y, z]) {
-        None | Some(materials::AIR | materials::WATER | materials::FLOWER) => false,
-        Some(materials::GRASS) => {
+        None | Some(materials::AIR | materials::WATER) => false,
+        Some(material) if is_flower(material) => false,
+        Some(material) if is_soft_ground(material) => {
             let sides = [[x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1]];
             let open =
-                |at: &&[i32; 3]| matches!(world(**at), Some(materials::AIR | materials::FLOWER));
+                |at: &&[i32; 3]| world(**at).is_some_and(|m| m == materials::AIR || is_flower(m));
             sides.iter().filter(open).count() < 3
         }
         Some(_) => true,
@@ -528,9 +539,11 @@ mod tests {
     #[test]
     fn long_walks_do_not_get_stuck() {
         for (seed, start) in [(1, [0, 0]), (1, [3000, -2000]), (7, [0, 0])] {
-            let mut builder = Builder::new(seed, 8);
+            let terrain = std::sync::Arc::new(bs_gen::Terrain::with_seed(seed));
+            let start = terrain.find_spot(start, None).unwrap();
+            let mut builder = Builder::new(terrain.clone(), 8);
             let mut world = World::default();
-            let height = bs_gen::Terrain::new(seed).height(start[0], start[1]);
+            let height = terrain.height(start[0], start[1]);
             let eyes = [start[0], height + 60, start[1]].map(f64::from);
             let mut player = Player::with_eyes_at(eyes, body());
             let (mut time, mut turns, mut longest) = (0.0, 0, 0);

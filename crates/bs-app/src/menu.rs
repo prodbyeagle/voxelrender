@@ -1,10 +1,12 @@
 //! The settings menu: which settings there are to see, and in what order.
 
 use bs_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
+use bs_gen::Biome;
 use bs_ui::{Rect, Slider, Ui};
 
 const WIDTH: f32 = 400.0;
 const MARGIN: f32 = 14.0;
+const BIOMES_PER_ROW: usize = 4;
 
 /// Settings by key, under their headings.
 const SECTIONS: &[(&str, &[&str])] = &[
@@ -20,11 +22,15 @@ const SECTIONS: &[(&str, &[&str])] = &[
         ],
     ),
     (
+        "Welt",
+        &["mountains", "hills", "caves", "trees", "biome_size"],
+    ),
+    (
         "Himmel",
         &["time", "time_speed", "sun_angle", "storm", "haze"],
     ),
     ("Licht", &["sun", "sky", "glow", "sun_size"]),
-    ("Bild", &["exposure", "warmth", "saturation"]),
+    ("Bild", &["mood", "exposure", "warmth", "saturation"]),
     (
         "Grafik",
         &[
@@ -45,6 +51,8 @@ const SECTIONS: &[(&str, &[&str])] = &[
 pub enum Action {
     ResetSettings,
     GoToStart,
+    /// By its number in the list of biomes.
+    GoToBiome(usize),
     NewWorld,
 }
 
@@ -53,6 +61,7 @@ pub fn show(
     ui: &mut Ui,
     config: &mut Config,
     flying: &mut bool,
+    biomes: &[Biome],
     (width, height): (f32, f32),
 ) -> Option<Action> {
     let panel_width = WIDTH.min(width - 2.0 * MARGIN);
@@ -69,6 +78,13 @@ pub fn show(
         let clicked = ui.buttons(&["Zum Start", "Neue Welt", "Alles auf Standard"]);
         action = clicked.map(|i| actions[i]);
         ui.switch("Fliegen (G)", flying, false);
+        ui.heading("Zum Biom reisen");
+        let names: Vec<&str> = biomes.iter().map(|biome| biome.name.as_str()).collect();
+        for (row, names) in names.chunks(BIOMES_PER_ROW).enumerate() {
+            if let Some(i) = ui.buttons(names) {
+                action = Some(Action::GoToBiome(row * BIOMES_PER_ROW + i));
+            }
+        }
         for (title, keys) in SECTIONS {
             ui.heading(title);
             for setting in keys.iter().filter_map(|key| find(key)) {

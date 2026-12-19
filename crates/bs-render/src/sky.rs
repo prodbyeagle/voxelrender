@@ -1,6 +1,6 @@
 //! The color of the light, by time of day and weather.
 
-use bs_core::{Config, Pod, Vec3, math::vec3};
+use bs_core::{Config, Mood, Pod, Vec3, math::vec3};
 
 const SUN_TANGENT: f32 = 0.012;
 const HAZE: f32 = 1.3e-5;
@@ -20,27 +20,27 @@ unsafe impl Pod for Light {}
 
 /// What the sky looks like at one time of day.
 #[derive(Clone, Copy)]
-struct Mood {
+struct Phase {
     sunlight: Vec3,
     zenith: Vec3,
     horizon: Vec3,
     glow: Vec3,
 }
 
-const DAY: Mood = Mood {
+const DAY: Phase = Phase {
     sunlight: vec3(5.5, 4.5, 3.3),
     zenith: vec3(0.14, 0.33, 0.75),
     horizon: vec3(0.68, 0.81, 0.97),
     glow: vec3(1.0, 0.6, 0.3),
 };
 /// The low sun of morning and evening.
-const DUSK: Mood = Mood {
+const DUSK: Phase = Phase {
     sunlight: vec3(6.0, 2.7, 0.75),
     zenith: vec3(0.26, 0.30, 0.56),
     horizon: vec3(1.45, 0.86, 0.38),
     glow: vec3(2.6, 1.15, 0.25),
 };
-const NIGHT: Mood = Mood {
+const NIGHT: Phase = Phase {
     sunlight: vec3(0.16, 0.27, 0.55),
     zenith: vec3(0.014, 0.030, 0.085),
     horizon: vec3(0.040, 0.075, 0.170),
@@ -48,14 +48,15 @@ const NIGHT: Mood = Mood {
 };
 
 impl Light {
-    pub fn new(config: &Config) -> Self {
+    /// The light by the settings' time and weather, colored by the mood of a place.
+    pub fn new(config: &Config, mood: &Mood) -> Self {
         let sun = sun_direction(config.time, config.sun_angle);
         let height = sun.y;
         let day = smoothstep(0.10, 0.50, height);
         let night = smoothstep(0.02, -0.22, height);
         let dusk = 1.0 - day - night;
         let blend =
-            |pick: fn(&Mood) -> Vec3| pick(&DAY) * day + pick(&DUSK) * dusk + pick(&NIGHT) * night;
+            |pick: fn(&Phase) -> Vec3| pick(&DAY) * day + pick(&DUSK) * dusk + pick(&NIGHT) * night;
 
         // At night the moon takes over, opposite of the sun. Both fade out at the horizon, so
         // nobody sees them trade places.
@@ -75,33 +76,56 @@ impl Light {
         // Clouds take the color out of everything and swallow most of the sun.
         let storm = config.storm;
         let gray = |color: Vec3, brightness: f32| {
-            let luminance = color.dot(vec3(0.3, 0.55, 0.15)) * brightness;
-            mix(color, vec3(0.92, 1.0, 1.1) * luminance, storm)
+            let gray = color.dot(vec3(0.3, 0.55, 0.15)) * brightness;
+            mix(color, vec3(0.92, 1.0, 1.1) * gray, storm)
         };
         let warm = vec3(
             1.0 + 0.3 * config.warmth,
             1.0 + 0.04 * config.warmth,
             1.0 - 0.45 * config.warmth,
         );
+        // Moods change the hue, and leave the brightness to the time of day.
+        let dye = |color: Vec3, [r, g, b, strength]: [f32; 4]| {
+            let dye = vec3(r, g, b);
+            let brightness = luminance(color) / luminance(dye).max(0.01);
+            mix(color, dye * brightness, strength * (1.0 - 0.7 * storm))
+        };
         let tint = |color: Vec3| vec3(color.x * warm.x, color.y * warm.y, color.z * warm.z);
-        let sunlight = gray(sunlight, 0.5) * (strength * (1.0 - 0.94 * storm) * config.sun);
-        let haze = HAZE * config.haze * (1.0 + 14.0 * storm);
+        let sunlight =
+            dye(gray(sunlight, 0.5), mood.light) * (strength * (1.0 - 0.94 * storm) * config.sun);
+        let haze = HAZE * config.haze * mood.haze * (1.0 + 14.0 * storm);
         Self {
             sun: direction.extend(SUN_TANGENT * config.sun_size * (1.0 + 4.0 * storm)),
             sunlight: tint(sunlight).extend(haze),
-            zenith: tint(gray(blend(|m| m.zenith), 0.75) * config.sky)
+            zenith: tint(dye(gray(blend(|m| m.zenith), 0.75), mood.sky) * config.sky)
                 .extend(night * (1.0 - storm) * 1.5),
-            horizon: tint(gray(blend(|m| m.horizon), 0.42) * config.sky).extend(0.0),
+            horizon: tint(dye(gray(blend(|m| m.horizon), 0.42), mood.horizon) * config.sky)
+                .extend(0.0),
             glow: tint(blend(|m| m.glow) * ((1.0 - storm) * config.sun)).extend(config.glow),
         }
     }
 }
 
 impl Light {
+    /// Whether the difference is too small for anyone to see.
+    pub fn is_close_to(&self, other: &Self) -> bool {
+        let close = |a: &[f32; 4], b: &[f32; 4]| {
+            let largest = a.iter().fold(0.02, |m: f32, v| m.max(v.abs()));
+            a.iter()
+                .zip(b)
+                .all(|(a, b)| (a - b).abs() <= largest * 0.04)
+        };
+        close(&self.sun, &other.sun)
+            && close(&self.sunlight, &other.sunlight)
+            && close(&self.zenith, &other.zenith)
+            && close(&self.horizon, &other.horizon)
+            && close(&self.glow, &other.glow)
+    }
+
     /// How much the eye adapts: 1 on a clear day, more when it gets dark. Only goes part of the
     /// way, so that nights still look like nights.
     pub fn adaptation(&self) -> f32 {
-        let luminance = |c: [f32; 4]| vec3(c[0], c[1], c[2]).dot(vec3(0.21, 0.72, 0.07));
+        let luminance = |c: [f32; 4]| luminance(vec3(c[0], c[1], c[2]));
         let sky = (luminance(self.zenith) + luminance(self.horizon)) * 0.5;
         let brightness = sky + luminance(self.sunlight) * self.sun[1].max(0.0) * 0.2;
         (1.05 / brightness.max(1e-3)).powf(0.5).clamp(1.0, 4.5)
@@ -126,6 +150,10 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+fn luminance(color: Vec3) -> f32 {
+    color.dot(vec3(0.21, 0.72, 0.07))
+}
+
 fn mix(a: Vec3, b: Vec3, t: f32) -> Vec3 {
     a * (1.0 - t) + b * t
 }
@@ -137,10 +165,13 @@ mod tests {
     #[test]
     fn light_changes_smoothly_all_day() {
         let at = |minute: i32| {
-            Light::new(&Config {
-                time: minute as f32 / 60.0,
-                ..Config::default()
-            })
+            Light::new(
+                &Config {
+                    time: minute as f32 / 60.0,
+                    ..Config::default()
+                },
+                &Mood::default(),
+            )
         };
         for minute in 0..24 * 60 {
             let (a, b) = (at(minute), at((minute + 1) % (24 * 60)));
@@ -163,10 +194,13 @@ mod tests {
     #[test]
     fn evenings_are_warm_and_nights_are_blue() {
         let sunlight = |time| {
-            Light::new(&Config {
-                time,
-                ..Config::default()
-            })
+            Light::new(
+                &Config {
+                    time,
+                    ..Config::default()
+                },
+                &Mood::default(),
+            )
             .sunlight
         };
         assert!(sunlight(17.0)[0] > sunlight(17.0)[2] * 3.0);

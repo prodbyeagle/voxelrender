@@ -16,9 +16,12 @@ const LIMIT: f64 = 3.0;
 
 /// Names of views, and the options that show them.
 const VIEWS: &[(&str, &[&str])] = &[
-    ("ground", &[]),
-    ("cave", &["--camera", "715,36,481,0,0"]),
-    ("high", &["--camera", "512,900,690,18,-12"]),
+    ("meadow", &[]),
+    ("forest", &["--biome", "wald"]),
+    ("taiga", &["--biome", "taiga"]),
+    ("magic", &["--biome", "zauber"]),
+    ("cave", &["--camera", "100,-150,-248,90,0"]),
+    ("high", &["--biome", "wald", "--above", "900"]),
     ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
 ];
 

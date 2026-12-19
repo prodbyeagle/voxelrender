@@ -71,7 +71,7 @@ impl Ring {
 
 /// Builds rings, reusing what the last version of each already holds.
 pub struct Builder {
-    terrain: Terrain,
+    terrain: Arc<Terrain>,
     threads: usize,
     rings: [Option<Ring>; RING_LEVELS],
     /// Brick slots that were used before and are free again.
@@ -81,9 +81,9 @@ pub struct Builder {
 }
 
 impl Builder {
-    pub fn new(seed: u32, threads: usize) -> Self {
+    pub fn new(terrain: Arc<Terrain>, threads: usize) -> Self {
         Self {
-            terrain: Terrain::new(seed),
+            terrain,
             threads,
             rings: Default::default(),
             free: Vec::new(),
@@ -330,8 +330,24 @@ impl Slab {
     }
 }
 
+/// Packs a brick. Where too many materials meet, as happens far away at the borders of biomes, the
+/// rarest ones turn into the most common one.
 fn pack(voxels: &Voxels) -> Brick {
-    Brick::pack(voxels).expect("terrain uses too many materials in one brick")
+    if let Ok(brick) = Brick::pack(voxels) {
+        return brick;
+    }
+    let mut counts: Vec<(usize, u16)> = Vec::new();
+    for voxel in voxels.iter().filter(|v| **v != 0) {
+        match counts.iter_mut().find(|(_, material)| material == voxel) {
+            Some((count, _)) => *count += 1,
+            None => counts.push((1, *voxel)),
+        }
+    }
+    counts.sort_by(|a, b| b.cmp(a));
+    let common = &counts[..16];
+    let keep = |voxel: &u16| *voxel == 0 || common.iter().any(|(_, material)| material == voxel);
+    let reduced = voxels.map(|voxel| if keep(&voxel) { voxel } else { common[0].1 });
+    Brick::pack(&reduced).expect("sixteen materials fit")
 }
 
 /// Runs a [`Builder`] on background threads.
@@ -348,7 +364,7 @@ struct Shared {
 }
 
 impl Streamer {
-    pub fn new(seed: u32, focus: Focus) -> Self {
+    pub fn new(terrain: Arc<Terrain>, focus: Focus) -> Self {
         let shared = Arc::new(Shared {
             focus: Mutex::new(focus),
             ..Default::default()
@@ -357,7 +373,7 @@ impl Streamer {
         let (sender, updates) = sync_channel(1);
         let (released, slots) = channel();
         let worker = shared.clone();
-        thread::spawn(move || work(seed, &worker, &sender, &slots));
+        thread::spawn(move || work(terrain, &worker, &sender, &slots));
         Self {
             shared,
             updates,
@@ -398,14 +414,14 @@ impl Drop for Streamer {
 
 /// Sends rings as they get done, and `None` whenever there is nothing left to do.
 fn work(
-    seed: u32,
+    terrain: Arc<Terrain>,
     shared: &Shared,
     updates: &SyncSender<Option<RingUpdate>>,
     slots: &Receiver<Vec<u32>>,
 ) {
     // Leave two cores to the renderer and the system.
     let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
-    let mut builder = Builder::new(seed, threads);
+    let mut builder = Builder::new(terrain, threads);
     while !shared.stop.load(Relaxed) {
         slots.try_iter().for_each(|slots| builder.release(slots));
         let focus = *shared.focus.lock().expect("the viewer panicked");
@@ -433,6 +449,10 @@ mod tests {
     use bs_core::bytes_of;
     use bs_world::World;
 
+    fn world() -> Arc<Terrain> {
+        Arc::new(Terrain::with_seed(1))
+    }
+
     const FULL: CellBox = [[0; 3], [CELLS; 3]];
 
     /// 64-bit FNV-1a.
@@ -446,13 +466,13 @@ mod tests {
 
     #[test]
     fn worlds_only_change_on_purpose() {
-        let mut builder = Builder::new(1, 8);
+        let mut builder = Builder::new(world(), 8);
         let hash = [0, 4]
             .map(|level| fingerprint(&builder.build(level, centered(level, [0, 100, 0]), FULL)));
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0x4910_ed43_f0ea_5e75, 0x5f7e_9b63_1882_00bd],
+            [0xf7dd_a06e_a5c2_8fec, 0x3ebd_9ceb_c1aa_8e63],
             "new hashes: {hash:#018x?}"
         );
     }
@@ -463,10 +483,10 @@ mod tests {
         let here = centered(1, [0, 100, 0]);
         let there = centered(1, [300, 40, -170]);
         let half = [[10, 20, 0], [CELLS, 100, 90]];
-        let mut moving = Builder::new(1, 8);
+        let mut moving = Builder::new(world(), 8);
         let first = moving.build(1, here, half);
         let second = moving.build(1, there, FULL);
-        let fresh = Builder::new(1, 3).build(1, there, FULL);
+        let fresh = Builder::new(world(), 3).build(1, there, FULL);
         assert_eq!(second.origin, fresh.origin);
 
         let used = |cells: &[Cell]| cells.iter().filter(|c| c.as_brick().is_some()).count();
@@ -494,7 +514,7 @@ mod tests {
 
     #[test]
     fn every_ring_ends_up_full_and_centered() {
-        let mut builder = Builder::new(1, 8);
+        let mut builder = Builder::new(world(), 8);
         for position in [[0, 100, 0], [40, 9000, 700], [900, 100, 0]] {
             let focus = Focus {
                 position,
@@ -510,7 +530,7 @@ mod tests {
 
     #[test]
     fn landing_brings_back_detail_first() {
-        let mut builder = Builder::new(1, 8);
+        let mut builder = Builder::new(world(), 8);
         let at = |y| Focus {
             position: [0, y, 0],
             velocity: [0; 3],
@@ -521,5 +541,14 @@ mod tests {
             assert_eq!(builder.advance(at(100)).unwrap().level, level);
             assert!(builder.surrounds(level, [0, 100, 0]));
         }
+    }
+
+    #[test]
+    fn bricks_with_too_many_materials_keep_the_common_ones() {
+        let voxels: Voxels = std::array::from_fn(|i| if i < 400 { 1 } else { (i % 30) as u16 });
+        let brick = pack(&voxels);
+        assert_eq!(brick.get(0), 1);
+        // Air stays air, and everything solid stays solid.
+        assert!((0..512).all(|i| (brick.get(i) == 0) == (voxels[i] == 0)));
     }
 }

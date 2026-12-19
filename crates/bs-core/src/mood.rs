@@ -1,0 +1,97 @@
+//! How a place feels: what it does to the light, the air and the image.
+
+/// Colors are linear. The fourth value of the first three is how strongly they apply, up to 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mood {
+    pub sky: [f32; 4],
+    pub horizon: [f32; 4],
+    pub light: [f32; 4],
+    /// Thickness of the air. 1 is normal.
+    pub haze: f32,
+    /// Multiplies the finished image.
+    pub tint: [f32; 3],
+    /// How much the corners darken, from 0 to 1.
+    pub vignette: f32,
+    pub saturation: f32,
+}
+
+impl Default for Mood {
+    fn default() -> Self {
+        Self {
+            sky: [1.0, 1.0, 1.0, 0.0],
+            horizon: [1.0, 1.0, 1.0, 0.0],
+            light: [1.0, 1.0, 1.0, 0.0],
+            haze: 1.0,
+            tint: [1.0; 3],
+            vignette: 0.0,
+            saturation: 1.0,
+        }
+    }
+}
+
+impl Mood {
+    /// Goes the given share of the way to another mood.
+    pub fn towards(&self, other: &Self, share: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * share;
+        // Colors that hardly apply must not drag the mixture towards them.
+        let color = |a: [f32; 4], b: [f32; 4]| {
+            let strength = mix(a[3], b[3]);
+            let weight = if strength > 0.0 {
+                b[3] * share / strength
+            } else {
+                0.0
+            };
+            let channel = |i: usize| a[i] + (b[i] - a[i]) * weight;
+            [channel(0), channel(1), channel(2), strength]
+        };
+        Self {
+            sky: color(self.sky, other.sky),
+            horizon: color(self.horizon, other.horizon),
+            light: color(self.light, other.light),
+            haze: mix(self.haze, other.haze),
+            tint: std::array::from_fn(|i| mix(self.tint[i], other.tint[i])),
+            vignette: mix(self.vignette, other.vignette),
+            saturation: mix(self.saturation, other.saturation),
+        }
+    }
+}
+
+/// Reads a color like `#ff8040` and makes it linear.
+pub fn parse_color(text: &str) -> Result<[f32; 3], String> {
+    let digits = text.strip_prefix('#').filter(|d| d.len() == 6);
+    let number = digits.and_then(|d| u32::from_str_radix(d, 16).ok());
+    let number = number.ok_or_else(|| format!("`{text}` is not a color like #ff8040"))?;
+    Ok([16, 8, 0].map(|shift| {
+        let c = (number >> shift & 0xFF) as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colors_are_read_and_made_linear() {
+        assert_eq!(parse_color("#ff0000"), Ok([1.0, 0.0, 0.0]));
+        assert!((parse_color("#808080").unwrap()[0] - 0.2159).abs() < 1e-3);
+        for bad in ["ff0000", "#ff00", "#gg0000", ""] {
+            assert!(parse_color(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn moods_blend_without_pulling_in_unused_colors() {
+        let purple = Mood {
+            sky: [0.5, 0.0, 1.0, 0.8],
+            ..Mood::default()
+        };
+        let halfway = Mood::default().towards(&purple, 0.5);
+        assert_eq!(halfway.sky, [0.5, 0.0, 1.0, 0.4]);
+        assert_eq!(purple.towards(&purple, 0.3), purple);
+    }
+}

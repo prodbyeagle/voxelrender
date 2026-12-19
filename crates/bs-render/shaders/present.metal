@@ -3,6 +3,7 @@
 
 struct Finish {
     float4 grade; // x: exposure, y: saturation, z: 1 if the image went through `upscale`.
+    float4 tint;  // Multiplies the image. w: how dark the corners are.
 };
 
 // Fitted ACES curve by Krzysztof Narkowicz.
@@ -154,6 +155,9 @@ kernel void finish(constant Finish &constants [[buffer(0)]],
     if (constants.grade.z > 0.0) color = tone_up(color);
     color *= constants.grade.x;
     color = max(mix(float3(luminance(color)), color, constants.grade.y), 0.0);
+    color *= constants.tint.rgb;
+    float2 off_center = uv - 0.5;
+    color *= 1.0 - constants.tint.w * smoothstep(0.1, 0.55, dot(off_center, off_center) * 1.1);
     color = srgb(tonemap(color));
 
     // Hide the steps between the 256 shades of the display, which show in smooth skies.

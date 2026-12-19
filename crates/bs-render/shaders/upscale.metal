@@ -1,16 +1,18 @@
 // Turns a series of small images, each shifted by a different part of a pixel, into a large one.
 // Does the same as MetalFX, in a fraction of the time, and tuned for the hard edges of voxels.
 
-// How many frames' worth of samples a pixel remembers, at rest and in motion.
-constant float REST_MEMORY = 120.0;
-constant float MOTION_MEMORY = 12.0;
+// How many frames' worth of samples a pixel remembers, while nothing changes and otherwise.
+constant float STILL_MEMORY = 120.0;
+constant float MOTION_MEMORY = 16.0;
 // How far old colors may be from those around a pixel now, in standard deviations.
-constant float REST_REACH = 8.0;
-constant float MOTION_REACH = 1.2;
+constant float STILL_REACH = 8.0;
+constant float MOTION_REACH = 1.4;
 // How quickly samples lose weight with their distance from a pixel's middle.
 constant float SHARPNESS = 2.5;
-// Distances that differ by less than this factor may belong to the same surface.
-constant float DEPTH_TOLERANCE = 1.04;
+// Distances that differ by less than this share may belong to the same surface.
+constant float DEPTH_TOLERANCE = 0.05;
+// How far to trust the past where only the neighbors of a pixel saw a surface.
+constant float SEEN_NEARBY = 0.7;
 
 // Averages are taken with bright colors toned down. A single very bright sample would otherwise
 // outweigh all others and make edges flicker.
@@ -53,22 +55,30 @@ static float4 read_history(texture2d<float, access::sample> history, float2 at) 
     return clamp(sum / total, min(min(a, b), min(c, d)), max(max(a, b), max(c, d)));
 }
 
-// Whether the last frame saw a point too, rather than something in front of it. `depth` is how far
-// away the point was. The world stands still, so this can be checked instead of guessed.
-static bool was_visible(texture2d<float, access::sample> old_depths, float2 at, float depth) {
+// Whether the last frame saw a surface at a spot, rather than something in front of it or behind
+// it: 1 if so, less if only its neighbors did, and 0 if it was hidden. `depth` is how far away the
+// surface was. The world stands still, so this can be checked instead of guessed.
+static float seen_before(texture2d<float, access::sample> old_depths, float2 at, float depth) {
     constexpr sampler closest(filter::nearest, address::clamp_to_edge);
     float2 size = float2(old_depths.get_width(), old_depths.get_height());
-    // Stored as 1 / distance. Looks at 4×4 pixels, as each frame sees edges a bit elsewhere.
+    // Stored as 1 / distance. Among leaves, every pixel has another depth, so lying between the
+    // neighbors is enough. The sky only matches the sky, as nothing is further away.
+    float inverse = 1.0 / max(depth, 1.0);
+    float tolerance = inverse * DEPTH_TOLERANCE + 1e-6;
     float nearest = 0.0;
     float furthest = INFINITY;
-    for (int i = 0; i < 4; i++) {
-        float2 offset = float2(i & 1, i >> 1) * 2.0 - 1.0;
-        float4 around = old_depths.gather(closest, (at + offset) / size);
-        nearest = max(nearest, max(max(around.x, around.y), max(around.z, around.w)));
-        furthest = min(furthest, min(min(around.x, around.y), min(around.z, around.w)));
+    for (int reach = 0; reach < 2; reach++) {
+        for (int i = 0; i < (reach == 0 ? 1 : 4); i++) {
+            float2 offset = reach == 0 ? 0.0 : float2(i & 1, i >> 1) * 2.0 - 1.0;
+            float4 around = old_depths.gather(closest, (at + offset) / size);
+            nearest = max(nearest, max(max(around.x, around.y), max(around.z, around.w)));
+            furthest = min(furthest, min(min(around.x, around.y), min(around.z, around.w)));
+        }
+        if (inverse < nearest + tolerance && inverse > furthest - tolerance) {
+            return reach == 0 ? 1.0 : SEEN_NEARBY;
+        }
     }
-    float inverse = 1.0 / max(depth, 1.0);
-    return inverse < nearest * DEPTH_TOLERANCE && inverse * DEPTH_TOLERANCE > furthest;
+    return 0.0;
 }
 
 kernel void upscale(constant Frame &frame [[buffer(0)]],
@@ -120,13 +130,15 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
 
     float4 old = 0.0;
     if (frame.history > 0 && all(uv > 0.0) && all(uv < 1.0)) {
-        bool rests = speed < 0.01;
-        bool visible = rests || was_visible(old_depths, uv * traced - frame.jitter.zw, old_depth);
-        old = rests ? history.read(at) : read_history(history, before);
-        // The light may have changed. Colors far from anything around here are out of date.
-        float reach = rests ? REST_REACH : visible ? MOTION_REACH : 1.0;
-        old.rgb = clamp(old.rgb, mean - deviation * reach - 0.02, mean + deviation * reach + 0.02);
-        old.w = min(old.w, rests ? REST_MEMORY : visible ? MOTION_MEMORY : 1.0);
+        bool moves = speed > 0.01;
+        old = moves ? read_history(history, before) : history.read(at);
+        float seen = 1.0;
+        if (moves) seen = seen_before(old_depths, uv * traced - frame.jitter.zw, old_depth);
+        // What was hidden until now must not keep the color of what hid it. Elsewhere, colors that
+        // are far from anything around here are out of date, unless nothing can have changed.
+        float reach = frame.is_still ? STILL_REACH : MOTION_REACH * seen;
+        old.rgb = clamp(old.rgb, mean - deviation * reach - 0.002, mean + deviation * reach + 0.002);
+        old.w = min(old.w, frame.is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen));
     }
     output.write(float4((old.rgb * old.w + sum) / (old.w + weights), old.w + weights), at);
 }

@@ -86,6 +86,14 @@ settings! {
     sky = 1.0, "Himmelslicht", 0.0..3.0 / 0.05, Percent;
     glow = 1.0, "Lava und Kristalle", 0.0..4.0 / 0.05, Percent;
     exposure = 0.4, "Belichtung", 0.05..2.0 / 0.01, None;
+    /// How strongly biomes color the light and the image.
+    mood = 1.0, "Biom-Stimmung", 0.0..1.0 / 0.05, Percent;
+    /// What the world is made of. Changing any of these builds it anew.
+    mountains = 1.0, "Berge", 0.0..3.0 / 0.05, Percent;
+    hills = 1.0, "Hügel", 0.0..3.0 / 0.05, Percent;
+    caves = 1.0, "Höhlen", 0.0..3.0 / 0.05, Percent;
+    trees = 1.0, "Bäume", 0.0..3.0 / 0.05, Percent;
+    biome_size = 1.0, "Biomgröße", 0.2..4.0 / 0.05, Percent;
     /// Below 0 is bluish, above is yellowish.
     warmth = 0.0, "Farbwärme", -1.0..1.0 / 0.05, Percent;
     saturation = 1.0, "Sättigung", 0.0..2.0 / 0.05, Percent;

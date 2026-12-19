@@ -10,9 +10,9 @@ pub use camera::Camera;
 pub use rings::{RingView, Rings};
 pub use shaders::compile_embedded;
 
-use bs_core::{Config, Pod, error, info};
+use bs_core::{Config, Mood, Pod, error, info};
 use bs_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
-use bs_world::{RING_LEVELS, RingUpdate, Voxel, materials};
+use bs_world::{DEFAULT_MATERIALS, Material, RING_LEVELS, RingUpdate, Voxel, parse_materials};
 use camera::View;
 use shaders::{Pipelines, Watcher};
 use sky::Light;
@@ -80,7 +80,8 @@ struct Frame {
     lod_distance: f32,
     cache_history: f32,
     view: u32,
-    padding: [u32; 3],
+    is_still: u32,
+    padding: [u32; 2],
     rings: [RingView; RING_LEVELS],
 }
 
@@ -101,6 +102,7 @@ unsafe impl Pod for FilterStep {}
 #[derive(Clone, Copy)]
 struct Finish {
     grade: [f32; 4],
+    tint: [f32; 4],
 }
 
 unsafe impl Pod for Finish {}
@@ -198,6 +200,10 @@ pub struct Renderer {
     /// The last frame's camera, if its history is still usable.
     previous: Option<Camera>,
     previous_light: Option<Light>,
+    /// Settings, mood and camera of the last frame.
+    last_look: Option<(Config, Mood, Camera)>,
+    /// Frames since anything changed that the image shows.
+    unchanged: u32,
     /// Frames since the light last changed.
     settled: u32,
     resting: bool,
@@ -211,15 +217,32 @@ impl Renderer {
             watcher: Watcher::default(),
             rings: Rings::new(device),
             cache: Cache::new(device),
-            materials: device.new_buffer(materials::TABLE),
+            materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
             targets: None,
             previous: None,
             previous_light: None,
+            last_look: None,
+            unchanged: 0,
             settled: 0,
             resting: false,
             index: 0,
             device: device.clone(),
         })
+    }
+
+    /// Changes the colors of all materials. The table is in the order of their IDs.
+    pub fn set_materials(&mut self, table: &[Material]) {
+        // A new buffer, as the GPU may still be reading the old one.
+        self.materials = self.device.new_buffer(table);
+        self.settled = 0;
+        self.unchanged = 0;
+    }
+
+    /// Empties the world, to fill it with another one.
+    pub fn forget_world(&mut self) {
+        self.rings = Rings::new(&self.device);
+        self.cache = Cache::new(&self.device);
+        self.previous = None;
     }
 
     /// Whether [`Renderer::apply`] can take another ring before the next frame is drawn.
@@ -229,6 +252,7 @@ impl Renderer {
 
     /// Replaces a ring of the world, starting with the next frame.
     pub fn apply(&mut self, update: RingUpdate) {
+        self.unchanged = 0;
         self.rings.apply(update);
     }
 
@@ -266,7 +290,7 @@ impl Renderer {
     pub fn draw(
         &mut self,
         commands: &mut Commands,
-        config: &Config,
+        (config, mood): (&Config, &Mood),
         lighting: Lighting,
         camera: &Camera,
         output: &Texture,
@@ -286,13 +310,30 @@ impl Renderer {
         }
         let targets = self.targets.as_ref().expect("just created");
 
-        let light = Light::new(config);
-        if self.previous_light.replace(light) == Some(light) {
+        let light = Light::new(config, mood);
+        // Compare with the light of the last change, so that slow changes count as well.
+        if self
+            .previous_light
+            .is_some_and(|old| light.is_close_to(&old))
+        {
             self.settled = self.settled.saturating_add(1);
         } else {
+            self.previous_light = Some(light);
             self.settled = 0;
         }
         let light_changes = self.settled < SETTLE_FRAMES;
+        let look = Some((config.clone(), *mood, *camera));
+        self.unchanged = if look == self.last_look {
+            self.unchanged.saturating_add(1)
+        } else {
+            0
+        };
+        // Other views show something else entirely. Nothing of the last image fits.
+        let view = |look: &(Config, Mood, Camera)| (look.0.debug_view, look.0.lighting);
+        if self.last_look.as_ref().map(view) != look.as_ref().map(view) {
+            self.previous = None;
+        }
+        self.last_look = look;
 
         let base = camera.voxel().map(|v| v.div_euclid(BASE_STEP) * BASE_STEP);
         let aspect = size.0 as f32 / size.1 as f32;
@@ -325,7 +366,8 @@ impl Renderer {
                 CACHE_HISTORY
             },
             view: config.debug_view as u32,
-            padding: [0; 3],
+            is_still: u32::from(rests && self.unchanged >= SETTLE_FRAMES),
+            padding: [0; 2],
             rings: self.rings.views(base, config.view as usize),
         };
         let new = self.index as usize % 2;
@@ -473,10 +515,11 @@ impl Renderer {
             &Finish {
                 grade: [
                     config.exposure * light.adaptation(),
-                    config.saturation,
+                    config.saturation * mood.saturation,
                     f32::from(upscaling == Upscaling::Own),
                     0.0,
                 ],
+                tint: [mood.tint[0], mood.tint[1], mood.tint[2], mood.vignette],
             },
         );
 

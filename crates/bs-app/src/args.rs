@@ -7,6 +7,8 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --screenshot FILE        render --frames frames (default 64) without a window, save a PNG
   --size WxH               screenshot size (default 1280x720)
   --camera X,Y,Z,YAW,PITCH starting view, in voxels and degrees
+  --biome NAME             start in a biome, by the start of its name
+  --above N                start this many voxels higher
   --fly SPEED              fly forward at this many meters per second
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting from brickstorm.cfg
@@ -20,6 +22,8 @@ pub struct Args {
     pub screenshot: Option<PathBuf>,
     pub size: (usize, usize),
     pub camera: Option<Camera>,
+    pub biome: Option<String>,
+    pub above: f32,
     pub fly: f32,
     pub profile: bool,
     pub menu: bool,
@@ -35,6 +39,8 @@ impl Args {
             screenshot: None,
             size: (1280, 720),
             camera: None,
+            biome: None,
+            above: 0.0,
             fly: 0.0,
             profile: false,
             menu: false,
@@ -49,6 +55,10 @@ impl Args {
                 "--reference" => parsed.reference = true,
                 "--menu" => parsed.menu = true,
                 "--profile" => parsed.profile = true,
+                "--biome" => parsed.biome = Some(value()?),
+                "--above" => {
+                    parsed.above = value()?.parse().map_err(|_| "--above needs a number")?
+                }
                 "--fly" => parsed.fly = value()?.parse().map_err(|_| "--fly needs a number")?,
                 "--screenshot" => parsed.screenshot = Some(value()?.into()),
                 "--frames" => {

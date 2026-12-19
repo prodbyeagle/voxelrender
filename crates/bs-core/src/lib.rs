@@ -3,11 +3,13 @@
 pub mod config;
 pub mod log;
 pub mod math;
+pub mod mood;
 pub mod png;
 pub mod stats;
 
 pub use config::Config;
 pub use math::Vec3;
+pub use mood::Mood;
 pub use stats::FrameStats;
 
 /// Types that can be copied to and from the GPU as raw bytes.

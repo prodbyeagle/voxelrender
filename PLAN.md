@@ -43,13 +43,13 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 
 **The rule for every change**
 
-- `cargo run --release -p bs-bench` renders fixed views: cave, ground, high up, full flight, and later one per biome.
+- `cargo run --release -p bs-bench` renders fixed views: several biomes, a cave, high up, and full flight. Commits older than the biomes cannot show these.
 - It alternates between the old and the new version, because the GPU's clock drifts by up to 2×. Results of separate runs cannot be compared.
 - A change that makes any view more than 3 % slower is not committed, unless it has a budget below or wins the time back elsewhere.
 
 ## Next steps
 
-In this order. Walking and plants come before biomes, because biomes are built from plants and judged on foot.
+In this order.
 
 ### 1. Performance: done
 
@@ -67,9 +67,35 @@ Ideas that are left, for when a later step needs time back:
 
 Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because trees are only 4 to 5 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
 
-Single blades of grass and flowers do not block the way. Step 3 should replace this rule with plants that know they are plants.
+Single blades of grass and flowers do not block the way. Step 5 should replace this rule with plants that know they are plants.
 
-### 3. Plants you can recognize
+### 3. Biomes and terrain: done
+
+Slow maps of how far inland, how eroded and how close to a ridge a place is shape the land, as in Minecraft: plains, rivers, coasts, seas, and mountains up to about 50 m. Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Each has its own sky, light, haze and color grading, which blend over about 60 m.
+
+Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both. Sliders in the menu change mountains, hills, caves, trees and the size of biomes. Generating the world takes a quarter less time than before.
+
+### 4. A proper game around it
+
+- **Main menu:** play, new world, settings, quit. Escape pauses the game.
+- **Settings for players,** in pages, modeled on Minecraft's. The debug menu on Tab stays.
+- **Loading screen,** until the world around the player is there. Nobody should see levels of detail pop in at the start.
+- **Anti-aliasing to choose from:** off, FXAA, and temporal.
+- **Post-processing:** bloom, sharpening, vignette.
+- With shadows off, sides that face away from the sun are no longer darker.
+
+### 5. Nature
+
+In this order:
+
+1. **Sky in voxel style:** square sun and moon, blocky stars and clouds.
+2. **Fog** that lies in valleys and over water, thicker at night and in some biomes. The taiga at night is already scary, and should stay so.
+3. **Plants you can recognize,** see below.
+4. **Water** with waves, transparent near the shore.
+5. **Weather:** rain, snow, thunderstorms.
+6. **Wind** that moves grass, leaves, clouds and rain. It has to be planned for when building plants: moving voxels in the world is too slow, so rays have to be bent instead.
+
+#### Plants you can recognize
 
 Roses, sunflowers, tulips, grasses, ferns, mushrooms.
 
@@ -80,31 +106,23 @@ Roses, sunflowers, tulips, grasses, ferns, mushrooms.
 **Budget:** 0.5 ms on the ground, nothing elsewhere.
 **Done when** you can name five flowers by looking at them, and the change to plain voxels does not catch the eye.
 
-### 4. Biomes and terrain
+### 6. Hand, inventory and building
 
-Slow maps of temperature, moisture and magic decide what grows where. A biome defines ground, plants, trees and the shape of the land, and also its **mood**: sky, light, haze and how the camera sees.
+- A hand, and what it holds.
+- Nine slots at the bottom, and the inventory on E.
+- **Open question: how to build.** A voxel is 5 cm, far too small to place one by one, and a player who is small makes the world huge. One idea is to place and remove blocks of 8³ voxels, 40 cm wide. These are exactly our bricks, so they are cheap to change. To be decided before any work starts.
 
-| Biome | Character |
-|---|---|
-| Meadow, forest | What exists today, with more variety |
-| Desert | Dunes, rock arches, hard light |
-| Snow | Pale sky, frozen lakes |
-| Mushroom land | Giant glowing mushrooms, pink haze |
-| Magic forest | Purple sky, glowing plants, soft shimmer at the edges of the view |
+### 7. Animals, monsters and fighting
 
-- The mood changes gradually over about 100 m, so that walking into a magic forest feels like arriving.
-- Camera effects per biome: color, vignette, glow around bright things.
-- Rivers, real lakes and oceans, and cliffs that are not all alike.
-
-**Budget:** 0.3 ms for camera effects. World generation must still keep up with 40 m/s.
-**Done when** each biome is recognizable from a single screenshot, and no border between two is a visible line.
+Needs the hand first, and a way to draw things that move.
 
 ## Later
 
 - **Sound:** steps by material, wind, caves, a theme per biome.
-- **Weather:** rain, snow, clouds. The storm setting only changes light so far.
 - **Better small lights** in caves, so that crystals light their surroundings without spots.
-- **Building and digging,** saving, flowing water, sand and lava. Not important for now.
+- Saving worlds, flowing water, sand and lava.
+
+**Mipmaps** do not apply: surfaces have no textures. The levels of detail do the same job, and their reach is a setting.
 
 Not planned: Windows, Linux, Intel Macs, multiplayer.
 
@@ -116,7 +134,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `bs-core` | Math, settings, logging, statistics, PNG |
 | `bs-gpu` | Safe wrapper around Metal and MetalFX |
 | `bs-world` | Voxels, bricks, rings, CPU ray tracer for tests |
-| `bs-gen` | Terrain, and loading it around the viewer |
+| `bs-gen` | Terrain, biomes, trees, and loading them around the viewer |
 | `bs-render` | Ray tracing, light, sky, final image |
 | `bs-ui` | Interface toolkit, independent of the game |
 | `bs-app` | The game: window, input, camera, menu |
