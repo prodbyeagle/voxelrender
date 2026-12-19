@@ -182,10 +182,15 @@ fn difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
 }
 
 fn meadow() -> Scene {
+    outdoors([136.0, 420.0, -1478.0], -2.0, -0.3)
+}
+
+/// Part of the generated world. Angles are in radians.
+fn outdoors(position: [f64; 3], yaw: f32, pitch: f32) -> Scene {
     let camera = Camera {
-        position: [136.0, 420.0, -1478.0],
-        yaw: -2.0,
-        pitch: -0.3,
+        position,
+        yaw,
+        pitch,
         fov: 1.2,
     };
     let focus = Focus {
@@ -250,8 +255,13 @@ fn upscaling_beats_stretching() {
             )
         });
         println!("speed {speed}: stretched {stretched:.2}, own {own:.2}, MetalFX {metalfx:.2}");
-        assert!(own < stretched * 0.95, "{own} vs {stretched}");
-        assert!(own < metalfx * 1.02, "{own} vs {metalfx}");
+        // In motion, calm edges matter more than sharp ones. See `images_do_not_flicker`.
+        let goal = if speed == 0.0 {
+            stretched * 0.9
+        } else {
+            metalfx * 1.12
+        };
+        assert!(own < goal, "{own} vs {goal}");
     }
 }
 
@@ -304,4 +314,59 @@ fn caves_are_smooth_in_motion() {
     println!("moving {moving:.2}, brute force with as many frames at rest {brute_force:.2}");
     assert!(moving < 9.0, "the light is off by {moving}");
     assert!(moving < brute_force, "the cache does not help");
+}
+
+/// Share of pixels that visibly change between images that should be the same, in percent. The
+/// camera steps back and forth by `sway`, and every image is compared with the last one from the
+/// same place.
+fn flicker(scene: &Scene, config: &Config, sway: Vec3) -> f64 {
+    const FRAMES: usize = 24;
+    let mut renderer = Renderer::new(&scene.device).unwrap();
+    for ring in &scene.rings {
+        renderer.apply_now(ring.clone());
+    }
+    let mut images = Vec::new();
+    for frame in 0..120 + FRAMES {
+        let _pool = AutoreleasePool::new();
+        let mut camera = scene.camera;
+        camera.move_by(sway * (frame % 2) as f32);
+        let mut commands = scene.queue.new_commands();
+        let lighting = Lighting::from_config(config);
+        renderer.draw(&mut commands, config, lighting, &camera, &scene.output);
+        commands.commit().wait().unwrap();
+        if frame >= 120 {
+            images.push(scene.output.read());
+        }
+    }
+    let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
+    let pairs = images.iter().zip(&images[2..]);
+    let changed = pairs.map(|(a, b)| {
+        let pixels = a.iter().zip(b);
+        pixels.filter(|(a, b)| change(a, b) > Some(6)).count()
+    });
+    let compared = (FRAMES - 2) * images[0].len();
+    changed.sum::<usize>() as f64 / compared as f64 * 100.0
+}
+
+#[test]
+fn images_do_not_flicker() {
+    let _pool = AutoreleasePool::new();
+    let near = meadow();
+    let far = outdoors([512.0, 900.0, 690.0], 0.3, -0.2);
+    for (name, scene, time) in [
+        ("near by day", &near, 9.2),
+        ("near at night", &near, 23.0),
+        ("far by day", &far, 9.2),
+        ("far at night", &far, 23.0),
+    ] {
+        let config = Config {
+            time,
+            ..Config::default()
+        };
+        let resting = flicker(scene, &config, Vec3::default());
+        let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15));
+        println!("{name}: resting {resting:.2} %, moving {moving:.2} %");
+        assert!(resting < 0.1, "{resting} % of pixels flicker at rest");
+        assert!(moving < 2.0, "{moving} % of pixels flicker in motion");
+    }
 }

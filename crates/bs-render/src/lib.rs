@@ -105,18 +105,6 @@ struct Finish {
 
 unsafe impl Pod for Finish {}
 
-/// `Upscale` in `shaders/upscale.metal`.
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct Upscale {
-    jitter: [f32; 4],
-    size: [f32; 2],
-    reset: u32,
-    padding: u32,
-}
-
-unsafe impl Pod for Upscale {}
-
 /// How traced pixels become screen pixels. The order is that of the `upscaler` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Upscaling {
@@ -136,7 +124,8 @@ struct Targets {
     upscaling: Upscaling,
     metalfx: Option<Upscaler>,
     color: Texture,
-    depth: Texture,
+    /// The upscaler compares this frame's with the last one's.
+    depth: [Texture; 2],
     motion: Texture,
     /// As big as the screen. Our own upscaler needs the last one for the next.
     upscaled: [Texture; 2],
@@ -167,7 +156,7 @@ impl Targets {
                 .then(|| Upscaler::new(device, size, screen))
                 .flatten(),
             color: texture(Format::Rgba16Float, size),
-            depth: texture(Format::R32Float, size),
+            depth: [(); 2].map(|_| texture(Format::R32Float, size)),
             motion: texture(Format::Rg16Float, size),
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
@@ -441,7 +430,7 @@ impl Renderer {
                 &targets.surfaces,
                 half_surfaces,
                 &targets.color,
-                &targets.depth,
+                &targets.depth[new],
                 &targets.motion,
             ],
             &frame,
@@ -454,24 +443,19 @@ impl Renderer {
                     &[],
                     &[
                         &targets.color,
-                        &targets.depth,
-                        &targets.motion,
+                        &targets.depth[new],
+                        &targets.depth[old],
                         &targets.upscaled[old],
                         &targets.upscaled[new],
                     ],
-                    &Upscale {
-                        jitter: frame.jitter,
-                        size: [size.0 as f32, size.1 as f32],
-                        reset: self.previous.is_none().into(),
-                        padding: 0,
-                    },
+                    &frame,
                 );
                 &targets.upscaled[new]
             }
             (Upscaling::MetalFx, Some(upscaler)) => {
                 let input = UpscalerInput {
                     color: &targets.color,
-                    depth: &targets.depth,
+                    depth: &targets.depth[new],
                     motion: &targets.motion,
                     jitter,
                     reset: self.previous.is_none(),
