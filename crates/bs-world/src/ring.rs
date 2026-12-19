@@ -3,6 +3,7 @@
 //! from 5 cm voxels nearby to mountains 13 km away.
 
 use crate::{BRICK_SIZE, Brick, Cell, Voxel, voxel_index};
+use std::thread;
 
 /// Cells along each edge of a ring. One row of cells fits the bits of a `u128`.
 pub const RING_CELLS: usize = 128;
@@ -107,61 +108,110 @@ impl World {
     }
 }
 
-/// Records in every empty cell how far away the nearest solid cell is, up to
-/// [`Cell::MAX_SKIP`]. Solid cells outside the ring are not known and not considered.
+/// Records in every empty cell how far rays can go from there. See [`Cell`]. Solid cells outside
+/// the ring are not known and not considered.
 pub fn measure_empty_space(cells: &mut [Cell]) {
     const N: usize = RING_CELLS;
-    // One bit per cell that is solid or within `skip` of one. Growing that region by a cell in
-    // all directions is a few shifts and ORs for 128 cells at once.
-    let mut near = vec![0u128; N * N];
-    for (row, cells) in near.iter_mut().zip(cells.chunks(N)) {
-        for (x, cell) in cells.iter().enumerate() {
-            *row |= u128::from(cell.as_empty().is_none()) << x;
+    // One bit per cell, 128 of them at once.
+    let mut solid = vec![0u128; N * N];
+    for (row, cells) in solid.iter_mut().zip(cells.chunks_mut(N)) {
+        for (x, cell) in cells.iter_mut().enumerate() {
+            if cell.is_empty() {
+                *cell = Cell::EMPTY;
+            } else {
+                *row |= 1 << x;
+            }
         }
     }
-    let mut grown = near.clone();
-    for skip in 1..=Cell::MAX_SKIP {
-        for row in &mut grown {
-            *row |= *row << 1 | *row >> 1;
+    let digits: Vec<[Vec<u128>; 3]> = thread::scope(|scope| {
+        let solid = &solid;
+        let workers: Vec<_> = (0..8)
+            .map(|octant| scope.spawn(move || skip_digits(solid.clone(), octant)))
+            .collect();
+        workers
+            .into_iter()
+            .map(|w| w.join().expect("measuring empty space panicked"))
+            .collect()
+    });
+    const ROWS: usize = N * N / 8;
+    thread::scope(|scope| {
+        for (chunk, cells) in cells.chunks_mut(ROWS * N).enumerate() {
+            let digits = &digits;
+            scope.spawn(move || {
+                for (i, cells) in cells.chunks_mut(N).enumerate() {
+                    let row = chunk * ROWS + i;
+                    for (part, cells) in cells.chunks_mut(32).enumerate() {
+                        // Bit `x` of number `i` becomes bit `i` of cell `x`.
+                        let planes: [u32; 24] = std::array::from_fn(|i| {
+                            (digits[i / 3][i % 3][row] >> (32 * part)) as u32
+                        });
+                        let mut skips = [0u32; 32];
+                        for (i, plane) in planes.into_iter().enumerate() {
+                            for (x, skip) in skips.iter_mut().enumerate() {
+                                *skip |= (plane >> x & 1) << i;
+                            }
+                        }
+                        for (cell, skip) in cells.iter_mut().zip(skips) {
+                            if cell.is_empty() {
+                                cell.set_skips(skip);
+                            }
+                        }
+                    }
+                }
+            });
         }
-        for plane in grown.chunks_mut(N) {
-            let mut below = 0;
-            for y in 0..N {
-                let above = if y + 1 < N { plane[y + 1] } else { 0 };
-                let row = plane[y];
-                plane[y] |= below | above;
-                below = row;
+    });
+}
+
+/// The binary digits of every cell's choice from [`Cell::SKIPS`] for one octant, lowest first.
+fn skip_digits(mut blocked: Vec<u128>, octant: usize) -> [Vec<u128>; 3] {
+    let mut digits = [0; 3].map(|_| vec![0u128; blocked.len()]);
+    for (i, sizes) in Cell::SKIPS.windows(2).enumerate() {
+        // `blocked` holds cells whose cube of the last size has something in it. Spreading it
+        // further against the direction of the rays makes that the next size.
+        let goal = (sizes[1] - sizes[0] + 1) as usize;
+        let mut reach = 1;
+        while reach < goal {
+            let by = reach.min(goal - reach);
+            spread(&mut blocked, octant, by);
+            reach += by;
+        }
+        // Cells that are still free choose `i + 1` instead of `i`. Change the digits that differ.
+        for (digit, rows) in digits.iter_mut().enumerate() {
+            if (i ^ (i + 1)) >> digit & 1 != 0 {
+                for (row, blocked) in rows.iter_mut().zip(&blocked) {
+                    *row ^= !blocked;
+                }
             }
-        }
-        let mut below = [0; N];
-        for z in 0..N {
-            for (y, below) in below.iter_mut().enumerate() {
-                let above = if z + 1 < N { grown[(z + 1) * N + y] } else { 0 };
-                let row = grown[z * N + y];
-                grown[z * N + y] |= *below | above;
-                *below = row;
-            }
-        }
-        let mut changed = false;
-        for (i, (near, grown)) in near.iter_mut().zip(&grown).enumerate() {
-            let mut reached = grown & !*near;
-            changed |= reached != 0;
-            while reached != 0 {
-                cells[i * N + reached.trailing_zeros() as usize] = Cell::empty(skip);
-                reached &= reached - 1;
-            }
-            *near = *grown;
-        }
-        if !changed {
-            break;
         }
     }
-    for (row, cells) in near.iter().zip(cells.chunks_mut(N)) {
-        let mut far = !row;
-        while far != 0 {
-            cells[far.trailing_zeros() as usize] = Cell::empty(Cell::MAX_SKIP);
-            far &= far - 1;
+    digits
+}
+
+/// Adds to every cell what is `by` cells further in the direction of an octant, along each axis.
+fn spread(rows: &mut [u128], octant: usize, by: usize) {
+    const N: usize = RING_CELLS;
+    for row in rows.iter_mut() {
+        *row |= if octant & 1 != 0 {
+            *row >> by
+        } else {
+            *row << by
+        };
+    }
+    // Going in the right order, no row is changed before it is read.
+    for plane in rows.chunks_mut(N) {
+        if octant & 2 != 0 {
+            (0..N - by).for_each(|y| plane[y] |= plane[y + by]);
+        } else {
+            (by..N).rev().for_each(|y| plane[y] |= plane[y - by]);
         }
+    }
+    if octant & 4 != 0 {
+        (0..(N - by) * N).for_each(|i| rows[i] |= rows[i + by * N]);
+    } else {
+        (by * N..N * N)
+            .rev()
+            .for_each(|i| rows[i] |= rows[i - by * N]);
     }
 }
 
@@ -177,15 +227,33 @@ mod tests {
             cells[cell_index(at)] = Cell::uniform(1);
         }
         measure_empty_space(&mut cells);
-        for z in 0..RING_CELLS {
-            for y in (0..RING_CELLS).step_by(3) {
-                for x in 0..RING_CELLS {
-                    let at = [x, y, z];
-                    let distance = |to: [usize; 3]| (0..3).map(|a| at[a].abs_diff(to[a])).max();
-                    let nearest = solid.into_iter().filter_map(distance).min().unwrap() as u32;
-                    let found = cells[cell_index(at)].as_empty().unwrap_or(0);
-                    assert_eq!(found, nearest.min(Cell::MAX_SKIP), "{at:?}");
-                }
+        for (i, cell) in cells.iter().enumerate().step_by(7) {
+            let at = [
+                i % RING_CELLS,
+                i / RING_CELLS % RING_CELLS,
+                i / RING_CELLS.pow(2),
+            ];
+            if solid.contains(&at) {
+                assert_eq!(cell.as_uniform(), Some(1));
+                continue;
+            }
+            for octant in 0..8 {
+                // How large a cube can get until it holds a solid cell, or `None` if never.
+                let limit = |to: &[usize; 3]| {
+                    (0..3).try_fold(0, |size, a| {
+                        let ahead = octant >> a & 1 != 0;
+                        let gap = if ahead {
+                            to[a].checked_sub(at[a])
+                        } else {
+                            at[a].checked_sub(to[a])
+                        };
+                        gap.map(|gap| gap.max(size))
+                    })
+                };
+                let limit = solid.iter().filter_map(limit).min().unwrap_or(usize::MAX);
+                let fits = |size: &i32| *size as usize <= limit;
+                let expected = Cell::SKIPS.into_iter().rfind(fits).unwrap();
+                assert_eq!(cell.skip(octant), expected, "{at:?}, octant {octant}");
             }
         }
     }

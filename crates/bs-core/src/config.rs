@@ -89,7 +89,8 @@ settings! {
     shadows = 1.0, "Schatten", 0.0..1.0 / 1.0, None, SWITCH;
     /// Traced pixels per screen pixel along each axis.
     render_scale = 0.6, "Auflösung", 0.33..1.0 / 0.01, Percent;
-    metalfx = 1.0, "MetalFX", 0.0..1.0 / 1.0, None, SWITCH;
+    /// How traced pixels become screen pixels. See `Upscaling` in `bs-render`.
+    upscaler = 1.0, "Hochskalieren", 0.0..2.0 / 1.0, None, &["Aus", "Eigenes", "MetalFX"];
     /// How far fine voxels reach.
     lod = 1.0, "Detailreichweite", 0.3..1.0 / 0.05, Percent;
     /// Number of rings of detail. Each one doubles the distance.
@@ -157,7 +158,11 @@ impl Config {
         let mut config = Self::default();
         for (index, line) in text.lines().enumerate() {
             let line = line.split('#').next().unwrap_or("").trim();
-            if !line.is_empty() {
+            let key = line.split('=').next().unwrap_or("").trim();
+            if line.contains('=') && !SETTINGS.iter().any(|s| s.key == key) {
+                // Settings come and go. An old file should still work.
+                crate::warn!("settings, line {}: skipped unknown key `{key}`", index + 1);
+            } else if !line.is_empty() {
                 config
                     .assign(line)
                     .map_err(|e| format!("line {}: {e}", index + 1))?;
@@ -208,7 +213,10 @@ mod tests {
     #[test]
     fn reports_the_offending_line() {
         for (text, message) in [
-            ("width = 800\nwdith = 1", "line 2: unknown key `wdith`"),
+            (
+                "wdith = 1\nwidth = x",
+                "line 2: invalid value `x` for `width`",
+            ),
             ("vsync = yes", "line 1: invalid value `yes` for `vsync`"),
             ("height = 0", "line 1: `height` must be between 64 and 8192"),
             ("time = nan", "line 1: `time` must be between 0 and 24"),

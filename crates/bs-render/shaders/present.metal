@@ -2,7 +2,7 @@
 // the display's range.
 
 struct Finish {
-    float4 grade; // x: exposure, y: saturation.
+    float4 grade; // x: exposure, y: saturation, z: 1 if the image went through `upscale`.
 };
 
 // Fitted ACES curve by Krzysztof Narkowicz.
@@ -137,7 +137,9 @@ kernel void finish(constant Finish &constants [[buffer(0)]],
                    uint2 at [[thread_position_in_grid]]) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
     float2 uv = (float2(at) + 0.5) / float2(screen.get_width(), screen.get_height());
-    float3 color = max(image.sample(smooth, uv).rgb, 0.0) * constants.grade.x;
+    float3 color = max(image.sample(smooth, uv).rgb, 0.0);
+    if (constants.grade.z > 0.0) color = tone_up(color);
+    color *= constants.grade.x;
     color = max(mix(float3(luminance(color)), color, constants.grade.y), 0.0);
     color = srgb(tonemap(color));
 

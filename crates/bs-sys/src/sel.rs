@@ -98,7 +98,6 @@ selectors! {
     max_threads_per_group = "maxTotalThreadsPerThreadgroup";
     new_function_with_name = "newFunctionWithName:";
     set_math_mode = "setMathMode:";
-    thread_execution_width = "threadExecutionWidth";
 
     // MTLCommandQueue, MTLCommandBuffer, MTLComputeCommandEncoder
     command_buffer = "commandBuffer";

@@ -66,8 +66,11 @@ impl Brick {
 
 /// What fills one cell of a ring, in four bytes: nothing, a single material, or a brick.
 ///
-/// Bit 31 marks cells without a brick. They hold their material in the low 16 bits and, if empty,
-/// a skip distance above it. Other cells hold a brick index.
+/// Cells without a brick have bit 31 set. Of those, empty ones have bit 30 set too, and solid ones
+/// hold their material in the low 16 bits. Other cells hold a brick index.
+///
+/// Empty cells also know how far rays can go: for each of the eight diagonal directions, three
+/// bits choose from [`Cell::SKIPS`] the size of a cube of empty cells that starts here.
 #[repr(transparent)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cell(u32);
@@ -75,16 +78,12 @@ pub struct Cell(u32);
 unsafe impl Pod for Cell {}
 
 impl Cell {
-    pub const EMPTY: Self = Self::empty(1);
-    pub const MAX_SKIP: u32 = 64;
+    /// Says nothing about the cells around it.
+    pub const EMPTY: Self = Self(Self::UNIFORM | Self::AIR);
+    /// Sizes of empty cubes that a cell can tell apart.
+    pub const SKIPS: [i32; 8] = [1, 2, 3, 5, 8, 14, 24, 40];
     const UNIFORM: u32 = 1 << 31;
-
-    /// An empty cell with nothing solid less than `skip` cells away along any axis or diagonal.
-    /// Rays use this to cross open space quickly. The smallest distance, 1, says nothing.
-    pub const fn empty(skip: u32) -> Self {
-        assert!(skip >= 1 && skip <= Self::MAX_SKIP);
-        Self(Self::UNIFORM | skip << 16)
-    }
+    const AIR: u32 = 1 << 30;
 
     pub fn uniform(voxel: Voxel) -> Self {
         match voxel {
@@ -99,17 +98,33 @@ impl Cell {
         Self(index)
     }
 
+    pub fn is_empty(self) -> bool {
+        self.0 & Self::EMPTY.0 == Self::EMPTY.0
+    }
+
     pub fn as_uniform(self) -> Option<Voxel> {
-        (self.0 & Self::UNIFORM != 0).then_some(self.0 as Voxel)
+        match self.0 & Self::UNIFORM {
+            0 => None,
+            _ if self.is_empty() => Some(0),
+            _ => Some(self.0 as Voxel),
+        }
     }
 
     pub fn as_brick(self) -> Option<usize> {
         (self.0 & Self::UNIFORM == 0).then_some(self.0 as usize)
     }
 
-    /// The skip distance, if the cell is empty.
-    pub fn as_empty(self) -> Option<u32> {
-        (self.as_uniform() == Some(0)).then_some(self.0 >> 16 & 0xFF)
+    /// The size of the empty cube that starts at this empty cell. Bits 0, 1 and 2 of `octant` are
+    /// set if it extends towards positive x, y and z.
+    pub fn skip(self, octant: usize) -> i32 {
+        debug_assert!(self.is_empty());
+        Self::SKIPS[(self.0 >> (3 * octant) & 7) as usize]
+    }
+
+    /// Sets the choices from [`Cell::SKIPS`] of an empty cell, three bits for each octant.
+    pub(crate) fn set_skips(&mut self, skips: u32) {
+        debug_assert!(self.is_empty() && skips >> 24 == 0);
+        self.0 = Self::EMPTY.0 | skips;
     }
 }
 
@@ -137,11 +152,13 @@ mod tests {
 
     #[test]
     fn cells_keep_their_kind() {
-        assert_eq!(Cell::empty(64).as_uniform(), Some(0));
-        assert_eq!(Cell::empty(64).as_empty(), Some(64));
+        let mut empty = Cell::EMPTY;
+        empty.set_skips(7 << 21);
+        assert_eq!((empty.skip(7), empty.skip(6)), (40, 1));
+        assert_eq!((empty.as_uniform(), empty.as_brick()), (Some(0), None));
         assert_eq!(Cell::uniform(0), Cell::EMPTY);
-        assert_eq!(Cell::uniform(7).as_empty(), None);
         assert_eq!(Cell::uniform(u16::MAX).as_uniform(), Some(u16::MAX));
+        assert!(!Cell::uniform(u16::MAX).is_empty());
         assert_eq!(Cell::uniform(1).as_brick(), None);
         assert_eq!(Cell::brick(0).as_brick(), Some(0));
         assert_eq!(Cell::brick(0).as_uniform(), None);

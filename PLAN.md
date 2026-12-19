@@ -15,33 +15,35 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 
 ## Performance
 
-**Where we are.** 2560×1440, path tracing, 60 % resolution with MetalFX, M5 with 10 GPU cores:
+**Where we are.** GPU time per frame in ms, 2560×1440, path tracing, M5 with 10 GPU cores. The display runs at 240 Hz, which leaves 4.2 ms per frame.
 
-| View | GPU time per frame |
-|---|---|
-| Cave | about 6 ms |
-| On the ground | about 8 ms |
-| High up over forest | about 10 ms |
+| View | Before step 1, 60 % | Now, 60 % | Now, 50 % | Now, 75 % |
+|---|---|---|---|---|
+| Cave | 5.8 | 3.8 | 3.1 | 5.0 |
+| On the ground | 8.2 | 5.0 | 4.1 | 6.6 |
+| High up over forest | 10.5 | 6.9 | 5.6 | 9.6 |
+| Full flight | 8.9 | 6.1 | | |
 
-The display runs at 240 Hz, which leaves 4.2 ms per frame. Only simple lighting at 40 % resolution gets there today.
+**What costs time** at 60 %, in ms:
 
-**What costs time** (high up over forest, which is the worst case):
-
-| Part | Time |
-|---|---|
-| Finding what each pixel sees | 4.2 ms |
-| Light | 2.4 ms |
-| MetalFX | 1.1 ms |
-| Everything else | 1.4 ms |
+| Part | Ground | High up |
+|---|---|---|
+| Finding what each pixel sees | 1.2 | 2.8 |
+| Light, with smoothing | 2.1 | 2.3 |
+| Upscaling | 1.0 | 1.0 |
+| Everything else | 0.7 | 0.9 |
 
 **What we know**
 
 - What is behind the camera is not drawn. Rays start only at pixels. It stays in memory, for turning around and for the shadows it casts into view.
 - **Less detail in the distance does not help.** Cutting the reach of fine voxels to 30 % made no measurable difference. Cost follows the number of pixels, not the size of the world. Coarser distances are a matter of looks.
+- **The M5's ray tracing units do not help.** A prototype that gave them our bricks as boxes drew the same image ten times slower than our own tracer, and took 4 to 13 ms to prepare each newly loaded ring. Triangles were not tried.
+- **MetalFX costs 2.3 ms** in a real frame, twice what it takes on its own, and smears voxels in motion. Our own upscaler takes 1 ms and is closer to the truth in motion. MetalFX remains as an option.
+- Storing cells in small tiles, and guessing pixels between two on the same surface, brought nothing.
 
 **The rule for every change**
 
-- A benchmark renders fixed views: cave, ground, high up, full flight, and later one per biome.
+- `cargo run --release -p bs-bench` renders fixed views: cave, ground, high up, full flight, and later one per biome.
 - It alternates between the old and the new version, because the GPU's clock drifts by up to 2×. Results of separate runs cannot be compared.
 - A change that makes any view more than 3 % slower is not committed, unless it has a budget below or wins the time back elsewhere.
 
@@ -49,16 +51,17 @@ The display runs at 240 Hz, which leaves 4.2 ms per frame. Only simple lighting 
 
 In this order. Walking and plants come before biomes, because biomes are built from plants and judged on foot.
 
-### 1. Performance
+### 1. Performance: done
 
-| Work | Why |
+The goal was 6 ms on the ground with path tracing. It is 5.0 ms, a third less in every view. The gains came from our own upscaler, from storing how far rays can go for each direction separately, from skipping small empty blocks inside bricks, and from computing the image in compact tiles.
+
+Ideas that are left, for when a later step needs time back:
+
+| Idea | Expected gain |
 |---|---|
-| Benchmark tool (`bs-bench`) | Makes the rule above possible. |
-| Test the M5's ray tracing units | They could speed up the largest item. We do not know by how much: the tracer already skips empty space well, and voxels inside bricks stay our job. |
-| Reuse what the last frame saw | Most rays could start just in front of what they hit last time. |
-| MetalFX frame interpolation, as an option | More frames on screen, at the price of some input delay. |
-
-**Done when** path tracing on the ground takes at most 6 ms, or we know from measurements why it cannot. 240 real frames with path tracing is the dream, not a promise. With interpolation it is within reach.
+| Start rays near what the last frame saw | Up to 1 ms high up, little elsewhere |
+| Trace sun shadows for half the pixels per frame | 0.3 ms |
+| Generate frames in between with MetalFX | Smoother, but with input delay, and MetalFX is slow and soft here |
 
 ### 2. Walking
 
@@ -118,10 +121,12 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `bs-render` | Ray tracing, light, sky, final image |
 | `bs-ui` | Interface toolkit, independent of the game |
 | `bs-app` | The game: window, input, camera, menu |
+| `bs-bench` | Compares the speed of the working tree with a commit |
 
-- **Voxels** are 5 cm wide. 8³ of them make a brick of 352 bytes. Empty areas store how far away the next solid thing is, so rays cross them in one step.
+- **Voxels** are 5 cm wide. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
 - **Ten rings of detail** surround the viewer, each twice as wide and half as fine as the last, reaching 13 km. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
-- **Rays:** one per traced pixel finds what is visible. Every other pixel in each direction is traced in full, and those between start just in front of what their neighbors hit. Light is traced at half the resolution. All of this runs in compute shaders, not yet on the ray tracing units.
+- **Rays:** one per traced pixel finds what is visible. Every other pixel in each direction is traced in full, and those between start just in front of what their neighbors hit. Light is traced at half the resolution. All of this runs in compute shaders.
+- **Upscaling:** frames are traced at 60 % of the resolution, each shifted by part of a pixel, and collected into a sharp full image.
 - **Light cache:** bounced light is stored in the world, in patches of 4³ voxels, and refined by a fixed number of paths per frame. Caves are therefore smooth in motion.
 - **Tests** compare the GPU tracer with one on the CPU, the fast light with brute force, and upscaling with plain stretching.
 

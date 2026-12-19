@@ -6,11 +6,12 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io};
 
 /// In the order they are joined: later files use what earlier ones define.
-const FILES: [(&str, &str); 5] = [
+const FILES: [(&str, &str); 6] = [
     ("common.metal", include_str!("../shaders/common.metal")),
     ("cache.metal", include_str!("../shaders/cache.metal")),
     ("trace.metal", include_str!("../shaders/trace.metal")),
     ("denoise.metal", include_str!("../shaders/denoise.metal")),
+    ("upscale.metal", include_str!("../shaders/upscale.metal")),
     ("present.metal", include_str!("../shaders/present.metal")),
 ];
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -37,6 +38,7 @@ pub struct Pipelines {
     pub accumulate: Pipeline,
     pub blur: Pipeline,
     pub compose: Pipeline,
+    pub upscale: Pipeline,
     pub finish: Pipeline,
 }
 
@@ -51,6 +53,7 @@ impl Pipelines {
             accumulate: library.pipeline("accumulate")?,
             blur: library.pipeline("blur")?,
             compose: library.pipeline("compose")?,
+            upscale: library.pipeline("upscale")?,
             finish: library.pipeline("finish")?,
         })
     }

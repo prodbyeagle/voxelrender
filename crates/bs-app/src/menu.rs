@@ -17,7 +17,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "lighting",
             "shadows",
             "render_scale",
-            "metalfx",
+            "upscaler",
             "lod",
             "view",
             "vsync",

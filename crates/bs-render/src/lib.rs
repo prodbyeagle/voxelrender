@@ -24,7 +24,7 @@ const STOPPING_HISTORY: u32 = 4;
 /// And while it rests, when nothing in view changes.
 const RESTING_HISTORY: u32 = 1024;
 /// Pixels between taps in each blur pass.
-const BLUR_SPACINGS: [u32; 3] = [1, 2, 4];
+const BLUR_SPACINGS: [u32; 2] = [1, 3];
 /// Paths per frame that refine the light cache.
 const CACHE_PATHS: (usize, usize) = (320, 180);
 /// Same as `CACHE_SLOTS` in `shaders/cache.metal`, and the sizes of the structures there.
@@ -103,18 +103,41 @@ struct Finish {
 
 unsafe impl Pod for Finish {}
 
+/// `Upscale` in `shaders/upscale.metal`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Upscale {
+    jitter: [f32; 4],
+    size: [f32; 2],
+    reset: u32,
+    padding: u32,
+}
+
+unsafe impl Pod for Upscale {}
+
+/// How traced pixels become screen pixels. The order is that of the `upscaler` setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Upscaling {
+    /// Stretches every frame on its own.
+    Stretch,
+    /// Collects samples over several frames. See `shaders/upscale.metal`.
+    Own,
+    MetalFx,
+}
+
 /// Textures that depend on the resolution. The pairs swap roles every frame: one is this frame's,
 /// the other the last one's.
 struct Targets {
     screen: (usize, usize),
     size: (usize, usize),
     half: (usize, usize),
-    upscaler: Option<Upscaler>,
+    upscaling: Upscaling,
+    metalfx: Option<Upscaler>,
     color: Texture,
     depth: Texture,
     motion: Texture,
-    /// As big as the screen.
-    upscaled: Texture,
+    /// As big as the screen. Our own upscaler needs the last one for the next.
+    upscaled: [Texture; 2],
     surfaces: Texture,
     light: Texture,
     half_surfaces: [Texture; 2],
@@ -124,7 +147,12 @@ struct Targets {
 }
 
 impl Targets {
-    fn new(device: &Device, screen: (usize, usize), size: (usize, usize), upscale: bool) -> Self {
+    fn new(
+        device: &Device,
+        screen: (usize, usize),
+        size: (usize, usize),
+        upscaling: Upscaling,
+    ) -> Self {
         let half = (size.0.div_ceil(2), size.1.div_ceil(2));
         let texture = |format, size: (usize, usize)| device.new_texture(format, size.0, size.1);
         let pair = |format| [texture(format, half), texture(format, half)];
@@ -132,13 +160,14 @@ impl Targets {
             screen,
             size,
             half,
-            upscaler: upscale
+            upscaling,
+            metalfx: (upscaling == Upscaling::MetalFx)
                 .then(|| Upscaler::new(device, size, screen))
                 .flatten(),
             color: texture(Format::Rgba16Float, size),
             depth: texture(Format::R32Float, size),
             motion: texture(Format::Rg16Float, size),
-            upscaled: texture(Format::Rgba16Float, screen),
+            upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
             light: texture(Format::Rgba16Float, half),
             half_surfaces: pair(Format::Rg32Uint),
@@ -175,8 +204,6 @@ pub struct Renderer {
     cache: Cache,
     materials: Buffer,
     targets: Option<Targets>,
-    /// Whether the targets have an upscaler, or would have one if it were supported.
-    upscale: bool,
     /// The last frame's camera, if its history is still usable.
     previous: Option<Camera>,
     previous_light: Option<Light>,
@@ -195,7 +222,6 @@ impl Renderer {
             cache: Cache::new(device),
             materials: device.new_buffer(materials::TABLE),
             targets: None,
-            upscale: false,
             previous: None,
             previous_light: None,
             settled: 0,
@@ -252,11 +278,14 @@ impl Renderer {
         let screen = output.size();
         let scale = config.render_scale;
         let size = (scaled(screen.0, scale), scaled(screen.1, scale));
-        let upscale = config.metalfx > 0.0;
-        let fits = |t: &Targets| t.size == size && t.screen == screen;
-        if !self.targets.as_ref().is_some_and(fits) || self.upscale != upscale {
-            self.targets = Some(Targets::new(&self.device, screen, size, upscale));
-            self.upscale = upscale;
+        let upscaling = match config.upscaler as u32 {
+            0 => Upscaling::Stretch,
+            1 => Upscaling::Own,
+            _ => Upscaling::MetalFx,
+        };
+        let fits = |t: &Targets| t.size == size && t.screen == screen && t.upscaling == upscaling;
+        if !self.targets.as_ref().is_some_and(fits) {
+            self.targets = Some(Targets::new(&self.device, screen, size, upscaling));
             self.previous = None;
         }
         let targets = self.targets.as_ref().expect("just created");
@@ -272,9 +301,9 @@ impl Renderer {
         let base = camera.voxel().map(|v| v.div_euclid(BASE_STEP) * BASE_STEP);
         let aspect = size.0 as f32 / size.1 as f32;
         let rests = self.previous == Some(*camera) && !light_changes;
-        let jitter_at = |index| match &targets.upscaler {
-            Some(_) => Camera::jitter(index),
-            None => [0.0; 2],
+        let jitter_at = |index| match upscaling {
+            Upscaling::Stretch => [0.0; 2],
+            _ => Camera::jitter(index),
         };
         let jitter = jitter_at(self.index);
         let old_jitter = jitter_at(self.index.wrapping_sub(1));
@@ -408,8 +437,29 @@ impl Renderer {
             ],
             &frame,
         );
-        let image = match &targets.upscaler {
-            Some(upscaler) => {
+        let image = match (upscaling, &targets.metalfx) {
+            (Upscaling::Own, _) => {
+                commands.dispatch(
+                    &pipelines.upscale,
+                    screen,
+                    &[],
+                    &[
+                        &targets.color,
+                        &targets.depth,
+                        &targets.motion,
+                        &targets.upscaled[old],
+                        &targets.upscaled[new],
+                    ],
+                    &Upscale {
+                        jitter: frame.jitter,
+                        size: [size.0 as f32, size.1 as f32],
+                        reset: self.previous.is_none().into(),
+                        padding: 0,
+                    },
+                );
+                &targets.upscaled[new]
+            }
+            (Upscaling::MetalFx, Some(upscaler)) => {
                 let input = UpscalerInput {
                     color: &targets.color,
                     depth: &targets.depth,
@@ -417,10 +467,10 @@ impl Renderer {
                     jitter,
                     reset: self.previous.is_none(),
                 };
-                upscaler.encode(commands, &input, &targets.upscaled);
-                &targets.upscaled
+                upscaler.encode(commands, &input, &targets.upscaled[0]);
+                &targets.upscaled[0]
             }
-            None => &targets.color,
+            _ => &targets.color,
         };
         commands.dispatch(
             &pipelines.finish,
@@ -431,7 +481,7 @@ impl Renderer {
                 grade: [
                     config.exposure * light.adaptation(),
                     config.saturation,
-                    0.0,
+                    f32::from(upscaling == Upscaling::Own),
                     0.0,
                 ],
             },

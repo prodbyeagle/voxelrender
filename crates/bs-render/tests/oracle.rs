@@ -170,7 +170,7 @@ impl Scene {
 fn native() -> Config {
     Config {
         render_scale: 1.0,
-        metalfx: 0.0,
+        upscaler: 0.0,
         ..Config::default()
     }
 }
@@ -228,9 +228,9 @@ fn outdoor_light_matches_brute_force() {
 fn upscaling_beats_stretching() {
     let _pool = AutoreleasePool::new();
     let scene = meadow();
-    let small = |metalfx| Config {
-        render_scale: 0.5,
-        metalfx,
+    let small = |upscaler| Config {
+        render_scale: 0.6,
+        upscaler,
         ..Config::default()
     };
     for speed in [0.0, 0.4] {
@@ -243,15 +243,15 @@ fn upscaling_beats_stretching() {
             })
         };
         let truth = scene.render(&native(), Lighting::Path, path());
-        let [stretched, upscaled] = [0.0, 1.0].map(|metalfx| {
+        let [stretched, own, metalfx] = [0.0, 1.0, 2.0].map(|upscaler| {
             difference(
-                &scene.render(&small(metalfx), Lighting::Path, path()),
+                &scene.render(&small(upscaler), Lighting::Path, path()),
                 &truth,
             )
         });
-        println!("speed {speed}: stretched {stretched:.2}, upscaled {upscaled:.2}");
-        let goal = if speed == 0.0 { 0.9 } else { 1.0 };
-        assert!(upscaled < stretched * goal, "{upscaled} vs {stretched}");
+        println!("speed {speed}: stretched {stretched:.2}, own {own:.2}, MetalFX {metalfx:.2}");
+        assert!(own < stretched * 0.95, "{own} vs {stretched}");
+        assert!(own < metalfx * 1.02, "{own} vs {metalfx}");
     }
 }
 

@@ -48,6 +48,7 @@ pub fn trace(
         .map(|d| if d.abs() < 1e-8 { 1e-8 } else { d });
     let step = d.map(|d| if d > 0.0 { 1 } else { -1 });
     let ahead = d.map(|d| i32::from(d > 0.0));
+    let octant = (ahead[0] + 2 * ahead[1] + 4 * ahead[2]) as usize;
     let mut axis = 1;
     let mut t = 0.0f32;
 
@@ -71,9 +72,11 @@ pub fn trace(
         let mut cell: [i32; 3] = std::array::from_fn(|a| at(t, a) >> 3);
         while (0..3).all(|a| (first[a]..end[a]).contains(&cell[a])) {
             let contents = world.cell(level, cell);
-            // Reach of the box around this cell that the next step leaves.
-            let reach = contents.as_empty().unwrap_or(1) as i32 - 1;
-            if contents.as_empty().is_none() {
+            // How many cells further the empty cube that the next step leaves extends.
+            let mut reach = 0;
+            if contents.is_empty() {
+                reach = contents.skip(octant) - 1;
+            } else {
                 let low = cell.map(|c| c * SIZE);
                 let mut voxel: [i32; 3] =
                     std::array::from_fn(|a| at(t, a).clamp(low[a], low[a] + SIZE - 1));
@@ -107,15 +110,15 @@ pub fn trace(
                 std::array::from_fn(|a| ((boundary[a] * SIZE) as f32 - o[a]) * inverse[a]);
             axis = nearest(exit);
             t = exit[axis];
-            if t > limit && contents.as_empty().is_some() {
+            if t > limit && contents.is_empty() {
                 break;
             }
             cell = std::array::from_fn(|a| {
                 if a == axis {
                     boundary[a] + ahead[a] - 1
                 } else {
-                    let low = (cell[a] - reach).max(first[a]);
-                    (at(t, a) >> 3).clamp(low, (cell[a] + reach).min(end[a] - 1))
+                    let other = (cell[a] + step[a] * reach).clamp(first[a], end[a] - 1);
+                    (at(t, a) >> 3).clamp(cell[a].min(other), cell[a].max(other))
                 }
             });
         }

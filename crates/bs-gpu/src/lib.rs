@@ -16,6 +16,8 @@ const LOAD_ACTION_LOAD: usize = 1;
 const STORE_ACTION_STORE: usize = 1;
 const BLEND_ONE_MINUS_SOURCE_ALPHA: usize = 5;
 const PRIMITIVE_TRIANGLE_STRIP: usize = 4;
+/// Edge length of the tiles that images are computed in, in pixels.
+const TILE: usize = 8;
 const MATH_MODE_SAFE: isize = 0;
 const MATH_MODE_FAST: isize = 2;
 const STATUS_COMPLETED: usize = 4;
@@ -217,12 +219,11 @@ impl Library {
                 found.id() => Id, &mut error => *mut Id; Id];
             let pipeline = Obj::from_owned(pipeline)
                 .ok_or_else(|| format!("`{function}`: {}", describe(error)))?;
-            let width = msg![pipeline.id(), sel::thread_execution_width(); usize];
-            let total = msg![pipeline.id(), sel::max_threads_per_group(); usize];
+            let threads = msg![pipeline.id(), sel::max_threads_per_group(); usize];
             Ok(Pipeline {
                 name: function.into(),
                 pipeline,
-                group: [width, total / width, 1],
+                threads,
             })
         }
     }
@@ -231,7 +232,8 @@ impl Library {
 pub struct Pipeline {
     name: String,
     pipeline: Obj,
-    group: [usize; 3],
+    /// Most threads that one group may have.
+    threads: usize,
 }
 
 /// Draws shapes over an image. See [`Library::draw_pipeline`].
@@ -313,6 +315,7 @@ impl Queue {
             let buffer = msg![self.0.id(), sel::command_buffer(); Id];
             Commands {
                 buffer: Obj::retain(buffer).expect("Metal command buffer creation failed"),
+                encoder: None,
                 profile: None,
             }
         }
@@ -330,6 +333,8 @@ impl Queue {
 /// A command buffer that is still being recorded.
 pub struct Commands {
     buffer: Obj,
+    /// Takes dispatches. Consecutive ones share it, as starting a new one takes time.
+    encoder: Option<Obj>,
     profile: Option<(Queue, Vec<(String, f64)>)>,
 }
 
@@ -346,8 +351,18 @@ impl Commands {
         textures: &[&Texture],
         constants: &T,
     ) {
+        // Threads of a group run in step. Compact tiles of pixels do similar work, so that few of
+        // them have to wait for others.
+        let group = match size {
+            (_, 1) => [pipeline.threads, 1, 1],
+            _ => [TILE, TILE.min(pipeline.threads / TILE), 1],
+        };
         unsafe {
-            let encoder = msg![self.buffer.id(), sel::compute_command_encoder(); Id];
+            let encoder = self.encoder.get_or_insert_with(|| {
+                let encoder = msg![self.buffer.id(), sel::compute_command_encoder(); Id];
+                Obj::retain(encoder).expect("no compute encoder")
+            });
+            let encoder = encoder.id();
             msg![encoder, sel::set_pipeline(), pipeline.pipeline.id() => Id; ()];
             for (i, buffer) in buffers.iter().enumerate() {
                 msg![encoder, sel::set_buffer(), buffer.obj.id() => Id, 0 => usize, i => usize; ()];
@@ -360,10 +375,16 @@ impl Commands {
                 msg![encoder, sel::set_texture(), texture.0.id() => Id, i => usize; ()];
             }
             msg![encoder, sel::dispatch_threads(), [size.0, size.1, 1] => [usize; 3],
-                pipeline.group => [usize; 3]; ()];
-            msg![encoder, sel::end_encoding(); ()];
+                group => [usize; 3]; ()];
         }
         self.measure(&pipeline.name);
+    }
+
+    /// Must come before anything that is not a dispatch.
+    fn end_dispatches(&mut self) {
+        if let Some(encoder) = self.encoder.take() {
+            unsafe { msg![encoder.id(), sel::end_encoding(); ()] }
+        }
     }
 
     /// Draws one rectangle (a strip of four vertices) per instance over `target`. The vertex
@@ -381,6 +402,7 @@ impl Commands {
         if instances.is_empty() {
             return;
         }
+        self.end_dispatches();
         let buffer = device.new_buffer(instances);
         let bytes = bytes_of(std::slice::from_ref(constants));
         unsafe {
@@ -406,6 +428,9 @@ impl Commands {
 
     /// When profiling, runs what was recorded since the last call and notes the time it took.
     fn measure(&mut self, name: &str) {
+        if self.profile.is_some() {
+            self.end_dispatches();
+        }
         if let Some((queue, times)) = &mut self.profile {
             let next = queue.new_commands().buffer;
             let done = std::mem::replace(&mut self.buffer, next);
@@ -422,10 +447,12 @@ impl Commands {
 
     /// Shows the drawable once these commands have finished.
     pub fn present(&mut self, drawable: Drawable) {
+        self.end_dispatches();
         unsafe { msg![self.buffer.id(), sel::present_drawable(), drawable.0.id() => Id; ()] }
     }
 
-    pub fn commit(self) -> Submission {
+    pub fn commit(mut self) -> Submission {
+        self.end_dispatches();
         unsafe { msg![self.buffer.id(), sel::commit(); ()] };
         Submission(self.buffer)
     }
@@ -477,6 +504,7 @@ impl Upscaler {
 
     /// Records the upscaling. `output` must be [`Format::Rgba16Float`].
     pub fn encode(&self, commands: &mut Commands, input: &UpscalerInput, output: &Texture) {
+        commands.end_dispatches();
         let id = self.0.id();
         unsafe {
             msg![id, sel::set_color_texture(), input.color.0.id() => Id; ()];
