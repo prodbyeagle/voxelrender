@@ -84,6 +84,11 @@ settings! {
     sun_size = 1.0, "Schattenweichheit", 0.0..8.0 / 0.1, Percent;
     storm = 0.0, "Sturm", 0.0..1.0 / 0.02, Percent;
     haze = 1.0, "Dunst", 0.0..6.0 / 0.1, Percent;
+    /// On the ground, above all at night.
+    fog = 1.0, "Bodennebel", 0.0..6.0 / 0.1, Percent;
+    /// Share of the sky that clouds cover. Storms bring more.
+    clouds = 0.45, "Wolken", 0.0..1.0 / 0.05, Percent;
+    wind = 3.0, "Wind", 0.0..30.0 / 0.5, MetersPerSecond;
     sun = 1.0, "Sonne und Mond", 0.0..3.0 / 0.05, Percent;
     sky = 1.0, "Himmelslicht", 0.0..3.0 / 0.05, Percent;
     glow = 1.0, "Lava und Kristalle", 0.0..4.0 / 0.05, Percent;

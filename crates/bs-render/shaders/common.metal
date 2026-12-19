@@ -68,6 +68,8 @@ struct Frame {
     uint view;
     uint is_still;       // 1 if nothing changed for a while: not the camera, the light or the world.
     uint padding[2];
+    float4 clouds;       // x: share of the sky they cover, yz: how far they moved, w: height of the base.
+    float4 air;          // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon.
     Ring rings[RING_LEVELS];
 };
 

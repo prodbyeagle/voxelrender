@@ -455,9 +455,18 @@ fn moving_past_trees_leaves_no_trails() {
             camera
         })
     };
-    let config = Config::default();
+    let config = Config {
+        bloom: 0.0,
+        // Their edges look different at another resolution, which is not what this is about.
+        clouds: 0.0,
+        ..Config::default()
+    };
     let moved = scene.render(&config, Lighting::Path, path(40));
-    let truth = scene.render(&native(), Lighting::Path, path(40));
+    let exact = Config {
+        clouds: 0.0,
+        ..native()
+    };
+    let truth = scene.render(&exact, Lighting::Path, path(40));
     // Only look at pixels deep inside the sky, which is smooth and blue.
     let width = scene.output.size().0;
     let is_sky = |i: usize| {

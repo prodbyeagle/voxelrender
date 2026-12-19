@@ -51,6 +51,8 @@ const PAGES: [(&str, &[&str]); 3] = [
             "warmth",
             "mood",
             "haze",
+            "fog",
+            "clouds",
             "bloom",
             "sharpness",
             "vignette",

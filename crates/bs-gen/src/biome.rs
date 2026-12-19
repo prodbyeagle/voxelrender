@@ -108,6 +108,7 @@ impl Biome {
             "sky" => self.mood.sky = color()?,
             "horizon" => self.mood.horizon = color()?,
             "light" => self.mood.light = color()?,
+            "fog" => self.mood.fog = number(0.0, 10.0)?,
             "haze" => self.mood.haze = number(0.0, 100.0)?,
             "tint" => self.mood.tint = parse_color(value)?,
             "vignette" => self.mood.vignette = number(0.0, 1.0)?,

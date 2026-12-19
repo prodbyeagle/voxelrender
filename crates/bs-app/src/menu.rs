@@ -27,7 +27,16 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ),
     (
         "Himmel",
-        &["time", "time_speed", "sun_angle", "storm", "haze"],
+        &[
+            "time",
+            "time_speed",
+            "sun_angle",
+            "storm",
+            "wind",
+            "clouds",
+            "haze",
+            "fog",
+        ],
     ),
     ("Licht", &["sun", "sky", "glow", "sun_size"]),
     (

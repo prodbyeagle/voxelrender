@@ -136,9 +136,10 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
         if (moves) seen = seen_before(old_depths, uv * traced - frame.jitter.zw, old_depth);
         // What was hidden until now must not keep the color of what hid it. Elsewhere, colors that
         // are far from anything around here are out of date, unless nothing can have changed.
-        float reach = frame.is_still ? STILL_REACH : MOTION_REACH * seen;
+        bool is_still = frame.is_still && colors.read(uint2(clamp(nearest, 0, last))).a > 0.0;
+        float reach = is_still ? STILL_REACH : MOTION_REACH * seen;
         old.rgb = clamp(old.rgb, mean - deviation * reach - 0.002, mean + deviation * reach + 0.002);
-        old.w = min(old.w, frame.is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen));
+        old.w = min(old.w, is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen));
     }
     output.write(float4((old.rgb * old.w + sum) / (old.w + weights), old.w + weights), at);
 }

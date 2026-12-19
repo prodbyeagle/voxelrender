@@ -2,6 +2,7 @@
 //! turns the result into an image.
 
 mod camera;
+mod clouds;
 mod rings;
 mod shaders;
 mod sky;
@@ -12,10 +13,12 @@ pub use shaders::compile_embedded;
 
 use bs_core::{Config, Mood, Pod, error, info};
 use bs_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
-use bs_world::{DEFAULT_MATERIALS, Material, RING_LEVELS, RingUpdate, Voxel, parse_materials};
+use bs_world::{
+    DEFAULT_MATERIALS, Material, RING_LEVELS, RingUpdate, VOXEL_METERS, Voxel, parse_materials,
+};
 use camera::View;
 use shaders::{Pipelines, Watcher};
-use sky::Light;
+use sky::{Air, Light};
 
 /// Past frames to average while the camera moves. Longer is smoother, but trails more.
 const MOVING_HISTORY: u32 = 16;
@@ -86,6 +89,8 @@ struct Frame {
     view: u32,
     is_still: u32,
     padding: [u32; 2],
+    clouds: [f32; 4],
+    air: [f32; 4],
     rings: [RingView; RING_LEVELS],
 }
 
@@ -223,6 +228,7 @@ pub struct Renderer {
     rings: Rings,
     cache: Cache,
     materials: Buffer,
+    cloud_pattern: Buffer,
     targets: Option<Targets>,
     /// The last frame's camera, if its history is still usable.
     previous: Option<Camera>,
@@ -235,6 +241,8 @@ pub struct Renderer {
     settled: u32,
     resting: bool,
     index: u32,
+    /// How far the wind has blown the clouds, in voxels.
+    wind: f64,
 }
 
 impl Renderer {
@@ -245,6 +253,7 @@ impl Renderer {
             rings: Rings::new(device),
             cache: Cache::new(device),
             materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
+            cloud_pattern: device.new_buffer(&clouds::pattern()),
             targets: None,
             previous: None,
             previous_light: None,
@@ -253,6 +262,7 @@ impl Renderer {
             settled: 0,
             resting: false,
             index: 0,
+            wind: 0.0,
             device: device.clone(),
         })
     }
@@ -263,6 +273,11 @@ impl Renderer {
         self.materials = self.device.new_buffer(table);
         self.settled = 0;
         self.unchanged = 0;
+    }
+
+    /// Lets the wind move the clouds on.
+    pub fn blow(&mut self, meters: f32) {
+        self.wind += f64::from(meters / VOXEL_METERS);
     }
 
     /// Empties the world, to fill it with another one.
@@ -344,6 +359,7 @@ impl Renderer {
         let targets = self.targets.as_ref().expect("just created");
 
         let light = Light::new(config, mood);
+        let air = Air::new(config, mood);
         // Compare with the light of the last change, so that slow changes count as well.
         if self
             .previous_light
@@ -401,6 +417,13 @@ impl Renderer {
             view: config.debug_view as u32,
             is_still: u32::from(rests && self.unchanged >= SETTLE_FRAMES),
             padding: [0; 2],
+            clouds: [
+                air.clouds,
+                cloud_origin(base[0], self.wind),
+                cloud_origin(base[2], 0.0),
+                base[1] as f32,
+            ],
+            air: [air.fog, f32::from(air.is_night), 0.0, 0.0],
             rings: self.rings.views(base, config.view as usize),
         };
         let new = self.index as usize % 2;
@@ -410,6 +433,7 @@ impl Renderer {
             rings: Rings { cells, bricks, .. },
             cache,
             materials,
+            cloud_pattern,
             ..
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
@@ -454,7 +478,14 @@ impl Renderer {
         commands.dispatch(
             &pipelines.trace_light,
             targets.half,
-            &[cells, bricks, materials, &cache.keys, &cache.patches],
+            &[
+                cells,
+                bricks,
+                materials,
+                &cache.keys,
+                &cache.patches,
+                cloud_pattern,
+            ],
             &[half_surfaces, &targets.light],
             &frame,
         );
@@ -499,7 +530,7 @@ impl Renderer {
         commands.dispatch(
             &pipelines.compose,
             size,
-            &[materials, &cache.keys, &cache.patches],
+            &[materials, &cache.keys, &cache.patches, cloud_pattern],
             &[
                 &targets.blur[blurs % 2],
                 &targets.surfaces,
@@ -617,6 +648,14 @@ impl Renderer {
         self.index = self.index.wrapping_add(1);
         self.rings.advance()
     }
+}
+
+/// Where the base of shader positions lies in the pattern of clouds. The pattern repeats after some
+/// hundred kilometers, so that numbers stay small enough to be exact.
+fn cloud_origin(base: i32, wind: f64) -> f32 {
+    // A multiple of `CLOUD_CELL` in `shaders/sky.metal`.
+    const PERIOD: f64 = 224.0 * clouds::PERIOD as f64 * 64.0;
+    (f64::from(base) - wind).rem_euclid(PERIOD) as f32
 }
 
 /// Size of the image for bloom. Each level is half as large as the one before.

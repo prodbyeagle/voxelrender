@@ -87,7 +87,8 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
                         const device Material *materials [[buffer(2)]],
                         device atomic_uint *keys [[buffer(3)]],
                         device Patch *patches [[buffer(4)]],
-                        constant Frame &frame [[buffer(5)]],
+                        const device uchar *cloud_pattern [[buffer(5)]],
+                        constant Frame &frame [[buffer(6)]],
                         texture2d<uint, access::read> surfaces [[texture(0)]],
                         texture2d<float, access::write> light [[texture(1)]],
                         uint2 at [[thread_position_in_grid]]) {
@@ -160,7 +161,10 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
         float mirrored = material.reflectance
             + (1.0 - material.reflectance) * pow(saturate(1.0 + dot(d, n)), 5.0);
         d = reflect(d, n);
-        float3 image = sky(d, sky_light);
+        float3 image = visible_sky(d, frame);
+        float far = INFINITY;
+        float4 cloud = clouds(from, d, far, frame, cloud_pattern);
+        image = mix(image, cloud.rgb, cloud.a);
         if (mode != MODE_SIMPLE) {
             Hit hit = trace(world, from, d, 0.0, INFINITY, surface.level, COARSEN * 2.0);
             if (hit.material != 0) {

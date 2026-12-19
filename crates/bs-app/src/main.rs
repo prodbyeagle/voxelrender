@@ -901,6 +901,9 @@ impl Session {
         self.build_interface((width, height), scale as f32, seconds)?;
         self.update_world(seconds)?;
         self.camera.fov = self.config.fov.to_radians();
+        if self.screen != Screen::Pause {
+            self.renderer.blow(self.config.wind * seconds);
+        }
 
         stream(
             &mut self.renderer,

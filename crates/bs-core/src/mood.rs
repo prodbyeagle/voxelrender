@@ -8,6 +8,8 @@ pub struct Mood {
     pub light: [f32; 4],
     /// Thickness of the air. 1 is normal.
     pub haze: f32,
+    /// Thickness of the fog on the ground. 1 is so dense that one sees about 40 m far at night.
+    pub fog: f32,
     /// Multiplies the finished image.
     pub tint: [f32; 3],
     /// How much the corners darken, from 0 to 1.
@@ -22,6 +24,7 @@ impl Default for Mood {
             horizon: [1.0, 1.0, 1.0, 0.0],
             light: [1.0, 1.0, 1.0, 0.0],
             haze: 1.0,
+            fog: 0.1,
             tint: [1.0; 3],
             vignette: 0.0,
             saturation: 1.0,
@@ -49,6 +52,7 @@ impl Mood {
             horizon: color(self.horizon, other.horizon),
             light: color(self.light, other.light),
             haze: mix(self.haze, other.haze),
+            fog: mix(self.fog, other.fog),
             tint: std::array::from_fn(|i| mix(self.tint[i], other.tint[i])),
             vignette: mix(self.vignette, other.vignette),
             saturation: mix(self.saturation, other.saturation),

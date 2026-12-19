@@ -74,13 +74,12 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
     return total > 0.0 ? sum / total * 0.7 : ambient(n, frame.light) * 0.5;
 }
 
-static float stars(float3 d) {
-    float3 p = d * 220.0;
-    int3 cell = int3(floor(p));
-    uint h = hash(cell);
-    if (h % 90 != 0 || d.y < 0.0) return 0.0;
-    float3 center = float3(cell) + 0.5;
-    return saturate(1.0 - length(p - center) * 2.2) * (0.3 + float(h >> 24) / 255.0);
+// The color that distant things fade to.
+static float3 air_color(float3 d, constant Light &light) {
+    // The glow around the sun is mostly behind everything, not in front of it.
+    float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);
+    return mix(light.horizon.rgb, light.zenith.rgb, near_horizon)
+        + light.glow.rgb * (0.12 * pow(saturate(dot(d, light.sun.xyz)), 4.0));
 }
 
 // Writes the finished color of every traced pixel, with the depth and motion that the upscaler
@@ -99,7 +98,8 @@ static float3 view_color(uint view, float3 color, float3 light, float3 n, int le
 kernel void compose(const device Material *materials [[buffer(0)]],
                     device atomic_uint *keys [[buffer(1)]],
                     device Patch *patches [[buffer(2)]],
-                    constant Frame &frame [[buffer(3)]],
+                    const device uchar *cloud_pattern [[buffer(3)]],
+                    constant Frame &frame [[buffer(4)]],
                     texture2d<float, access::read> light [[texture(0)]],
                     texture2d<uint, access::read> surfaces [[texture(1)]],
                     texture2d<uint, access::read> half_surfaces [[texture(2)]],
@@ -115,11 +115,11 @@ kernel void compose(const device Material *materials [[buffer(0)]],
     float3 color;
     float t = 1e7;
     if (surface.material == 0) {
-        color = sky(d, sky_light) + stars(d) * sky_light.zenith.w;
-        float off_center = length(cross(d, sky_light.sun.xyz));
-        if (dot(d, sky_light.sun.xyz) > 0.0 && off_center < sky_light.sun.w) {
-            color += sky_light.sunlight.rgb * 7.0;
-        }
+        color = visible_sky(d, frame) + sun_disk(d, frame);
+        // Looking up, fog ends soon. Towards the horizon, it hides the sky.
+        color = mix(air_color(d, sky_light), color,
+                    frame.air.x > 0.0 ? clear_air(frame.camera.position.xyz, d, 2e5, frame)
+                        / exp(-2e5 * sky_light.sunlight.w) : 1.0);
     } else {
         t = surface.t;
         float3 position = frame.camera.position.xyz + d * t;
@@ -133,13 +133,13 @@ kernel void compose(const device Material *materials [[buffer(0)]],
             color = albedo * (color + materials[surface.material].emission * sky_light.glow.w);
             color = view_color(frame.view, color, arriving, n, surface.level);
         }
-        // The glow around the sun is mostly behind everything, not in front of it.
-        float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);
-        float3 air = mix(sky_light.horizon.rgb, sky_light.zenith.rgb, near_horizon)
-            + sky_light.glow.rgb * (0.12 * pow(saturate(dot(d, sky_light.sun.xyz)), 4.0));
-        color = mix(air, color, exp(-t * sky_light.sunlight.w));
+        color = mix(air_color(d, sky_light), color,
+                    clear_air(frame.camera.position.xyz, d, t, frame));
     }
-    colors.write(float4(min(color, 100.0), 1.0), at);
+    float4 cloud = clouds(frame.camera.position.xyz, d, t, frame, cloud_pattern);
+    color = mix(color, cloud.rgb, cloud.a);
+    // Tells the upscaler where things move on their own.
+    colors.write(float4(min(color, 100.0), cloud.a > 0.0 || surface.material == 0 ? 0.0 : 1.0), at);
     depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);
     float2 here = float2(at) + 0.5 + frame.jitter.xy;
     float2 before = project(frame.previous, frame.camera.position.xyz + d * t) * float2(frame.size);

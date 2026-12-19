@@ -87,8 +87,8 @@ Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running
 
 In this order:
 
-1. **Sky in voxel style:** square sun and moon, blocky stars and clouds.
-2. **Fog** that lies in valleys and over water, thicker at night and in some biomes. The taiga at night is already scary, and should stay so.
+1. **Sky in voxel style: done.** Square sun and moon with big pixels, square stars, and blocky clouds that the wind moves and one can fly above. They cost under 0.1 ms, because their pattern is worked out once.
+2. **Fog on the ground: done.** Thick at night and in some biomes, almost gone at noon. `fog` in `assets/biomes.cfg`, and a slider.
 3. **Plants you can recognize,** see below.
 4. **Water** with waves, transparent near the shore.
 5. **Weather:** rain, snow, thunderstorms.
@@ -148,6 +148,8 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 ## Known problems
 
+- In fast motion, our own upscaler (TAA) is softer than MetalFX. Less smoothing there would bring back flicker, so this needs a better idea.
+- Clouds do not cast shadows yet.
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
 - Distant trees look slightly see-through while they change their level of detail.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.

@@ -4,6 +4,9 @@ use bs_core::{Config, Mood, Pod, Vec3, math::vec3};
 
 const SUN_TANGENT: f32 = 0.012;
 const HAZE: f32 = 1.3e-5;
+/// Fog of a mood's full strength, and the share of it that stays at noon.
+const FOG: f32 = 1.25e-3;
+const FOG_BY_DAY: f32 = 0.12;
 
 /// `Light` in `shaders/common.metal`.
 #[repr(C)]
@@ -14,6 +17,39 @@ pub(crate) struct Light {
     zenith: [f32; 4],
     horizon: [f32; 4],
     glow: [f32; 4],
+}
+
+/// What is in the air besides the haze.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Air {
+    /// Per voxel, at the height of the sea.
+    pub fog: f32,
+    /// Share of the sky.
+    pub clouds: f32,
+    /// Whether it is the moon that shines.
+    pub is_night: bool,
+}
+
+impl Air {
+    pub fn new(config: &Config, mood: &Mood) -> Self {
+        let height = sun_direction(config.time, config.sun_angle).y;
+        // Fog comes in the evening, and the sun slowly burns it away.
+        let time = FOG_BY_DAY + (1.0 - FOG_BY_DAY) * smoothstep(0.45, 0.0, height);
+        Self {
+            fog: FOG * config.fog * mood.fog * time,
+            clouds: if config.clouds > 0.0 {
+                0.2 + 0.5 * config.clouds.max(config.storm)
+            } else {
+                0.0
+            },
+            is_night: !is_day(height),
+        }
+    }
+}
+
+/// Whether it is the sun that shines, by its height.
+fn is_day(height: f32) -> bool {
+    height > -0.04
 }
 
 unsafe impl Pod for Light {}
@@ -60,7 +96,7 @@ impl Light {
 
         // At night the moon takes over, opposite of the sun. Both fade out at the horizon, so
         // nobody sees them trade places.
-        let is_day = height > -0.04;
+        let is_day = is_day(height);
         let direction = if is_day { sun } else { -sun };
         let strength = if is_day {
             smoothstep(-0.04, 0.08, height)
