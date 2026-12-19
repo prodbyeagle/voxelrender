@@ -3,6 +3,7 @@ mod assets;
 mod input;
 mod menu;
 mod player;
+mod screens;
 mod stats;
 mod window;
 
@@ -18,6 +19,7 @@ use bs_world::VOXEL_METERS;
 use input::{Input, key};
 use menu::Action;
 use player::{Body, Controls, Player};
+use screens::{Choice, Screen};
 use stats::Stats;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -39,6 +41,15 @@ const REBUILD_DELAY: f32 = 0.4;
 /// Frames the GPU may still be working on when the next one starts.
 const MAX_IN_FLIGHT: usize = 2;
 const RADIANS_PER_POINT: f32 = 0.0025;
+/// Frames to wait after the world is loaded, so that its light can settle.
+const WARM_UP_FRAMES: u32 = 45;
+/// How long the world takes to appear after loading, in seconds.
+const COVER_FADE: f32 = 0.5;
+/// The highest setting for the frame rate means no limit.
+const UNLIMITED_FPS: f32 = 260.0;
+/// Behind the main menu, the camera is this many voxels higher, and turns, in radians per second.
+const TITLE_HEIGHT: i32 = 60;
+const TITLE_TURN: f32 = 0.03;
 
 fn main() -> ExitCode {
     let args = match Args::parse(std::env::args().skip(1)) {
@@ -83,6 +94,7 @@ fn run(args: &Args) -> Result<(), String> {
     let focus = Focus {
         position: camera.voxel(),
         velocity: [0; 3],
+        at_once: true,
     };
     let streamer = Streamer::new(terrain.clone(), focus);
     match &args.screenshot {
@@ -162,7 +174,7 @@ fn render_to_file(
 
     let queue = device.new_queue();
     let output = device.new_readable_texture(args.size.0, args.size.1);
-    let mut ui = if args.menu {
+    let mut ui = if args.menu || args.screen.is_some() {
         Some(Ui::new(device)?)
     } else {
         None
@@ -173,7 +185,7 @@ fn render_to_file(
     for _ in 0..args.frames.unwrap_or(64).max(1) {
         let _pool = AutoreleasePool::new();
         let velocity = camera.forward() * (args.fly / VOXEL_METERS);
-        stream(renderer, streamer, &camera, velocity);
+        stream(renderer, streamer, &camera, velocity, false);
         let mut commands = if args.profile {
             queue.new_profiled_commands()
         } else {
@@ -186,9 +198,15 @@ fn render_to_file(
             let size = (args.size.0 as f32, args.size.1 as f32);
             ui.begin(bs_ui::Input::default(), config.ui_scale, 1.0);
             let size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
-            let resolution = describe_resolution(args.size.0 as u32, args.size.1 as u32, config);
-            stats.show(ui, [&resolution, &describe_position(terrain, &camera)]);
-            menu::show(ui, &mut config.clone(), &mut false, terrain.biomes(), size);
+            match &args.screen {
+                Some(name) => show_screen(ui, name, config, size)?,
+                None => {
+                    let (width, height) = (args.size.0 as u32, args.size.1 as u32);
+                    let resolution = describe_resolution(width, height, config);
+                    stats.show(ui, [&resolution, &describe_position(terrain, &camera)]);
+                    menu::show(ui, &mut config.clone(), &mut false, terrain.biomes(), size);
+                }
+            }
             ui.render(&mut commands, &output);
         }
         for (i, (name, ms)) in commands.times().iter().enumerate() {
@@ -218,6 +236,28 @@ fn render_to_file(
     save(&output, path)
 }
 
+/// Draws one of the screens around the game by its name.
+fn show_screen(ui: &mut Ui, name: &str, config: &Config, size: (f32, f32)) -> Result<(), String> {
+    let settings = |page| Screen::Settings {
+        page,
+        from_title: false,
+    };
+    let mut screen = match name {
+        "title" => Screen::Title,
+        "pause" => Screen::Pause,
+        "graphics" => settings(0),
+        "image" => settings(1),
+        "controls" => settings(2),
+        "loading" => {
+            screens::show_loading(ui, size, Some(0.6), 1.0);
+            return Ok(());
+        }
+        _ => return Err(format!("there is no screen `{name}`")),
+    };
+    screens::show(ui, &mut screen, &mut config.clone(), size);
+    Ok(())
+}
+
 fn save(image: &Texture, path: &Path) -> Result<(), String> {
     png::write(path, image.size().0, &image.read())
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -226,10 +266,17 @@ fn save(image: &Texture, path: &Path) -> Result<(), String> {
 }
 
 /// Hands at most one new ring to the renderer, so that no frame has to wait for several.
-fn stream(renderer: &mut Renderer, streamer: &Streamer, camera: &Camera, velocity: Vec3) {
+fn stream(
+    renderer: &mut Renderer,
+    streamer: &Streamer,
+    camera: &Camera,
+    velocity: Vec3,
+    at_once: bool,
+) {
     streamer.set_focus(Focus {
         position: camera.voxel(),
         velocity: velocity.to_array().map(|v| v as i32),
+        at_once,
     });
     if renderer.has_room()
         && let Some(update) = streamer.poll()
@@ -263,7 +310,17 @@ struct Session {
     ui: Ui,
     /// Size of the interface. Follows the setting, but not while the mouse is dragging it.
     ui_scale: f32,
+    screen: Screen,
+    /// The debug menu.
     menu_open: bool,
+    /// While the world around the camera is loading: frames since it is complete.
+    loading: Option<u32>,
+    /// How much the loading screen covers the world, from 0 to 1.
+    cover: f32,
+    /// How far the camera has turned behind the main menu.
+    title_turn: f32,
+    /// Whether the mouse steered the camera in the last frame.
+    was_captured: bool,
     arrow_repeat: Repeat,
     stats: Stats,
     /// Seconds that the keys will still be explained for.
@@ -298,7 +355,12 @@ impl Session {
             ui: Ui::new(device)?,
             ui_scale: config.ui_scale,
             config,
+            screen: Screen::Title,
             menu_open: false,
+            loading: Some(0),
+            cover: 1.0,
+            title_turn: 0.0,
+            was_captured: false,
             arrow_repeat: Repeat::default(),
             stats: Stats::default(),
             hint_left: HINT_SECONDS,
@@ -314,10 +376,15 @@ impl Session {
                 body(&self.config),
             ));
         }
-        info!("WASD to walk, space to jump, shift to sprint, C to sneak, G to fly");
-        info!(
-            "click to look around, Esc to let go or quit, F for full screen, H for overlay, P for screenshot, Tab for settings"
-        );
+        // Whoever asks for a certain view wants to see it right away.
+        let is_automatic = args.frames.is_some() || args.soak;
+        if is_automatic || args.camera.is_some() || args.biome.is_some() || args.fly > 0.0 {
+            self.screen = Screen::Game;
+        }
+        if is_automatic {
+            self.loading = None;
+            self.cover = 0.0;
+        }
         // Kept only for --frames runs.
         let (mut frames, mut gpu) = (FrameStats::default(), FrameStats::default());
         let (mut rendered, mut skipped) = (0u64, 0u64);
@@ -344,6 +411,9 @@ impl Session {
             }
 
             self.handle_keys();
+            if !is_automatic {
+                self.limit_frame_rate(last_frame);
+            }
             // The renderer relies on this limit.
             if self.in_flight.len() >= MAX_IN_FLIGHT
                 && let Some(oldest) = self.in_flight.front()
@@ -356,7 +426,8 @@ impl Session {
             last_frame = Some(now);
             if let Some(elapsed) = elapsed {
                 let seconds = elapsed.as_secs_f32();
-                if self.config.time_speed > 0.0 {
+                self.update_loading(seconds);
+                if self.is_playing() && self.config.time_speed > 0.0 {
                     let time = self.config.time + self.config.time_speed * seconds;
                     self.config.time = time % 24.0;
                 }
@@ -389,31 +460,178 @@ impl Session {
         Ok(())
     }
 
+    /// Whether time passes and keys steer the player.
+    fn is_playing(&self) -> bool {
+        self.screen == Screen::Game && self.loading.is_none()
+    }
+
+    /// Waits until the next frame is due.
+    fn limit_frame_rate(&self, last_frame: Option<Instant>) {
+        let limit = self.config.max_fps;
+        let Some(last) = last_frame.filter(|_| limit < UNLIMITED_FPS) else {
+            return;
+        };
+        let due = last + Duration::from_secs_f32(1.0 / limit);
+        // Sleeping takes a bit longer than asked for. Wait out the rest.
+        let left = due.saturating_duration_since(Instant::now());
+        std::thread::sleep(left.saturating_sub(Duration::from_millis(1)));
+        while Instant::now() < due {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// Covers the world until everything around the camera is there.
+    fn update_loading(&mut self, seconds: f32) {
+        if let Some(warm) = self.loading {
+            let complete = self.coverage() >= 1.0;
+            let warm = if complete { warm + 1 } else { 0 };
+            self.loading = (warm < WARM_UP_FRAMES).then_some(warm);
+            if self.loading.is_none() {
+                info!("world loaded");
+            }
+            self.cover = 1.0;
+        } else {
+            self.cover = (self.cover - seconds / COVER_FADE).max(0.0);
+        }
+    }
+
+    /// How much of the world around the camera is loaded, from 0 to 1.
+    fn coverage(&self) -> f32 {
+        let levels = self.config.view as usize;
+        self.renderer.coverage(self.camera.voxel(), levels)
+    }
+
     fn handle_keys(&mut self) {
         if self.input.pressed(key::F) {
             self.window.toggle_full_screen();
         }
-        if self.input.pressed(key::G) {
-            self.toggle_flying();
-        }
-        self.stats.visible ^= self.input.pressed(key::H);
-        let escape = self.input.pressed(key::ESCAPE);
-        if self.input.pressed(key::TAB) || escape && self.menu_open {
-            self.menu_open = !self.menu_open;
-            self.window.captures_clicks = !self.menu_open;
-            self.window.set_captured(false);
-            if !self.menu_open
-                && let Err(e) = self.config.save(Path::new(CONFIG_PATH))
-            {
-                error!("settings not saved: {e}");
+        if self.is_playing() {
+            if self.input.pressed(key::G) {
+                self.toggle_flying();
             }
-        } else if escape {
-            if self.window.is_captured() {
-                self.window.set_captured(false);
-            } else {
-                self.window.close();
+            self.stats.visible ^= self.input.pressed(key::H);
+            if self.input.pressed(key::TAB) {
+                self.toggle_debug_menu();
             }
         }
+        if self.input.pressed(key::ESCAPE) {
+            match self.screen {
+                Screen::Game if self.menu_open => self.toggle_debug_menu(),
+                Screen::Game => self.go_to_screen(Screen::Pause),
+                Screen::Pause => self.go_to_screen(Screen::Game),
+                Screen::Settings { .. } => self.close_settings(),
+                Screen::Title => {}
+            }
+        }
+        // Pause when the player switches to another app.
+        let captured = self.window.is_captured();
+        if self.screen == Screen::Game && !self.menu_open && self.was_captured && !captured {
+            self.go_to_screen(Screen::Pause);
+        }
+        self.was_captured = self.window.is_captured();
+        self.window.captures_clicks = self.screen == Screen::Game && !self.menu_open;
+    }
+
+    fn toggle_debug_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+        self.ui.forget_focus();
+        self.capture_mouse(!self.menu_open);
+        if !self.menu_open {
+            self.save_settings();
+        }
+    }
+
+    fn capture_mouse(&mut self, captured: bool) {
+        self.window.set_captured(captured);
+        self.was_captured = captured;
+    }
+
+    fn go_to_screen(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.menu_open = false;
+        self.ui.forget_focus();
+        self.capture_mouse(screen == Screen::Game);
+    }
+
+    fn close_settings(&mut self) {
+        self.save_settings();
+        let is_title = |screen| {
+            matches!(
+                screen,
+                Screen::Settings {
+                    from_title: true,
+                    ..
+                }
+            )
+        };
+        self.go_to_screen(if is_title(self.screen) {
+            Screen::Title
+        } else {
+            Screen::Pause
+        });
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.config.save(Path::new(CONFIG_PATH)) {
+            error!("settings not saved: {e}");
+        }
+    }
+
+    /// Does what the player chose on one of the screens around the game.
+    fn choose(&mut self, choice: Choice) -> Result<(), String> {
+        match choice {
+            Choice::Play => self.go_to_screen(Screen::Game),
+            Choice::NewWorld => {
+                self.new_world()?;
+                self.save_settings();
+                self.go_to_screen(Screen::Game);
+            }
+            Choice::OpenSettings => {
+                let from_title = self.screen == Screen::Title;
+                self.go_to_screen(Screen::Settings {
+                    page: 0,
+                    from_title,
+                });
+            }
+            Choice::CloseSettings => self.close_settings(),
+            Choice::ToggleFullScreen => self.window.toggle_full_screen(),
+            Choice::GoToTitle => self.go_to_screen(Screen::Title),
+            Choice::Quit => self.window.close(),
+        }
+        Ok(())
+    }
+
+    fn new_world(&mut self) -> Result<(), String> {
+        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let time = time.map_or(0, |t| t.as_millis());
+        self.config.seed = (time % 1_000_000) as f32;
+        self.build_world(None)?;
+        self.go_to([0, 0], None);
+        Ok(())
+    }
+
+    /// Whether the main menu is open, or the settings that were opened from there.
+    fn is_at_title(&self) -> bool {
+        match self.screen {
+            Screen::Title => true,
+            Screen::Settings { from_title, .. } => from_title,
+            _ => false,
+        }
+    }
+
+    /// What to show the world from. Behind the main menu, that is a slow look around.
+    fn view(&self) -> Camera {
+        let mut view = self.camera;
+        if self.is_at_title() {
+            let [x, y, z] = view.voxel();
+            // Not into a ceiling, or the leaves of a tree.
+            let is_free = |up: &i32| matches!(self.renderer.voxel([x, y + up, z]), None | Some(0));
+            let free = (1..=TITLE_HEIGHT).take_while(is_free).count();
+            view.move_by(vec3(0.0, free.saturating_sub(4) as f32, 0.0));
+            view.yaw += self.title_turn;
+            view.pitch = -0.12;
+        }
+        view
     }
 
     /// Builds the interface for this frame, which may change settings. `scale` is the number of
@@ -431,7 +649,7 @@ impl Session {
         }
         let pressed =
             |plus, minus| i32::from(input.pressed(plus)) - i32::from(input.pressed(minus));
-        let events = if self.menu_open {
+        let events = if self.menu_open || self.screen != Screen::Game {
             let (x, y) = input.cursor;
             bs_ui::Input {
                 cursor: [x as f32 / self.ui_scale, y as f32 / self.ui_scale],
@@ -441,6 +659,7 @@ impl Session {
                 move_focus: pressed(key::DOWN, key::UP),
                 change: pressed(key::RIGHT, key::LEFT) + self.arrow_repeat.advance(input, seconds),
                 reset: input.pressed(key::R),
+                activate: input.pressed(key::RETURN),
             }
         } else {
             bs_ui::Input::default()
@@ -452,13 +671,27 @@ impl Session {
         );
         self.ui.begin(events, pixels_per_point, seconds);
 
+        let progress = (self.screen == Screen::Game).then(|| match self.loading {
+            Some(_) => self.coverage(),
+            None => 1.0,
+        });
+        screens::show_loading(&mut self.ui, size, progress, self.cover);
+        if let Some(choice) = screens::show(&mut self.ui, &mut self.screen, &mut self.config, size)
+        {
+            self.choose(choice)?;
+        }
+        self.surface.set_vsync(self.config.vsync > 0.0);
+        if self.screen != Screen::Game || self.loading.is_some() {
+            return Ok(());
+        }
+
         if self.stats.visible {
             let resolution = describe_resolution(width, height, &self.config);
             let position = describe_position(&self.terrain, &self.camera);
             self.stats.show(&mut self.ui, [&resolution, &position]);
         }
-        // Whoever looks around or opens the menu has understood.
-        if self.menu_open || self.window.is_captured() {
+        // Whoever opens the menu has understood.
+        if self.menu_open {
             self.hint_left = self.hint_left.min(HINT_FADE);
         }
         self.hint_left -= seconds;
@@ -485,16 +718,11 @@ impl Session {
                     self.go_to([x, z], Some(biome));
                 }
                 Some(Action::NewWorld) => {
-                    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-                    let time = time.map_or(0, |t| t.as_millis());
-                    self.config.seed = (time % 1_000_000) as f32;
-                    self.build_world(None)?;
-                    self.go_to([0, 0], None);
+                    self.new_world()?;
                 }
                 Some(Action::ResetSettings) => self.reset_settings(),
                 None => {}
             }
-            self.surface.set_vsync(self.config.vsync > 0.0);
         }
         Ok(())
     }
@@ -516,6 +744,10 @@ impl Session {
         self.camera.fov = fov;
         self.velocity = Vec3::default();
         self.mood = mood_at(&self.terrain, &self.camera, &self.config);
+        if self.coverage() < 1.0 {
+            self.loading = Some(0);
+            self.cover = 1.0;
+        }
         if self.player.is_some() {
             self.player = Some(Player::with_eyes_at(
                 self.camera.position,
@@ -545,6 +777,7 @@ impl Session {
         let focus = Focus {
             position: self.camera.voxel(),
             velocity: [0; 3],
+            at_once: true,
         };
         self.streamer = Streamer::new(self.terrain.clone(), focus);
         Ok(())
@@ -594,10 +827,22 @@ impl Session {
 
     /// Moves the camera. `forced` is a speed to fly forward at, whatever the keys say.
     fn steer(&mut self, seconds: f32, forced: f32) {
+        if self.is_at_title() {
+            self.title_turn += seconds * TITLE_TURN;
+        }
+        if !self.is_playing() {
+            self.velocity = Vec3::default();
+            return;
+        }
         if self.window.is_captured() {
             let (x, y) = self.input.mouse_delta;
-            let turn = |delta: f64| delta as f32 * RADIANS_PER_POINT;
-            self.camera.turn(turn(x), -turn(y));
+            let speed = RADIANS_PER_POINT * self.config.mouse_speed;
+            let up = if self.config.mouse_inverted > 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            self.camera.turn(x as f32 * speed, y as f32 * speed * up);
         }
         let axis = |positive, negative| {
             f32::from(self.input.held(positive)) - f32::from(self.input.held(negative))
@@ -662,7 +907,9 @@ impl Session {
             &self.streamer,
             &self.camera,
             self.velocity,
+            self.loading.is_some(),
         );
+        let view = self.view();
         let lighting = Lighting::from_config(&self.config);
         let mut commands = self.queue.new_commands();
         let target = drawable.texture();
@@ -670,7 +917,7 @@ impl Session {
             &mut commands,
             (&self.config, &self.mood),
             lighting,
-            &self.camera,
+            &view,
             &target,
         );
         self.streamer.release(unused);
@@ -687,7 +934,7 @@ impl Session {
                 &mut commands,
                 (&self.config, &self.mood),
                 lighting,
-                &self.camera,
+                &view,
                 &image,
             );
             self.streamer.release(unused);

@@ -33,6 +33,9 @@ const MIN_USE: f32 = 0.35;
 pub struct Focus {
     pub position: [i32; 3],
     pub velocity: [i32; 3],
+    /// Whether nobody sees the world yet. Rings are then built whole, which is faster than letting
+    /// them grow from the inside.
+    pub at_once: bool,
 }
 
 impl Focus {
@@ -57,6 +60,8 @@ struct Ring {
     cells: Vec<Cell>,
 }
 
+const FULL: CellBox = [[0; 3], [CELLS; 3]];
+
 impl Ring {
     /// The cell a world position is in. May lie outside of the ring.
     fn cell_at(&self, level: usize, position: [i32; 3]) -> [i32; 3] {
@@ -65,7 +70,7 @@ impl Ring {
     }
 
     fn is_full(&self) -> bool {
-        self.filled == [[0; 3], [CELLS; 3]]
+        self.filled == FULL
     }
 }
 
@@ -123,7 +128,8 @@ impl Builder {
     fn start(&mut self, level: usize, focus: Focus) -> RingUpdate {
         let half = CORE_CELLS / 2;
         let core = [[CELLS / 2 - half; 3], [CELLS / 2 + half; 3]];
-        self.build(level, centered(level, focus.target(level)), core)
+        let filled = if focus.at_once { FULL } else { core };
+        self.build(level, centered(level, focus.target(level)), filled)
     }
 
     /// Centers a ring if it needs to be, and grows it by a step.
@@ -142,7 +148,7 @@ impl Builder {
             std::array::from_fn(|a| (low[a] - moved[a] - GROW_CELLS).clamp(0, CELLS)),
             std::array::from_fn(|a| (high[a] - moved[a] + GROW_CELLS).clamp(0, CELLS)),
         ];
-        self.build(level, origin, filled)
+        self.build(level, origin, if focus.at_once { FULL } else { filled })
     }
 
     /// Like [`Builder::advance`], but only for one ring.
@@ -453,8 +459,6 @@ mod tests {
         Arc::new(Terrain::with_seed(1))
     }
 
-    const FULL: CellBox = [[0; 3], [CELLS; 3]];
-
     /// 64-bit FNV-1a.
     fn fingerprint(update: &RingUpdate) -> u64 {
         let bricks: Vec<Brick> = update.bricks.iter().map(|(_, brick)| *brick).collect();
@@ -519,6 +523,7 @@ mod tests {
             let focus = Focus {
                 position,
                 velocity: [0; 3],
+                at_once: false,
             };
             assert!(settle(&mut builder, focus) < 100, "never settles");
             for level in 0..RING_LEVELS {
@@ -534,6 +539,7 @@ mod tests {
         let at = |y| Focus {
             position: [0, y, 0],
             velocity: [0; 3],
+            at_once: false,
         };
         settle(&mut builder, at(9000));
         // The five finest rings do not reach the ground from up there. Each needs one step.

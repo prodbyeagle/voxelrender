@@ -75,13 +75,12 @@ Slow maps of how far inland, how eroded and how close to a ridge a place is shap
 
 Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both. Sliders in the menu change mountains, hills, caves, trees and the size of biomes. Generating the world takes a quarter less time than before.
 
-### 4. A proper game around it
+### 4. A proper game around it: done
 
-- **Main menu:** play, new world, settings, quit. Escape pauses the game.
-- **Settings for players,** in pages, modeled on Minecraft's. The debug menu on Tab stays.
-- **Loading screen,** until the world around the player is there. Nobody should see levels of detail pop in at the start.
-- **Anti-aliasing to choose from:** off, FXAA, and temporal.
-- **Post-processing:** bloom, sharpening, vignette.
+- **Main menu,** pause on Escape or when switching to another app, and settings in three pages with four levels of quality. The debug menu with everything else stays on Tab.
+- **Loading screen,** until all rings around the player are there and the light has settled. Behind it, rings are built whole instead of growing, so the world is there after about 3 seconds instead of 10.
+- **Anti-aliasing:** off, FXAA, TAA (our own upscaler) or MetalFX. A resolution above 100 % is supersampling.
+- **Post-processing:** bloom, sharpening, dark corners, color fringes, film grain. All but bloom are off by default and then cost nothing. Bloom has a budget of 0.3 ms and costs about 0.25.
 - With shadows off, sides that face away from the sun are no longer darker.
 
 ### 5. Nature

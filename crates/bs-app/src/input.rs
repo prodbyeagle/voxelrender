@@ -13,6 +13,7 @@ pub mod key {
     pub const W: u16 = 13;
     pub const R: u16 = 15;
     pub const P: u16 = 35;
+    pub const RETURN: u16 = 36;
     pub const TAB: u16 = 48;
     pub const SPACE: u16 = 49;
     pub const ESCAPE: u16 = 53;

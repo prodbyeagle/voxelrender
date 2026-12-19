@@ -10,17 +10,17 @@ cargo run --release
 
 | Input | Action |
 |---|---|
-| Click, then mouse | Look around |
+| Mouse | Look around |
 | W A S D | Walk |
 | Space, Shift, C | Jump, sprint, sneak |
 | G | Switch between walking and flying, with Space, C and Shift for up, down and fast |
-| Tab | Settings: time of day, weather, light, quality |
+| Esc | Pause, with settings and the way out |
+| Tab | Debug menu: travel to biomes, time of day, weather, shape of the world |
 | F | Full screen |
 | H | Toggle the statistics |
 | P | Save a screenshot |
-| Esc | Release the mouse, then quit |
 
-Settings are saved to `brickstorm.cfg` when the menu closes. For the highest frame rate, set Beleuchtung to Einfach, Auflösung to 40 % and turn VSync off. Shaders in `crates/bs-render/shaders` reload as you save them.
+Settings are saved to `brickstorm.cfg` when a menu closes. For the highest frame rate, choose the quality Niedrig and turn VSync off. Shaders in `crates/bs-render/shaders` reload as you save them.
 
 The look of the world is in two files, which the running game picks up as you save them:
 

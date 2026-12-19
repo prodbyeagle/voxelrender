@@ -38,6 +38,10 @@ const LOD_DISTANCE: f32 = 380.0;
 /// Samples that the light cache averages over: normally, and while the light changes.
 const CACHE_HISTORY: f32 = 160.0;
 const CACHE_HISTORY_CHANGING: f32 = 24.0;
+/// How often the image is halved for bloom, after it was made four times smaller.
+const BLOOM_LEVELS: usize = 5;
+/// Share of light that spills over, at 100 %.
+const BLOOM_SHARE: f32 = 0.1;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
 
@@ -103,18 +107,32 @@ unsafe impl Pod for FilterStep {}
 struct Finish {
     grade: [f32; 4],
     tint: [f32; 4],
+    effects: [f32; 4],
 }
 
 unsafe impl Pod for Finish {}
 
-/// How traced pixels become screen pixels. The order is that of the `upscaler` setting.
+/// How traced pixels become screen pixels. The order is that of the `antialiasing` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Upscaling {
+enum Antialiasing {
     /// Stretches every frame on its own.
-    Stretch,
+    Off,
+    /// The same, then smooths edges in the finished image. See `shaders/post.metal`.
+    Fxaa,
     /// Collects samples over several frames. See `shaders/upscale.metal`.
-    Own,
+    Temporal,
     MetalFx,
+}
+
+impl Antialiasing {
+    fn from_config(config: &Config) -> Self {
+        match config.antialiasing as u32 {
+            0 => Self::Off,
+            1 => Self::Fxaa,
+            2 => Self::Temporal,
+            _ => Self::MetalFx,
+        }
+    }
 }
 
 /// Textures that depend on the resolution. The pairs swap roles every frame: one is this frame's,
@@ -123,7 +141,7 @@ struct Targets {
     screen: (usize, usize),
     size: (usize, usize),
     half: (usize, usize),
-    upscaling: Upscaling,
+    upscaling: Antialiasing,
     metalfx: Option<Upscaler>,
     color: Texture,
     /// The upscaler compares this frame's with the last one's.
@@ -137,6 +155,10 @@ struct Targets {
     history: [Texture; 2],
     moments: [Texture; 2],
     blur: [Texture; 2],
+    /// The image at ever smaller sizes, and the same added up again from the smallest.
+    bloom: [[Texture; 2]; BLOOM_LEVELS],
+    /// Between the last two steps, if both are needed.
+    finished: Texture,
 }
 
 impl Targets {
@@ -144,7 +166,7 @@ impl Targets {
         device: &Device,
         screen: (usize, usize),
         size: (usize, usize),
-        upscaling: Upscaling,
+        upscaling: Antialiasing,
     ) -> Self {
         let half = (size.0.div_ceil(2), size.1.div_ceil(2));
         let texture = |format, size: (usize, usize)| device.new_texture(format, size.0, size.1);
@@ -154,7 +176,7 @@ impl Targets {
             size,
             half,
             upscaling,
-            metalfx: (upscaling == Upscaling::MetalFx)
+            metalfx: (upscaling == Antialiasing::MetalFx)
                 .then(|| Upscaler::new(device, size, screen))
                 .flatten(),
             color: texture(Format::Rgba16Float, size),
@@ -167,6 +189,11 @@ impl Targets {
             history: pair(Format::Rgba32Float),
             moments: pair(Format::Rg16Float),
             blur: pair(Format::Rgba16Float),
+            bloom: std::array::from_fn(|level| {
+                let size = bloom_size(screen, level);
+                [(); 2].map(|_| texture(Format::Rgba16Float, size))
+            }),
+            finished: texture(Format::Rgba16Float, screen),
         }
     }
 }
@@ -262,6 +289,12 @@ impl Renderer {
         self.rings.retire_all()
     }
 
+    /// How much of the world around a place is loaded, from 0 to 1. `levels` is how many rings of
+    /// detail are wanted.
+    pub fn coverage(&self, at: [i32; 3], levels: usize) -> f32 {
+        self.rings.coverage(at, levels)
+    }
+
     /// The voxel at a world position, or `None` if it is not loaded at full detail.
     pub fn voxel(&self, at: [i32; 3]) -> Option<Voxel> {
         self.rings.find(at)
@@ -296,13 +329,13 @@ impl Renderer {
         output: &Texture,
     ) -> Vec<u32> {
         let screen = output.size();
-        let scale = config.render_scale;
-        let size = (scaled(screen.0, scale), scaled(screen.1, scale));
-        let upscaling = match config.upscaler as u32 {
-            0 => Upscaling::Stretch,
-            1 => Upscaling::Own,
-            _ => Upscaling::MetalFx,
+        let upscaling = Antialiasing::from_config(config);
+        let scale = match upscaling {
+            // It only makes images larger.
+            Antialiasing::MetalFx => config.render_scale.min(1.0),
+            _ => config.render_scale,
         };
+        let size = (scaled(screen.0, scale), scaled(screen.1, scale));
         let fits = |t: &Targets| t.size == size && t.screen == screen && t.upscaling == upscaling;
         if !self.targets.as_ref().is_some_and(fits) {
             self.targets = Some(Targets::new(&self.device, screen, size, upscaling));
@@ -339,7 +372,7 @@ impl Renderer {
         let aspect = size.0 as f32 / size.1 as f32;
         let rests = self.previous == Some(*camera) && !light_changes;
         let jitter_at = |index| match upscaling {
-            Upscaling::Stretch => [0.0; 2],
+            Antialiasing::Off | Antialiasing::Fxaa => [0.0; 2],
             _ => Camera::jitter(index),
         };
         let jitter = jitter_at(self.index);
@@ -478,7 +511,7 @@ impl Renderer {
             &frame,
         );
         let image = match (upscaling, &targets.metalfx) {
-            (Upscaling::Own, _) => {
+            (Antialiasing::Temporal, _) => {
                 commands.dispatch(
                     &pipelines.upscale,
                     screen,
@@ -494,7 +527,7 @@ impl Renderer {
                 );
                 &targets.upscaled[new]
             }
-            (Upscaling::MetalFx, Some(upscaler)) => {
+            (Antialiasing::MetalFx, Some(upscaler)) => {
                 let input = UpscalerInput {
                     color: &targets.color,
                     depth: &targets.depth[new],
@@ -507,27 +540,89 @@ impl Renderer {
             }
             _ => &targets.color,
         };
+        let is_toned = f32::from(upscaling == Antialiasing::Temporal);
+        // Views that explain the image must show exact colors.
+        let effect = |strength: f32| {
+            if config.debug_view > 0.0 {
+                0.0
+            } else {
+                strength
+            }
+        };
+        let bloom = effect(config.bloom);
+        if bloom > 0.0 {
+            let levels = &targets.bloom;
+            for (level, [small, _]) in levels.iter().enumerate() {
+                let (source, is_toned) = match level {
+                    0 => (image, is_toned),
+                    _ => (&levels[level - 1][0], 0.0),
+                };
+                let size = bloom_size(screen, level);
+                let textures = [source, small];
+                commands.dispatch(&pipelines.bloom_down, size, &[], &textures, &is_toned);
+            }
+            for level in (0..BLOOM_LEVELS - 1).rev() {
+                let coarser = match level + 2 {
+                    BLOOM_LEVELS => &levels[level + 1][0],
+                    _ => &levels[level + 1][1],
+                };
+                let [small, sum] = &levels[level];
+                let size = bloom_size(screen, level);
+                let textures = [small, coarser, sum];
+                commands.dispatch(&pipelines.bloom_up, size, &[], &textures, &0u32);
+            }
+        }
+        let smooths = upscaling == Antialiasing::Fxaa;
+        let sharpness = effect(config.sharpness);
+        let needs_polish = smooths || sharpness > 0.0;
+        let finished = if needs_polish {
+            &targets.finished
+        } else {
+            output
+        };
         commands.dispatch(
             &pipelines.finish,
             screen,
             &[],
-            &[image, output],
+            &[image, finished, &targets.bloom[0][1]],
             &Finish {
                 grade: [
                     config.exposure * light.adaptation(),
                     config.saturation * mood.saturation,
-                    f32::from(upscaling == Upscaling::Own),
+                    is_toned,
                     0.0,
                 ],
-                tint: [mood.tint[0], mood.tint[1], mood.tint[2], mood.vignette],
+                tint: [
+                    mood.tint[0],
+                    mood.tint[1],
+                    mood.tint[2],
+                    (mood.vignette + effect(config.vignette)).min(1.0),
+                ],
+                effects: [
+                    bloom * BLOOM_SHARE,
+                    effect(config.fringes),
+                    effect(config.grain),
+                    f32::from_bits(self.index),
+                ],
             },
         );
+        if needs_polish {
+            let constants = [f32::from(smooths), sharpness];
+            let textures = [&targets.finished, output];
+            commands.dispatch(&pipelines.polish, screen, &[], &textures, &constants);
+        }
 
         self.previous = Some(*camera);
         self.resting = rests;
         self.index = self.index.wrapping_add(1);
         self.rings.advance()
     }
+}
+
+/// Size of the image for bloom. Each level is half as large as the one before.
+fn bloom_size(screen: (usize, usize), level: usize) -> (usize, usize) {
+    let shrink = |size: usize| (size >> (level + 2)).max(1);
+    (shrink(screen.0), shrink(screen.1))
 }
 
 fn scaled(size: usize, scale: f32) -> usize {

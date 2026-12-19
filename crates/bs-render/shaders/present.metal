@@ -1,9 +1,10 @@
-// The last steps: combining light with surface color, then, after upscaling, mapping the result to
-// the display's range.
+// Combining light with surface color, then, after upscaling, mapping the result to the display's
+// range.
 
 struct Finish {
     float4 grade; // x: exposure, y: saturation, z: 1 if the image went through `upscale`.
     float4 tint;  // Multiplies the image. w: how dark the corners are.
+    float4 effects; // x: bloom, y: color fringes, z: grain, w: a number that changes every frame.
 };
 
 // Fitted ACES curve by Krzysztof Narkowicz.
@@ -57,10 +58,10 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
         uint seed = hash(int3(position * 64.0)) + frame.index;
         cached = cached_light(cache, world, surface.level, position, surface.face, open, seed);
     }
-    float facing = max(dot(n, frame.light.sun.xyz), 0.0);
+    float facing = sunlight_share(n, frame);
     if (any(cached.rgb > 0.0)) {
         return cached.rgb * mix(NEAR_SHADE, 1.0, open)
-            + frame.light.sunlight.rgb * facing * cached.w;
+            + frame.light.sunlight.rgb * facing * (frame.shadows ? cached.w : 1.0);
     }
     for (int i = 0; i < 4; i++) {
         uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
@@ -145,23 +146,43 @@ kernel void compose(const device Material *materials [[buffer(0)]],
     motions.write(float4(before - here, 0.0, 0.0), at);
 }
 
+static float3 read_image(texture2d<float, access::sample> image, float2 uv, bool is_toned) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float3 color = max(image.sample(smooth, uv).rgb, 0.0);
+    return is_toned ? tone_up(color) : color;
+}
+
 kernel void finish(constant Finish &constants [[buffer(0)]],
                    texture2d<float, access::sample> image [[texture(0)]],
                    texture2d<float, access::write> screen [[texture(1)]],
+                   texture2d<float, access::sample> bloom [[texture(2)]],
                    uint2 at [[thread_position_in_grid]]) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
     float2 uv = (float2(at) + 0.5) / float2(screen.get_width(), screen.get_height());
-    float3 color = max(image.sample(smooth, uv).rgb, 0.0);
-    if (constants.grade.z > 0.0) color = tone_up(color);
+    float2 off_center = uv - 0.5;
+    bool is_toned = constants.grade.z > 0.0;
+    float3 color = read_image(image, uv, is_toned);
+    if (constants.effects.y > 0.0) {
+        float2 shift = off_center * dot(off_center, off_center) * constants.effects.y * 0.03;
+        color.r = read_image(image, uv + shift, is_toned).r;
+        color.b = read_image(image, uv - shift, is_toned).b;
+    }
+    if (constants.effects.x > 0.0) {
+        color = mix(color, bloom.sample(smooth, uv).rgb, constants.effects.x);
+    }
     color *= constants.grade.x;
     color = max(mix(float3(luminance(color)), color, constants.grade.y), 0.0);
     color *= constants.tint.rgb;
-    float2 off_center = uv - 0.5;
     color *= 1.0 - constants.tint.w * smoothstep(0.1, 0.55, dot(off_center, off_center) * 1.1);
     color = srgb(tonemap(color));
 
     // Hide the steps between the 256 shades of the display, which show in smooth skies.
     uint seed = at.x + at.y * 8192u;
     color += (random(seed) - 0.5) / 255.0;
+    if (constants.effects.z > 0.0) {
+        uint moving = seed ^ as_type<uint>(constants.effects.w) * 0x9E3779B9u;
+        pcg(moving);
+        color += (random(moving) - 0.5) * constants.effects.z * 0.07;
+    }
     screen.write(float4(color, 1.0), at);
 }

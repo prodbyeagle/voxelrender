@@ -18,6 +18,8 @@ pub struct Input {
     pub change: i32,
     /// Keyboard: resets the selected control.
     pub reset: bool,
+    /// Keyboard: presses the selected button.
+    pub activate: bool,
 }
 
 pub struct Slider<'a> {
@@ -45,6 +47,8 @@ struct Response {
     reset: bool,
     /// Steps to change the value by.
     change: i32,
+    /// Whether it was chosen with the keyboard.
+    activated: bool,
 }
 
 pub struct Ui {
@@ -111,6 +115,13 @@ impl Ui {
         }
     }
 
+    /// Forgets which control was selected. For when other controls take their place.
+    pub fn forget_focus(&mut self) {
+        self.focus = None;
+        self.active = None;
+        self.motion.clear();
+    }
+
     /// Records drawing the interface over `target`.
     pub fn render(&self, commands: &mut Commands, target: &Texture) {
         self.painter.render(commands, target);
@@ -164,6 +175,19 @@ impl Ui {
         }
     }
 
+    /// Controls on top of each other, without a panel around them. Takes its place: only one of
+    /// both per frame may hold controls.
+    pub fn column(&mut self, area: Rect, contents: impl FnOnce(&mut Self)) {
+        self.view = area;
+        self.scroll = 0.0;
+        self.scroll_goal = 0.0;
+        self.row = Rect {
+            height: theme::ROW,
+            ..area
+        };
+        contents(self);
+    }
+
     /// The background of a panel, without anything on it.
     pub fn backdrop(&mut self, area: Rect) {
         let shadow = Rect::new(area.x, area.y + 5.0, area.width, area.height);
@@ -187,6 +211,23 @@ impl Ui {
         row
     }
 
+    /// Leaves some room.
+    pub fn space(&mut self, height: f32) {
+        self.next_row(height);
+    }
+
+    /// Two pieces of text at the ends of a row.
+    pub fn line(&mut self, left: &str, right: &str) {
+        let row = self.next_row(24.0);
+        let y = row.y + row.height * 0.5;
+        let dim = theme::TEXT_DIM;
+        self.painter
+            .text(left, [row.x, y], Style::Body, Align::Left, dim);
+        let end = [row.x + row.width, y];
+        self.painter
+            .text(right, end, Style::Strong, Align::Right, theme::TEXT);
+    }
+
     /// A title for the controls below it.
     pub fn heading(&mut self, text: &str) {
         let row = self.next_row(34.0);
@@ -197,13 +238,17 @@ impl Ui {
 
     /// Handles the mouse and keyboard for a control that fills a row, and highlights it.
     fn control(&mut self) -> Response {
+        self.control_of_height(theme::ROW)
+    }
+
+    fn control_of_height(&mut self, height: f32) -> Response {
         let id = self.count;
         self.count += 1;
         if self.motion.len() <= id {
             // Starts where it belongs: a negative value is replaced below or by the control.
             self.motion.resize(id + 1, [0.0, -1.0]);
         }
-        let row = self.next_row(theme::ROW);
+        let row = self.next_row(height);
         let over = self.view.contains(self.input.cursor) && row.contains(self.input.cursor);
         let hovered = over && self.active.is_none_or(|active| active == id);
         let clicked = hovered && self.input.pressed && !self.last.pressed;
@@ -235,6 +280,7 @@ impl Ui {
             reset: hovered && self.input.reset_pressed && !self.last.reset_pressed
                 || focused && self.input.reset,
             change: if focused { self.input.change } else { 0 },
+            activated: focused && self.input.activate,
         }
     }
 
@@ -405,6 +451,52 @@ impl Ui {
         }
     }
 
+    /// Chooses between pages of controls.
+    pub fn tabs(&mut self, names: &[&str], chosen: &mut usize) {
+        let id = self.count;
+        let response = self.control_of_height(40.0);
+        let track = Rect {
+            y: response.row.y + 3.0,
+            height: response.row.height - 6.0,
+            ..response.row
+        };
+        let width = track.width / names.len() as f32;
+        if response.clicked {
+            *chosen = ((self.input.cursor[0] - track.x) / width).max(0.0) as usize;
+        }
+        *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
+        *chosen = (*chosen).min(names.len() - 1);
+        self.fill(track, theme::GROOVE, 9.0);
+        let slide = self.approach(id, 1, *chosen as f32);
+        let marked = Rect::new(track.x + width * slide, track.y, width, track.height).inset(3.0);
+        self.fill(marked, theme::ACCENT, 7.0);
+        for (i, name) in names.iter().enumerate() {
+            let x = track.x + width * (i as f32 + 0.5);
+            let at = [x, track.y + track.height * 0.5];
+            self.painter
+                .text(name, at, Style::Strong, Align::Center, theme::TEXT);
+        }
+    }
+
+    /// A large button. Returns whether it was clicked.
+    pub fn button(&mut self, label: &str) -> bool {
+        let response = self.control_of_height(50.0);
+        let row = response.row;
+        let grow = 2.0 * response.glow;
+        let button = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0).inset(-grow);
+        let fill = Fill {
+            radius: 11.0,
+            ..theme::PANEL
+        };
+        self.painter.rect(button, fill);
+        let [r, g, b, _] = theme::ACCENT;
+        self.fill(button, [r, g, b, 0.85 * response.glow], 11.0);
+        let at = [row.x + row.width * 0.5, row.y + row.height * 0.5];
+        self.painter
+            .text(label, at, Style::Strong, Align::Center, theme::TEXT);
+        response.clicked || response.activated
+    }
+
     /// Buttons side by side. Returns the number of the one that was clicked.
     pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
         const GAP: f32 = 8.0;
@@ -432,6 +524,7 @@ impl Ui {
         }
         // With the keyboard, left chooses the first one and right the last.
         match response.change {
+            0 if response.activated => Some(0),
             0 => clicked,
             change if change < 0 => Some(0),
             _ => Some(labels.len() - 1),

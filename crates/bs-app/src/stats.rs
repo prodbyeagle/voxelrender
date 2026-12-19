@@ -125,7 +125,7 @@ pub fn show_hints(ui: &mut Ui, (width, height): (f32, f32), opacity: f32) {
         ("Klick", "Umsehen"),
         ("WASD", "Laufen"),
         ("G", "Fliegen"),
-        ("Tab", "Einstellungen"),
+        ("Esc", "Menü"),
         ("F", "Vollbild"),
         ("H", "Anzeige"),
     ];

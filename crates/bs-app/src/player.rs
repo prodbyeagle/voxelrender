@@ -553,6 +553,7 @@ mod tests {
                 let focus = Focus {
                     position: player.position.map(|p| p as i32),
                     velocity: [0; 3],
+                    at_once: false,
                 };
                 if frame % 20 == 0 {
                     while let Some(update) = builder.advance_level(0, focus) {

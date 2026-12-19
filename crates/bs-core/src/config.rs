@@ -14,6 +14,8 @@ pub enum Unit {
     MetersPerSecond,
     Degrees,
     Meters,
+    /// The highest value means no limit.
+    FramesPerSecond,
 }
 
 /// How a setting is described, checked and displayed.
@@ -100,10 +102,19 @@ settings! {
     /// See `Lighting` in `bs-render`.
     lighting = 0.0, "Beleuchtung", 0.0..2.0 / 1.0, None, &["Path Tracing", "Raytracing", "Einfach"];
     shadows = 1.0, "Schatten", 0.0..1.0 / 1.0, None, SWITCH;
-    /// Traced pixels per screen pixel along each axis.
-    render_scale = 0.6, "Auflösung", 0.33..1.0 / 0.01, Percent;
-    /// How traced pixels become screen pixels. See `Upscaling` in `bs-render`.
-    upscaler = 1.0, "Hochskalieren", 0.0..2.0 / 1.0, None, &["Aus", "Eigenes", "MetalFX"];
+    /// Traced pixels per screen pixel along each axis. Above 1, several share a screen pixel.
+    render_scale = 0.6, "Auflösung", 0.33..2.0 / 0.01, Percent;
+    /// How edges get smooth, and traced pixels become screen pixels. See `Antialiasing` in
+    /// `bs-render`.
+    antialiasing = 2.0, "Kantenglättung", 0.0..3.0 / 1.0, None, &["Aus", "FXAA", "TAA", "MetalFX"];
+    /// Light that spills over from bright spots, as in a camera.
+    bloom = 1.0, "Leuchten (Bloom)", 0.0..4.0 / 0.1, Percent;
+    sharpness = 0.0, "Schärfe", 0.0..1.0 / 0.05, Percent;
+    /// How dark the corners of the image are, on top of the mood.
+    vignette = 0.0, "Dunkle Ecken", 0.0..1.0 / 0.05, Percent;
+    /// Splits colors towards the corners, like a cheap lens.
+    fringes = 0.0, "Farbsäume", 0.0..1.0 / 0.05, Percent;
+    grain = 0.0, "Filmkorn", 0.0..1.0 / 0.05, Percent;
     /// How far fine voxels reach.
     lod = 1.0, "Detailreichweite", 0.3..1.0 / 0.05, Percent;
     /// Number of rings of detail. Each one doubles the distance.
@@ -113,6 +124,9 @@ settings! {
     /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
     debug_view = 0.0, "Ansicht", 0.0..3.0 / 1.0, None, &["Normal", "Licht", "LOD", "Flächen"];
     vsync = 1.0, "VSync", 0.0..1.0 / 1.0, None, SWITCH;
+    max_fps = 260.0, "Maximale Bildrate", 30.0..260.0 / 10.0, FramesPerSecond;
+    mouse_speed = 1.0, "Mausempfindlichkeit", 0.1..3.0 / 0.05, Percent;
+    mouse_inverted = 0.0, "Maus umkehren", 0.0..1.0 / 1.0, None, SWITCH;
     /// Vertical field of view in degrees.
     fov = 69.0, "Sichtfeld", 40.0..110.0 / 1.0, Degrees;
     speed = 5.0, "Flugtempo", 1.0..60.0 / 1.0, MetersPerSecond;
@@ -150,6 +164,8 @@ impl Setting {
             Unit::HoursPerSecond => format!("{value:.2} h/s").replace('.', ","),
             Unit::MetersPerSecond => format!("{value:.0} m/s"),
             Unit::Meters => format!("{value:.2} m").replace('.', ","),
+            Unit::FramesPerSecond if value >= self.max => "Unbegrenzt".into(),
+            Unit::FramesPerSecond => format!("{value:.0} FPS"),
             Unit::Degrees => format!("{value:.0}°"),
         }
     }

@@ -57,6 +57,7 @@ fn gpu_and_cpu_tracers_agree() {
     let viewer = Focus {
         position: focus,
         velocity: [0; 3],
+        at_once: false,
     };
     while let Some(update) = builder.advance(viewer) {
         world.apply(&update);
@@ -177,7 +178,8 @@ impl Scene {
 fn native() -> Config {
     Config {
         render_scale: 1.0,
-        upscaler: 0.0,
+        antialiasing: 0.0,
+        bloom: 0.0,
         ..Config::default()
     }
 }
@@ -208,6 +210,7 @@ fn outdoors(above: f64, yaw: f32, pitch: f32) -> Scene {
     let focus = Focus {
         position: camera.voxel(),
         velocity: [0; 3],
+        at_once: false,
     };
     let mut builder = Builder::new(terrain, 8);
     // Only the last version of each ring matters.
@@ -245,9 +248,10 @@ fn outdoor_light_matches_brute_force() {
 fn upscaling_beats_stretching() {
     let _pool = AutoreleasePool::new();
     let scene = meadow();
-    let small = |upscaler| Config {
+    let small = |antialiasing| Config {
         render_scale: 0.6,
-        upscaler,
+        bloom: 0.0,
+        antialiasing,
         ..Config::default()
     };
     for speed in [0.0, 0.4] {
@@ -260,9 +264,9 @@ fn upscaling_beats_stretching() {
             })
         };
         let truth = scene.render(&native(), Lighting::Path, path());
-        let [stretched, own, metalfx] = [0.0, 1.0, 2.0].map(|upscaler| {
+        let [stretched, own, metalfx] = [0.0, 2.0, 3.0].map(|antialiasing| {
             difference(
-                &scene.render(&small(upscaler), Lighting::Path, path()),
+                &scene.render(&small(antialiasing), Lighting::Path, path()),
                 &truth,
             )
         });

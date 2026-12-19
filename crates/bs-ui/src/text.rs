@@ -24,15 +24,17 @@ pub enum Style {
     Strong,
     Title,
     Huge,
+    Logo,
 }
 
 impl Style {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Small,
         Self::Body,
         Self::Strong,
         Self::Title,
         Self::Huge,
+        Self::Logo,
     ];
 
     /// Size in points.
@@ -42,13 +44,14 @@ impl Style {
             Self::Body | Self::Strong => 13.0,
             Self::Title => 17.0,
             Self::Huge => 28.0,
+            Self::Logo => 68.0,
         }
     }
 
     fn kind(self) -> u32 {
         match self {
             Self::Small | Self::Body => SYSTEM_FONT,
-            Self::Strong | Self::Title | Self::Huge => SYSTEM_FONT_BOLD,
+            Self::Strong | Self::Title | Self::Huge | Self::Logo => SYSTEM_FONT_BOLD,
         }
     }
 }

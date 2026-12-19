@@ -231,6 +231,12 @@ static float3 ambient(float3 n, constant Light &light) {
     return mix(light.horizon.rgb, light.zenith.rgb, 0.5) * (0.65 + 0.35 * n.y);
 }
 
+// How much of the sun's light a surface gets that nothing is in front of. Without shadows, every
+// side gets the same, or those that face away would still look shaded.
+static float sunlight_share(float3 n, constant Frame &frame) {
+    return frame.shadows ? max(dot(n, frame.light.sun.xyz), 0.0) : 0.6;
+}
+
 static float3 view_ray(Camera camera, float2 uv) {
     float2 screen = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
     return normalize(camera.forward.xyz + camera.right.xyz * screen.x + camera.up.xyz * screen.y);

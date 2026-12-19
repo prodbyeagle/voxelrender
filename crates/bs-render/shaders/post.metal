@@ -1,0 +1,129 @@
+// Effects on the whole image: bloom, smoothing edges, and sharpening.
+
+// Makes the image smaller for bloom. Each tap averages four pixels of the source.
+kernel void bloom_down(constant float &is_toned [[buffer(0)]],
+                       texture2d<float, access::sample> source [[texture(0)]],
+                       texture2d<float, access::write> output [[texture(1)]],
+                       uint2 at [[thread_position_in_grid]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 uv = (float2(at) + 0.5) / float2(output.get_width(), output.get_height());
+    float2 step = 1.0 / float2(source.get_width(), source.get_height());
+    float3 sum = 0.0;
+    for (int i = 0; i < 4; i++) {
+        float2 offset = float2(i & 1, i >> 1) * 2.0 - 1.0;
+        float3 color = max(source.sample(smooth, uv + offset * step).rgb, 0.0);
+        sum += is_toned > 0.0 ? tone_up(color) : color;
+    }
+    // A single extremely bright pixel would make everything around it flicker.
+    output.write(float4(min(sum / 4.0, 30.0), 1.0), at);
+}
+
+// Adds the next smaller level to this one. Light reaches far, but most of it stays close.
+kernel void bloom_up(texture2d<float, access::read> level [[texture(0)]],
+                     texture2d<float, access::sample> coarser [[texture(1)]],
+                     texture2d<float, access::write> output [[texture(2)]],
+                     uint2 at [[thread_position_in_grid]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 uv = (float2(at) + 0.5) / float2(output.get_width(), output.get_height());
+    float2 step = 1.0 / float2(coarser.get_width(), coarser.get_height());
+    float3 sum = 0.0;
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
+            float weight = (2.0 - abs(float(x))) * (2.0 - abs(float(y))) / 16.0;
+            sum += coarser.sample(smooth, uv + float2(x, y) * step).rgb * weight;
+        }
+    }
+    output.write(float4(mix(level.read(at).rgb, sum, 0.6), 1.0), at);
+}
+
+struct Polish {
+    float smooths; // 1 to smooth edges.
+    float sharpness;
+};
+
+static float brightness(texture2d<float, access::sample> image, float2 uv) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    return luminance(image.sample(smooth, uv).rgb);
+}
+
+// Fast approximate anti-aliasing, after Timothy Lottes: finds edges by their contrast, follows
+// them to where they end, and from that guesses how much of the pixel lies on the other side.
+static float2 find_edge_shift(texture2d<float, access::sample> image, float2 uv, float2 step) {
+    float m = brightness(image, uv);
+    float n = brightness(image, uv + float2(0, -step.y));
+    float s = brightness(image, uv + float2(0, step.y));
+    float w = brightness(image, uv + float2(-step.x, 0));
+    float e = brightness(image, uv + float2(step.x, 0));
+    float high = max(m, max(max(n, s), max(w, e)));
+    float low = min(m, min(min(n, s), min(w, e)));
+    float contrast = high - low;
+    if (contrast < max(0.03, high * 0.1)) return 0.0;
+
+    float nw = brightness(image, uv - step);
+    float se = brightness(image, uv + step);
+    float ne = brightness(image, uv + float2(step.x, -step.y));
+    float sw = brightness(image, uv + float2(-step.x, step.y));
+    // Single pixels that stand out are blended by how much they do.
+    float around = (2.0 * (n + s + w + e) + nw + ne + sw + se) / 12.0;
+    float standout = smoothstep(0.0, 1.0, saturate(abs(around - m) / contrast));
+    standout *= standout * 0.75;
+
+    float across_rows = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
+    float across_columns = abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+    bool horizontal = across_rows >= across_columns;
+    float before = horizontal ? n : w;
+    float after = horizontal ? s : e;
+    float side = abs(before - m) >= abs(after - m) ? -1.0 : 1.0;
+    float other = side < 0.0 ? before : after;
+    float2 toward = horizontal ? float2(0, step.y) * side : float2(step.x, 0) * side;
+    float2 along = horizontal ? float2(step.x, 0) : float2(0, step.y);
+
+    float edge = (m + other) * 0.5;
+    float limit = abs(other - m) * 0.25;
+    float2 start = uv + toward * 0.5;
+    float distances[2] = {0.0, 0.0};
+    float ends[2] = {0.0, 0.0};
+    for (int way = 0; way < 2; way++) {
+        float2 direction = way == 0 ? -along : along;
+        float walked = 0.0;
+        for (int i = 0; i < 9; i++) {
+            walked += i < 4 ? 1.0 : i < 7 ? 2.0 : 5.0;
+            ends[way] = brightness(image, start + direction * walked) - edge;
+            if (abs(ends[way]) >= limit) break;
+        }
+        distances[way] = walked;
+    }
+    int closest = distances[0] <= distances[1] ? 0 : 1;
+    float shift = 0.0;
+    // Only the end where the edge turns away from this pixel counts.
+    if ((ends[closest] > 0.0) != (m - edge > 0.0)) {
+        shift = 0.5 - distances[closest] / (distances[0] + distances[1]);
+    }
+    return toward * max(shift, standout);
+}
+
+// Works on the finished image, as both effects depend on how bright things look.
+kernel void polish(constant Polish &constants [[buffer(0)]],
+                   texture2d<float, access::sample> image [[texture(0)]],
+                   texture2d<float, access::write> screen [[texture(1)]],
+                   uint2 at [[thread_position_in_grid]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 step = 1.0 / float2(screen.get_width(), screen.get_height());
+    float2 uv = (float2(at) + 0.5) * step;
+    if (constants.smooths > 0.0) uv += find_edge_shift(image, uv, step);
+    float3 color = image.sample(smooth, uv).rgb;
+    if (constants.sharpness > 0.0) {
+        float3 n = image.sample(smooth, uv - float2(0, step.y)).rgb;
+        float3 s = image.sample(smooth, uv + float2(0, step.y)).rgb;
+        float3 w = image.sample(smooth, uv - float2(step.x, 0)).rgb;
+        float3 e = image.sample(smooth, uv + float2(step.x, 0)).rgb;
+        // Sharpens less where there is little room up to black or white, like AMD's CAS. That
+        // avoids bright and dark seams along edges.
+        float3 low = min(color, min(min(n, s), min(w, e)));
+        float3 high = max(color, max(max(n, s), max(w, e)));
+        float3 room = sqrt(saturate(min(low, 1.0 - high) / max(high, 1e-3)));
+        float3 weight = -room * constants.sharpness * 0.2;
+        color = saturate((color + (n + s + w + e) * weight) / (1.0 + 4.0 * weight));
+    }
+    screen.write(float4(color, 1.0), at);
+}

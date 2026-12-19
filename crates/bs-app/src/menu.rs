@@ -1,4 +1,4 @@
-//! The settings menu: which settings there are to see, and in what order.
+//! The debug menu, with every setting: which settings there are to see, and in what order.
 
 use bs_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use bs_gen::Biome;
@@ -30,19 +30,34 @@ const SECTIONS: &[(&str, &[&str])] = &[
         &["time", "time_speed", "sun_angle", "storm", "haze"],
     ),
     ("Licht", &["sun", "sky", "glow", "sun_size"]),
-    ("Bild", &["mood", "exposure", "warmth", "saturation"]),
+    (
+        "Bild",
+        &[
+            "mood",
+            "exposure",
+            "warmth",
+            "saturation",
+            "bloom",
+            "sharpness",
+            "vignette",
+            "fringes",
+            "grain",
+        ],
+    ),
     (
         "Grafik",
         &[
             "lighting",
             "shadows",
             "render_scale",
-            "upscaler",
+            "antialiasing",
             "lod",
             "view",
             "vsync",
+            "max_fps",
         ],
     ),
+    ("Steuerung", &["mouse_speed", "mouse_inverted"]),
     ("Anzeige", &["debug_view", "ui_scale"]),
 ];
 
@@ -73,7 +88,7 @@ pub fn show(
     );
     let defaults = Config::default();
     let mut action = None;
-    ui.panel("Einstellungen", "Rechtsklick: Standardwert", area, |ui| {
+    ui.panel("Debug", "Rechtsklick: Standardwert", area, |ui| {
         let actions = [Action::GoToStart, Action::NewWorld, Action::ResetSettings];
         let clicked = ui.buttons(&["Zum Start", "Neue Welt", "Alles auf Standard"]);
         action = clicked.map(|i| actions[i]);
@@ -95,12 +110,12 @@ pub fn show(
     action
 }
 
-fn find(key: &str) -> Option<&'static Setting> {
+pub fn find(key: &str) -> Option<&'static Setting> {
     SETTINGS.iter().find(|setting| setting.key == key)
 }
 
 /// Picks the kind of control that suits a setting.
-fn control(ui: &mut Ui, setting: &Setting, config: &mut Config, default: f32) {
+pub fn control(ui: &mut Ui, setting: &Setting, config: &mut Config, default: f32) {
     let mut value = setting.get(config);
     if setting.names == SWITCH {
         let mut on = value > 0.0;

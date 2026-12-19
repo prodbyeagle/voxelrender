@@ -12,7 +12,8 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --fly SPEED              fly forward at this many meters per second
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting from brickstorm.cfg
-  --menu                   draw the interface into the screenshot
+  --menu                   draw the debug menu into the screenshot
+  --screen NAME            draw a screen into it: title, pause, loading, graphics, image, controls
   --profile                with --screenshot, measure each step of a frame";
 
 #[derive(Debug)]
@@ -27,6 +28,7 @@ pub struct Args {
     pub fly: f32,
     pub profile: bool,
     pub menu: bool,
+    pub screen: Option<String>,
     pub reference: bool,
     pub settings: Vec<String>,
 }
@@ -44,6 +46,7 @@ impl Args {
             fly: 0.0,
             profile: false,
             menu: false,
+            screen: None,
             reference: false,
             settings: Vec::new(),
         };
@@ -54,6 +57,7 @@ impl Args {
                 "--set" => parsed.settings.push(value()?),
                 "--reference" => parsed.reference = true,
                 "--menu" => parsed.menu = true,
+                "--screen" => parsed.screen = Some(value()?),
                 "--profile" => parsed.profile = true,
                 "--biome" => parsed.biome = Some(value()?),
                 "--above" => {

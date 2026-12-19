@@ -116,7 +116,7 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
     if (mode == MODE_REFERENCE) {
         sum = reference_light(world, materials, from, n, surface.level, sky_light, seed);
     } else if (mode == MODE_SIMPLE) {
-        sum = ambient(n, sky_light);
+        sum = ambient(frame.shadows ? n : float3(0.0, 1.0, 0.0), sky_light);
     } else {
         sum = cached_light(cache, world, surface.level, position, surface.face, open, seed).rgb;
         float pixel_size = surface.t * 4.0 * length(frame.camera.up.xyz) / float(frame.size.y);
@@ -142,7 +142,7 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
         }
     }
 
-    float facing = dot(n, sky_light.sun.xyz);
+    float facing = sunlight_share(n, frame);
     if (facing > 0.0 && any(sky_light.sunlight.rgb > 0.0)) {
         bool lit = !frame.shadows;
         if (frame.shadows) {

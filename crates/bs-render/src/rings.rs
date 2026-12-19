@@ -2,7 +2,7 @@
 
 use bs_core::Pod;
 use bs_gpu::{Buffer, Device};
-use bs_world::{Brick, Cell, CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RingUpdate};
+use bs_world::{BRICK_SIZE, Brick, Cell, CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RingUpdate};
 use bs_world::{Voxel, locate};
 
 const CELLS: usize = RING_CELLS.pow(3);
@@ -116,6 +116,24 @@ impl Rings {
             Some(brick) => self.bricks.read_at::<Brick>(brick).get(voxel),
             None => cell.as_uniform().unwrap_or(0),
         })
+    }
+
+    /// The share of the first `levels` rings that is loaded and has a place well inside.
+    pub fn coverage(&self, at: [i32; 3], levels: usize) -> f32 {
+        let share = |(level, ring): (usize, &Option<Loaded>)| {
+            let Some(ring) = ring else { return 0.0 };
+            let size = (RING_CELLS * BRICK_SIZE) as i32;
+            let margin = size / 8;
+            let is_inside = (0..3).all(|a| {
+                let inside = (at[a] - ring.origin[a]) >> level;
+                (margin..size - margin).contains(&inside)
+            });
+            let [first, end] = ring.filled;
+            let filled = (0..3).map(|a| (end[a] - first[a]) as f32 / RING_CELLS as f32);
+            if is_inside { filled.product() } else { 0.0 }
+        };
+        let rings = self.loaded[..levels].iter().enumerate();
+        rings.map(share).sum::<f32>() / levels as f32
     }
 
     /// The rings as shaders see them, without those past `levels`.
