@@ -79,6 +79,8 @@ struct Frame {
     shadows: u32,
     lod_distance: f32,
     cache_history: f32,
+    view: u32,
+    padding: [u32; 3],
     rings: [RingView; RING_LEVELS],
 }
 
@@ -333,6 +335,8 @@ impl Renderer {
             } else {
                 CACHE_HISTORY
             },
+            view: config.debug_view as u32,
+            padding: [0; 3],
             rings: self.rings.views(base, config.view as usize),
         };
         let new = self.index as usize % 2;

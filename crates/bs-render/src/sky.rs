@@ -49,7 +49,7 @@ const NIGHT: Mood = Mood {
 
 impl Light {
     pub fn new(config: &Config) -> Self {
-        let sun = sun_direction(config.time);
+        let sun = sun_direction(config.time, config.sun_angle);
         let height = sun.y;
         let day = smoothstep(0.10, 0.50, height);
         let night = smoothstep(0.02, -0.22, height);
@@ -60,11 +60,7 @@ impl Light {
         // At night the moon takes over, opposite of the sun. Both fade out at the horizon, so
         // nobody sees them trade places.
         let is_day = height > -0.04;
-        let direction = if is_day {
-            sun
-        } else {
-            vec3(-sun.x, -sun.y, sun.z)
-        };
+        let direction = if is_day { sun } else { -sun };
         let strength = if is_day {
             smoothstep(-0.04, 0.08, height)
         } else {
@@ -91,7 +87,7 @@ impl Light {
         let sunlight = gray(sunlight, 0.5) * (strength * (1.0 - 0.94 * storm) * config.sun);
         let haze = HAZE * config.haze * (1.0 + 14.0 * storm);
         Self {
-            sun: direction.extend(SUN_TANGENT * (1.0 + 4.0 * storm)),
+            sun: direction.extend(SUN_TANGENT * config.sun_size * (1.0 + 4.0 * storm)),
             sunlight: tint(sunlight).extend(haze),
             zenith: tint(gray(blend(|m| m.zenith), 0.75) * config.sky)
                 .extend(night * (1.0 - storm) * 1.5),
@@ -112,10 +108,16 @@ impl Light {
     }
 }
 
-/// The sun rises at 6 and sets at 18.
-fn sun_direction(time: f32) -> Vec3 {
+/// The sun rises at 6 and sets at 18. `angle` turns its path, in degrees.
+fn sun_direction(time: f32, angle: f32) -> Vec3 {
     let (sin, cos) = ((time - 6.0) / 12.0 * std::f32::consts::PI).sin_cos();
-    vec3(cos, sin, 0.5).normalized()
+    let path = vec3(cos, sin, 0.5).normalized();
+    let (turn_sin, turn_cos) = angle.to_radians().sin_cos();
+    vec3(
+        path.x * turn_cos - path.z * turn_sin,
+        path.y,
+        path.x * turn_sin + path.z * turn_cos,
+    )
 }
 
 /// Goes from 0 to 1 between the edges, which may be in either order.

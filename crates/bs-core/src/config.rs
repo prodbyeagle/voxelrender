@@ -13,6 +13,7 @@ pub enum Unit {
     HoursPerSecond,
     MetersPerSecond,
     Degrees,
+    Meters,
 }
 
 /// How a setting is described, checked and displayed.
@@ -75,6 +76,10 @@ settings! {
     time = 9.2, "Uhrzeit", 0.0..24.0 / 0.05, Clock;
     /// Hours that pass per second.
     time_speed = 0.0, "Zeit vergeht", 0.0..2.0 / 0.02, HoursPerSecond;
+    /// Where the sun rises, in degrees clockwise.
+    sun_angle = 0.0, "Sonnenrichtung", 0.0..360.0 / 5.0, Degrees;
+    /// Size of the sun in the sky, which is also how soft shadows are.
+    sun_size = 1.0, "Schattenweichheit", 0.0..8.0 / 0.1, Percent;
     storm = 0.0, "Sturm", 0.0..1.0 / 0.02, Percent;
     haze = 1.0, "Dunst", 0.0..6.0 / 0.1, Percent;
     sun = 1.0, "Sonne und Mond", 0.0..3.0 / 0.05, Percent;
@@ -97,10 +102,16 @@ settings! {
     view = 10.0, "Sichtweite", 4.0..10.0 / 1.0, None, &[
         "", "", "", "", "200 m", "400 m", "800 m", "1,6 km", "3,3 km", "6,5 km", "13 km",
     ];
+    /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
+    debug_view = 0.0, "Ansicht", 0.0..3.0 / 1.0, None, &["Normal", "Licht", "LOD", "Flächen"];
     vsync = 1.0, "VSync", 0.0..1.0 / 1.0, None, SWITCH;
     /// Vertical field of view in degrees.
     fov = 69.0, "Sichtfeld", 40.0..110.0 / 1.0, Degrees;
     speed = 5.0, "Flugtempo", 1.0..60.0 / 1.0, MetersPerSecond;
+    player_height = 0.5, "Größe", 0.2..2.0 / 0.05, Meters;
+    player_pace = 1.0, "Lauftempo", 0.3..4.0 / 0.05, Percent;
+    player_jump = 1.0, "Sprunghöhe", 0.2..8.0 / 0.1, Percent;
+    player_gravity = 1.0, "Schwerkraft", 0.1..3.0 / 0.05, Percent;
     /// Size of the menu and the statistics.
     ui_scale = 1.0, "Menügröße", 0.8..2.0 / 0.1, Percent;
 }
@@ -130,6 +141,7 @@ impl Setting {
             }
             Unit::HoursPerSecond => format!("{value:.2} h/s").replace('.', ","),
             Unit::MetersPerSecond => format!("{value:.0} m/s"),
+            Unit::Meters => format!("{value:.2} m").replace('.', ","),
             Unit::Degrees => format!("{value:.0}°"),
         }
     }

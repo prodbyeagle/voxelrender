@@ -4,31 +4,54 @@
 
 use bs_world::{VOXEL_METERS, Voxel, materials};
 
-/// The player compared to a person. Trees here are only 4 to 5 m high, and should still tower
-/// above. Everything below is given for a person and shrinks along, including gravity, so that
-/// jumps take as long as they should.
-const SCALE: f64 = 0.44;
-
-const fn meters(m: f64) -> f64 {
-    m * SCALE / VOXEL_METERS as f64
+/// What the player's body can do, in voxels and seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Body {
+    radius: f64,
+    height: f64,
+    sneak_height: f64,
+    /// From the top of the box down to the eyes.
+    eye_depth: f64,
+    walk: f64,
+    sprint: f64,
+    sneak: f64,
+    swim: f64,
+    gravity: f64,
+    jump: f64,
+    max_fall: f64,
+    /// Ledges up to this many voxels are climbed and descended without jumping.
+    step: i32,
 }
 
-const RADIUS: f64 = meters(0.28);
-const HEIGHT: f64 = meters(1.8);
-const SNEAK_HEIGHT: f64 = meters(1.4);
-/// From the top of the box down to the eyes.
-const EYE_DEPTH: f64 = meters(0.15);
-
-const WALK: f64 = meters(5.0);
-const SPRINT: f64 = meters(9.0);
-const SNEAK: f64 = meters(1.6);
-const SWIM: f64 = meters(3.0);
-const GRAVITY: f64 = meters(25.0);
-/// Reaches a height of 1.25 m.
-const JUMP_SPEED: f64 = meters(7.9);
-const MAX_FALL: f64 = meters(60.0);
-/// Ledges up to this many voxels are climbed and descended without jumping.
-const STEP: i32 = 4;
+impl Body {
+    /// `height` is in meters. The others are factors, with 1 being normal.
+    pub fn new(height: f32, pace: f32, jump: f32, gravity: f32) -> Self {
+        let [height, pace, jump, gravity] = [height, pace, jump, gravity].map(f64::from);
+        let voxel = f64::from(VOXEL_METERS);
+        // Lengths are given for a person and shrink along, including those in gravity, so that
+        // jumps take as long as they should. Speeds shrink less, or getting anywhere would take
+        // small players forever.
+        let scale = height / 1.8;
+        let length = |meters: f64| meters * scale / voxel;
+        let speed = |meters: f64| meters * scale.sqrt() * pace / voxel;
+        let gravity = length(25.0) * gravity;
+        let height = length(1.8);
+        Self {
+            radius: length(0.28),
+            height,
+            sneak_height: length(1.4),
+            eye_depth: length(0.15),
+            walk: speed(4.0),
+            sprint: speed(7.2),
+            sneak: speed(1.4),
+            swim: speed(2.5),
+            gravity,
+            jump: (2.0 * gravity * length(1.25) * jump).sqrt(),
+            max_fall: length(60.0),
+            step: (height * 0.25).round().max(1.0) as i32,
+        }
+    }
+}
 
 /// How quickly the speed follows the keys, on the ground and in the air.
 const GRIP: f64 = 14.0;
@@ -60,6 +83,7 @@ pub struct Controls {
 
 #[derive(Clone, Debug)]
 pub struct Player {
+    body: Body,
     /// The middle of the soles.
     position: [f64; 3],
     velocity: [f64; 3],
@@ -91,11 +115,12 @@ fn is_solid(world: &impl Voxels, [x, y, z]: [i32; 3]) -> bool {
 
 impl Player {
     /// Puts a player's eyes at a position.
-    pub fn with_eyes_at(eyes: [f64; 3]) -> Self {
+    pub fn with_eyes_at(eyes: [f64; 3], body: Body) -> Self {
         Self {
-            position: [eyes[0], eyes[1] - HEIGHT + EYE_DEPTH, eyes[2]],
+            body,
+            position: [eyes[0], eyes[1] - body.height + body.eye_depth, eyes[2]],
             velocity: [0.0; 3],
-            height: HEIGHT,
+            height: body.height,
             on_ground: false,
             airborne: LATE_JUMP,
             eye_offset: 0.0,
@@ -104,11 +129,23 @@ impl Player {
 
     pub fn eyes(&self) -> [f64; 3] {
         let [x, y, z] = self.position;
-        [x, y + self.height - EYE_DEPTH + self.eye_offset, z]
+        [
+            x,
+            y + self.height - self.body.eye_depth + self.eye_offset,
+            z,
+        ]
     }
 
     pub fn velocity(&self) -> [f64; 3] {
         self.velocity
+    }
+
+    /// Changes size and abilities, with both feet staying where they are.
+    pub fn set_body(&mut self, body: Body) {
+        if body != self.body {
+            self.height *= body.height / self.body.height;
+            self.body = body;
+        }
     }
 
     /// Moves on by one frame.
@@ -124,7 +161,7 @@ impl Player {
     fn advance(&mut self, world: &impl Voxels, controls: Controls, seconds: f64) {
         // Wait in place where the ground might still be missing.
         let loaded = |offset: f64| world(self.position.map(|p| (p + offset).floor() as i32));
-        if loaded(-NEEDED).is_none() || loaded(NEEDED + HEIGHT).is_none() {
+        if loaded(-NEEDED).is_none() || loaded(NEEDED + self.body.height).is_none() {
             self.velocity = [0.0; 3];
             return;
         }
@@ -137,17 +174,17 @@ impl Player {
         }
 
         self.set_sneaking(world, controls.sneak);
-        let sneaking = self.height < HEIGHT;
+        let sneaking = self.height < self.body.height;
         let waist = [0, 1, 2].map(|a| {
             (self.position[a] + if a == 1 { self.height * 0.5 } else { 0.0 }).floor() as i32
         });
         let swimming = world(waist) == Some(materials::WATER);
 
         let (speed, grip) = match (swimming, sneaking, controls.sprint) {
-            (true, _, _) => (SWIM, WATER_GRIP),
-            (_, true, _) => (SNEAK, GRIP),
-            (_, _, true) => (SPRINT, GRIP),
-            _ => (WALK, GRIP),
+            (true, _, _) => (self.body.swim, WATER_GRIP),
+            (_, true, _) => (self.body.sneak, GRIP),
+            (_, _, true) => (self.body.sprint, GRIP),
+            _ => (self.body.walk, GRIP),
         };
         let grip = if self.on_ground || swimming {
             grip
@@ -162,23 +199,24 @@ impl Player {
         let mut rise;
         if swimming {
             let wanted = match (controls.jump, controls.sneak) {
-                (true, _) => SWIM,
-                (_, true) => -SWIM,
-                _ => -SWIM * 0.2,
+                (true, _) => self.body.swim,
+                (_, true) => -self.body.swim,
+                _ => -self.body.swim * 0.2,
             };
             self.velocity[1] += (wanted - self.velocity[1]) * follow;
             rise = self.velocity[1] * seconds;
         } else {
             if controls.jump && self.airborne < LATE_JUMP {
-                self.velocity[1] = JUMP_SPEED;
+                self.velocity[1] = self.body.jump;
                 self.airborne = LATE_JUMP;
                 self.on_ground = false;
             }
             // Half of the change in speed applies, so that jumps do not depend on the frame rate.
-            rise = (self.velocity[1] - 0.5 * GRAVITY * seconds) * seconds;
-            self.velocity[1] = (self.velocity[1] - GRAVITY * seconds).max(-MAX_FALL);
+            rise = (self.velocity[1] - 0.5 * self.body.gravity * seconds) * seconds;
+            self.velocity[1] =
+                (self.velocity[1] - self.body.gravity * seconds).max(-self.body.max_fall);
         }
-        rise = rise.max(-MAX_FALL * seconds);
+        rise = rise.max(-self.body.max_fall * seconds);
 
         let was_on_ground = self.on_ground;
         for axis in [0, 2] {
@@ -195,7 +233,7 @@ impl Player {
             }
             if blocked && swimming && controls.jump {
                 // Pull up onto the shore.
-                self.velocity[1] = JUMP_SPEED;
+                self.velocity[1] = self.body.jump;
             }
         }
 
@@ -207,7 +245,7 @@ impl Player {
         // Walking downhill follows the ground instead of hopping off every step.
         if was_on_ground && !self.on_ground && rise <= 0.0 && !swimming {
             let before = self.position[1];
-            if self.sweep(world, 1, f64::from(-STEP)) {
+            if self.sweep(world, 1, f64::from(-self.body.step)) {
                 self.eye_offset += before - self.position[1];
                 self.velocity[1] = 0.0;
                 self.on_ground = true;
@@ -224,7 +262,11 @@ impl Player {
 
     /// Ducks, or stands up if there is room.
     fn set_sneaking(&mut self, world: &impl Voxels, sneak: bool) {
-        let height = if sneak { SNEAK_HEIGHT } else { HEIGHT };
+        let height = if sneak {
+            self.body.sneak_height
+        } else {
+            self.body.height
+        };
         if height == self.height {
             return;
         }
@@ -240,8 +282,8 @@ impl Player {
     fn corners(&self) -> [[f64; 3]; 2] {
         let [x, y, z] = self.position;
         [
-            [x - RADIUS, y, z - RADIUS],
-            [x + RADIUS, y + self.height, z + RADIUS],
+            [x - self.body.radius, y, z - self.body.radius],
+            [x + self.body.radius, y + self.height, z + self.body.radius],
         ]
     }
 
@@ -268,7 +310,7 @@ impl Player {
     /// Whether there is something to stand on, no further down than a step.
     fn has_ground(&self, world: &impl Voxels) -> bool {
         let feet = self.span(1)[0];
-        self.overlaps(world, 1, [feet - STEP, feet - 1])
+        self.overlaps(world, 1, [feet - self.body.step, feet - 1])
     }
 
     /// Moves along one axis up to the first obstacle. Returns whether there was one.
@@ -301,7 +343,7 @@ impl Player {
     /// worked. If not, nothing changes.
     fn climb(&mut self, world: &impl Voxels, axis: usize, before: [f64; 3], distance: f64) -> bool {
         let blocked = self.position;
-        for height in 1..=STEP {
+        for height in 1..=self.body.step {
             self.position = before;
             if self.sweep(world, 1, f64::from(height)) {
                 break;
@@ -331,9 +373,13 @@ mod tests {
         sneak: false,
     };
 
+    fn body() -> Body {
+        Body::new(0.5, 1.0, 1.0, 1.0)
+    }
+
     /// A player standing at zero, on ground whose surface is at height 0.
     fn standing(world: &impl Voxels) -> Player {
-        let mut player = Player::with_eyes_at([0.5, HEIGHT + 2.0, 0.5]);
+        let mut player = Player::with_eyes_at([0.5, body().height + 2.0, 0.5], body());
         run(&mut player, world, Controls::default(), 1.0);
         assert!(player.on_ground);
         player
@@ -361,7 +407,7 @@ mod tests {
         for rate in [25.0, 60.0, 240.0] {
             let mut player = standing(&world);
             (0..(rate * 4.0) as usize).for_each(|_| player.update(&world, EAST, 1.0 / rate));
-            let walked = player.position[0] / (4.0 * WALK);
+            let walked = player.position[0] / (4.0 * body().walk);
             assert!((walked - 1.0).abs() < 0.03, "{walked} at {rate} fps");
             assert_eq!(player.position[1], 0.0);
         }
@@ -369,7 +415,12 @@ mod tests {
 
     #[test]
     fn low_ledges_are_climbed_and_high_ones_are_not() {
-        for (height, climbs) in [(1, true), (STEP, true), (STEP + 1, false), (30, false)] {
+        for (height, climbs) in [
+            (1, true),
+            (body().step, true),
+            (body().step + 1, false),
+            (30, false),
+        ] {
             let world = wall(30, height);
             let mut player = standing(&world);
             run(&mut player, &world, EAST, 2.0);
@@ -399,7 +450,7 @@ mod tests {
                 player.update(&world, controls, 1.0 / rate);
                 highest = highest.max(player.position[1]);
             }
-            let reached = highest / meters(1.0);
+            let reached = highest / body().height * 1.8;
             assert!((reached - 1.25).abs() < 0.06, "{reached} m at {rate} fps");
             assert!(player.on_ground, "still in the air at {rate} fps");
         }
@@ -408,7 +459,7 @@ mod tests {
     #[test]
     fn falling_fast_does_not_go_through_thin_floors() {
         let world = |[_, y, _]: [i32; 3]| Some(if y == 0 { STONE } else { AIR });
-        let mut player = Player::with_eyes_at([0.5, 20_000.0, 0.5]);
+        let mut player = Player::with_eyes_at([0.5, 20_000.0, 0.5], body());
         (0..1200).for_each(|_| player.update(&world, EAST, 0.1));
         assert_eq!(player.position[1], 1.0);
     }
@@ -427,7 +478,7 @@ mod tests {
         assert!(player.position[1] < -10.0, "walking should fall");
 
         // Too low to walk into from x = 30 on.
-        let ceiling = ((HEIGHT + SNEAK_HEIGHT) * 0.5) as i32;
+        let ceiling = ((body().height + body().sneak_height) * 0.5) as i32;
         let tunnel = |[x, y, _]: [i32; 3]| {
             Some(if y < 0 || x >= 30 && y >= ceiling {
                 STONE
@@ -442,7 +493,7 @@ mod tests {
         assert!(player.position[0] > 60.0);
         // There is no room to stand up in there.
         run(&mut player, &tunnel, Controls::default(), 1.0);
-        assert_eq!(player.height, SNEAK_HEIGHT);
+        assert_eq!(player.height, body().sneak_height);
         assert!(!player.is_stuck(&tunnel));
     }
 
@@ -456,7 +507,7 @@ mod tests {
                 _ => AIR,
             })
         };
-        let mut player = Player::with_eyes_at([0.5, 10.0, 0.5]);
+        let mut player = Player::with_eyes_at([0.5, 10.0, 0.5], body());
         let up = Controls { jump: true, ..EAST };
         run(&mut player, &lake, up, 1.5);
         assert!(player.position[1] > -30.0, "sank to {}", player.position[1]);
@@ -467,7 +518,7 @@ mod tests {
     #[test]
     fn nothing_happens_until_the_world_is_there() {
         let missing = |_: [i32; 3]| None;
-        let mut player = Player::with_eyes_at([0.5, 100.0, 0.5]);
+        let mut player = Player::with_eyes_at([0.5, 100.0, 0.5], body());
         let eyes = player.eyes();
         run(&mut player, &missing, EAST, 1.0);
         assert_eq!(player.eyes(), eyes);
@@ -481,7 +532,7 @@ mod tests {
             let mut world = World::default();
             let height = bs_gen::Terrain::new(seed).height(start[0], start[1]);
             let eyes = [start[0], height + 60, start[1]].map(f64::from);
-            let mut player = Player::with_eyes_at(eyes);
+            let mut player = Player::with_eyes_at(eyes, body());
             let (mut time, mut turns, mut longest) = (0.0, 0, 0);
             let mut angle = 0.6f64;
             let mut checkpoint = player.position;
@@ -501,7 +552,7 @@ mod tests {
                     walk: [angle.cos(), angle.sin()],
                     sprint: true,
                     // Keeps jumping when something is in the way.
-                    jump: player.velocity[0].hypot(player.velocity[2]) < WALK * 0.5,
+                    jump: player.velocity[0].hypot(player.velocity[2]) < body().walk * 0.5,
                     sneak: false,
                 };
                 let start = std::time::Instant::now();
@@ -516,7 +567,7 @@ mod tests {
                 if frame % 120 == 119 {
                     // Turn away from walls that are too high, like a person would.
                     let [x, _, z] = [0, 1, 2].map(|a| player.position[a] - checkpoint[a]);
-                    if x.hypot(z) < meters(3.0) {
+                    if x.hypot(z) < body().height * 1.7 {
                         angle += 1.9;
                         turns += 1;
                         longest = longest.max(turns);

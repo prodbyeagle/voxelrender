@@ -30,6 +30,9 @@ pub struct Slider<'a> {
     pub default: f32,
 }
 
+/// Diameter of a slider's knob.
+const KNOB: f32 = 12.0;
+
 /// What happened to a control, as reported by [`Ui::control`].
 struct Response {
     row: Rect,
@@ -62,6 +65,12 @@ pub struct Ui {
     /// Where controls can be clicked.
     view: Rect,
     scroll: f32,
+    /// Where scrolling is headed. The view follows smoothly.
+    scroll_goal: f32,
+    /// Height of everything in the panel, as of the last frame.
+    content_height: f32,
+    /// From the middle of a slider's knob to where the mouse grabbed it.
+    grab: f32,
 }
 
 impl Ui {
@@ -78,6 +87,9 @@ impl Ui {
             row: Rect::default(),
             view: Rect::default(),
             scroll: 0.0,
+            scroll_goal: 0.0,
+            content_height: 0.0,
+            grab: 0.0,
         })
     }
 
@@ -129,18 +141,21 @@ impl Ui {
             area.height - theme::TITLE - 8.0,
         );
         if self.view.contains(self.input.cursor) {
-            self.scroll -= self.input.scroll;
+            self.scroll_goal -= self.input.scroll;
         }
+        // Limit it before drawing, or the panel would jump back at its ends.
+        let hidden = (self.content_height - self.view.height).max(0.0);
+        self.scroll_goal = self.scroll_goal.clamp(0.0, hidden);
+        self.scroll += (self.scroll_goal - self.scroll) * (1.0 - (-self.seconds * 22.0).exp());
+        self.scroll = self.scroll.clamp(0.0, hidden);
         self.row = Rect::new(left, self.view.y - self.scroll, right - left, theme::ROW);
         let start = self.row.y;
         self.painter.set_clip(Some(self.view));
         contents(self);
         self.painter.set_clip(None);
 
-        // Limit scrolling now that the height is known, and show how far along it is.
-        let height = self.row.y - start;
-        let hidden = (height - self.view.height).max(0.0);
-        self.scroll = self.scroll.clamp(0.0, hidden);
+        self.content_height = self.row.y - start;
+        let height = self.content_height;
         if hidden > 0.0 {
             let share = self.view.height / height;
             let y = self.view.y + self.view.height * self.scroll / height;
@@ -201,7 +216,7 @@ impl Ui {
             // Scroll just far enough to show it.
             let above = self.view.y - row.y;
             let below = row.y + row.height - self.view.y - self.view.height;
-            self.scroll += below.max(0.0) - above.max(0.0);
+            self.scroll_goal = self.scroll + below.max(0.0) - above.max(0.0);
         }
         let held = self.active == Some(id);
         let lit = hovered || held || focused;
@@ -253,13 +268,19 @@ impl Ui {
             4.0,
         );
 
+        let center = |value: f32| track.x + track.width * (value - min) / (max - min);
+        if response.clicked {
+            // Grabbing the knob off its middle must not move it.
+            let gap = self.input.cursor[0] - center(value.clamp(min, max));
+            self.grab = if gap.abs() < KNOB { gap } else { 0.0 };
+        }
         let mut wanted = None;
         if response.reset {
             wanted = Some(slider.default);
         } else if response.change != 0 {
             wanted = Some(*value + response.change as f32 * slider.step);
         } else if response.held && (response.clicked || self.input.cursor != self.last.cursor) {
-            let share = (self.input.cursor[0] - track.x) / track.width;
+            let share = (self.input.cursor[0] - self.grab - track.x) / track.width;
             // Clicking on the label only selects the control.
             if share > -0.06 || !response.clicked {
                 wanted = Some(min + (max - min) * share.clamp(0.0, 1.0));
@@ -278,7 +299,7 @@ impl Ui {
         };
         self.fill(track, theme::GROOVE, 2.0);
         self.fill(filled, theme::ACCENT, 2.0);
-        let size = 12.0 + 3.0 * response.glow;
+        let size = KNOB + 3.0 * response.glow;
         let center = track.x + filled.width;
         self.knob(center, middle, size);
         let end = [row.x + row.width, middle];
@@ -381,6 +402,39 @@ impl Ui {
             };
             self.painter
                 .text(option, at, Style::Small, Align::Center, color);
+        }
+    }
+
+    /// Buttons side by side. Returns the number of the one that was clicked.
+    pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
+        const GAP: f32 = 8.0;
+        let response = self.control();
+        let row = response.row;
+        let count = labels.len() as f32;
+        let width = (row.width - GAP * (count - 1.0)) / count;
+        let mut clicked = None;
+        for (i, label) in labels.iter().enumerate() {
+            let x = row.x + (width + GAP) * i as f32;
+            let button = Rect::new(x, row.y + 3.0, width, row.height - 6.0);
+            let hovered = button.contains(self.input.cursor) && response.glow > 0.0;
+            if response.clicked && hovered {
+                clicked = Some(i);
+            }
+            let color = if hovered {
+                theme::RAISED
+            } else {
+                theme::GROOVE
+            };
+            self.fill(button, color, 7.0);
+            let at = [x + width * 0.5, row.y + row.height * 0.5];
+            self.painter
+                .text(label, at, Style::Small, Align::Center, theme::TEXT);
+        }
+        // With the keyboard, left chooses the first one and right the last.
+        match response.change {
+            0 => clicked,
+            change if change < 0 => Some(0),
+            _ => Some(labels.len() - 1),
         }
     }
 }

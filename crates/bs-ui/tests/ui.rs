@@ -179,3 +179,76 @@ fn clipping_cuts_shapes_off() {
     let expected: Vec<bool> = (0..20).map(|x| (5..10).contains(&x)).collect();
     assert_eq!(row, expected);
 }
+
+#[test]
+fn knobs_stay_put_when_grabbed_and_at_the_ends() {
+    let (start, length) = (170.56, 136.16);
+    // The knob sits in the middle. Grab it five points off.
+    let grabbed = press(start + length * 0.5 + 5.0, 0);
+    assert_eq!(play(&[at(0.0, 0), grabbed]), START);
+    // Its distance to the mouse stays the same while dragging.
+    let dragged = press(start + length * 0.7 + 5.0, 0);
+    assert_eq!(play(&[at(0.0, 0), grabbed, dragged]).volume, 7.0);
+    for (x, end) in [(9000.0, 10.0), (-9000.0, 0.0)] {
+        let beyond = press(x, 0);
+        let further = press(x * 1.1, 0);
+        let path = [at(0.0, 0), grabbed, beyond, further, beyond, at(x, 0)];
+        assert_eq!(play(&path).volume, end);
+    }
+}
+
+/// Scrolls a panel of 30 switches. Which one a click on a fixed point hits shows how far it went.
+#[test]
+fn scrolling_stops_at_the_ends_without_jumping() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut switches = [false; 30];
+    let mut frame = |scroll: f32, pressed: bool| {
+        let input = Input {
+            scroll,
+            pressed,
+            ..at(380.0, 0)
+        };
+        ui.begin(input, 1.0, 0.1);
+        let before = switches;
+        ui.panel("Title", "", AREA, |ui| {
+            for on in &mut switches {
+                ui.switch("", on, false);
+            }
+        });
+        (0..30).find(|i| switches[*i] != before[*i])
+    };
+    let mut click = |scroll| {
+        frame(scroll, false);
+        // Let the movement settle.
+        (0..20).for_each(|_| _ = frame(0.0, false));
+        let hit = frame(0.0, true);
+        frame(0.0, false);
+        hit
+    };
+    assert_eq!(click(0.0), Some(0));
+    assert_eq!(click(50.0), Some(0), "nothing is above the start");
+    assert_eq!(click(-ROW * 3.0), Some(3));
+    // 30 rows of 32 points, of which 344 are visible.
+    let last = click(-1e5);
+    assert_eq!(last, Some(19));
+    assert_eq!(click(-500.0), last, "nothing is below the end");
+    assert_eq!(click(ROW), Some(18), "going back works at once");
+}
+
+#[test]
+fn buttons_report_which_one_was_clicked() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut show = |input| {
+        let mut clicked = None;
+        ui.begin(input, 1.0, 0.1);
+        ui.panel("", "", AREA, |ui| clicked = ui.buttons(&["A", "B"]));
+        clicked
+    };
+    for (x, expected) in [(50.0, 0), (300.0, 1)] {
+        assert_eq!(show(at(x, 0)), None);
+        assert_eq!(show(press(x, 0)), Some(expected));
+        assert_eq!(show(press(x, 0)), None, "holding is not clicking again");
+    }
+}

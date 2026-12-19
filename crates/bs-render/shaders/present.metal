@@ -83,6 +83,17 @@ static float stars(float3 d) {
 
 // Writes the finished color of every traced pixel, with the depth and motion that the upscaler
 // needs to match it with past frames.
+// The color of a surface for the views that explain the image.
+static float3 view_color(uint view, float3 color, float3 light, float3 n, int level) {
+    if (view == VIEW_LIGHT) return light * 0.6;
+    if (view == VIEW_LEVELS) {
+        float3 hue = 0.5 + 0.5 * cos(6.2832 * (float(level) * 0.37 + float3(0.0, 0.33, 0.67)));
+        return mix(color, hue * 2.0 * (0.3 + luminance(light) * 0.2), 0.75);
+    }
+    if (view == VIEW_SURFACES) return (n * 0.5 + 0.5) * 1.5;
+    return color;
+}
+
 kernel void compose(const device Material *materials [[buffer(0)]],
                     device atomic_uint *keys [[buffer(1)]],
                     device Patch *patches [[buffer(2)]],
@@ -116,7 +127,9 @@ kernel void compose(const device Material *materials [[buffer(0)]],
         if (materials[surface.material].reflectance == 0.0) {
             int3 voxel = int3(floor(voxel_position(world, surface.level, position, n)));
             float3 albedo = voxel_albedo(materials, surface.material, world, surface.level, voxel);
+            float3 arriving = color;
             color = albedo * (color + materials[surface.material].emission * sky_light.glow.w);
+            color = view_color(frame.view, color, arriving, n, surface.level);
         }
         // The glow around the sun is mostly behind everything, not in front of it.
         float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);

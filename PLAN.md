@@ -65,7 +65,7 @@ Ideas that are left, for when a later step needs time back:
 
 ### 2. Walking: done
 
-Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.8 m tall, less than half a person, because trees are only 4 to 5 m high. Ledges of up to 4 voxels need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
+Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because trees are only 4 to 5 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
 
 Single blades of grass and flowers do not block the way. Step 3 should replace this rule with plants that know they are plants.
 

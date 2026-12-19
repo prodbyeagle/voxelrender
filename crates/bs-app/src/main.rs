@@ -14,7 +14,8 @@ use bs_sys::AutoreleasePool;
 use bs_ui::Ui;
 use bs_world::VOXEL_METERS;
 use input::{Input, key};
-use player::{Controls, Player};
+use menu::Action;
+use player::{Body, Controls, Player};
 use stats::Stats;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -146,7 +147,7 @@ fn render_to_file(
             let size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
             let resolution = describe_resolution(args.size.0 as u32, args.size.1 as u32, config);
             stats.show(ui, [&resolution, &describe_position(&camera)]);
-            menu::show(ui, &mut config.clone(), size);
+            menu::show(ui, &mut config.clone(), &mut false, size);
             ui.render(&mut commands, &output);
         }
         for (i, (name, ms)) in commands.times().iter().enumerate() {
@@ -257,7 +258,10 @@ impl Session {
     fn run(mut self, args: &Args) -> Result<(), String> {
         // Options that place or move the camera are about the view.
         if args.camera.is_none() && args.fly == 0.0 {
-            self.player = Some(Player::with_eyes_at(self.camera.position));
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config),
+            ));
         }
         info!("WASD to walk, space to jump, shift to sprint, C to sneak, G to fly");
         info!(
@@ -301,7 +305,10 @@ impl Session {
             last_frame = Some(now);
             if let Some(elapsed) = elapsed {
                 let seconds = elapsed.as_secs_f32();
-                self.config.time = (self.config.time + self.config.time_speed * seconds) % 24.0;
+                if self.config.time_speed > 0.0 {
+                    let time = self.config.time + self.config.time_speed * seconds;
+                    self.config.time = time % 24.0;
+                }
                 self.steer(seconds, args.fly);
             }
             if self.draw(elapsed.unwrap_or_default().as_secs_f32())? {
@@ -336,10 +343,7 @@ impl Session {
             self.window.toggle_full_screen();
         }
         if self.input.pressed(key::G) {
-            self.player = match self.player {
-                Some(_) => None,
-                None => Some(Player::with_eyes_at(self.camera.position)),
-            };
+            self.toggle_flying();
         }
         self.stats.visible ^= self.input.pressed(key::H);
         let escape = self.input.pressed(key::ESCAPE);
@@ -363,7 +367,12 @@ impl Session {
 
     /// Builds the interface for this frame, which may change settings. `scale` is the number of
     /// pixels per point.
-    fn build_interface(&mut self, (width, height): (u32, u32), scale: f32, seconds: f32) {
+    fn build_interface(
+        &mut self,
+        (width, height): (u32, u32),
+        scale: f32,
+        seconds: f32,
+    ) -> Result<(), String> {
         let input = &self.input;
         let mouse_down = input.buttons & 1 != 0;
         if !mouse_down {
@@ -407,9 +416,73 @@ impl Session {
             stats::show_hints(&mut self.ui, size, opacity);
         }
         if self.menu_open {
-            menu::show(&mut self.ui, &mut self.config, size);
+            let mut flying = self.player.is_none();
+            let action = menu::show(&mut self.ui, &mut self.config, &mut flying, size);
+            if flying != self.player.is_none() {
+                self.toggle_flying();
+            }
+            match action {
+                Some(Action::GoToStart) => self.go_to_start(),
+                Some(Action::NewWorld) => self.create_world()?,
+                Some(Action::ResetSettings) => self.reset_settings(),
+                None => {}
+            }
             self.surface.set_vsync(self.config.vsync > 0.0);
         }
+        Ok(())
+    }
+
+    fn toggle_flying(&mut self) {
+        self.player = match self.player {
+            Some(_) => None,
+            None => Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config),
+            )),
+        };
+    }
+
+    fn go_to_start(&mut self) {
+        let fov = self.camera.fov;
+        self.camera = starting_camera(&Terrain::new(self.config.seed as u32));
+        self.camera.fov = fov;
+        self.velocity = Vec3::default();
+        if self.player.is_some() {
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config),
+            ));
+        }
+    }
+
+    /// Replaces the world with a random one.
+    fn create_world(&mut self) -> Result<(), String> {
+        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        self.config.seed = (time.map_or(0, |t| t.as_millis()) % 1_000_000) as f32;
+        self.go_to_start();
+        self.renderer = Renderer::new(&self.device)?;
+        let focus = Focus {
+            position: self.camera.voxel(),
+            velocity: [0; 3],
+        };
+        self.streamer = Streamer::new(self.config.seed as u32, focus);
+        Ok(())
+    }
+
+    /// Resets what the menu shows. The window and the world stay.
+    fn reset_settings(&mut self) {
+        let Config {
+            width,
+            height,
+            seed,
+            ..
+        } = self.config;
+        self.config = Config {
+            width,
+            height,
+            seed,
+            ..Config::default()
+        };
     }
 
     /// Moves the camera. `forced` is a speed to fly forward at, whatever the keys say.
@@ -435,6 +508,7 @@ impl Session {
                 sprint: self.input.held(key::SHIFT) && ahead > 0.0,
                 sneak: self.input.held(key::C),
             };
+            player.set_body(body(&self.config));
             let world = |at| self.renderer.voxel(at);
             player.update(&world, controls, f64::from(seconds));
             self.camera.position = player.eyes();
@@ -472,7 +546,7 @@ impl Session {
         let Some(drawable) = self.surface.next_drawable() else {
             return Ok(false);
         };
-        self.build_interface((width, height), scale as f32, seconds);
+        self.build_interface((width, height), scale as f32, seconds)?;
         self.camera.fov = self.config.fov.to_radians();
 
         stream(
@@ -508,6 +582,16 @@ impl Session {
         }
         Ok(true)
     }
+}
+
+/// The player's body according to the settings.
+fn body(config: &Config) -> Body {
+    Body::new(
+        config.player_height,
+        config.player_pace,
+        config.player_jump,
+        config.player_gravity,
+    )
 }
 
 /// Repeats an arrow key that is held.

@@ -8,8 +8,22 @@ const MARGIN: f32 = 14.0;
 
 /// Settings by key, under their headings.
 const SECTIONS: &[(&str, &[&str])] = &[
-    ("Himmel", &["time", "time_speed", "storm", "haze"]),
-    ("Licht", &["sun", "sky", "glow"]),
+    (
+        "Spieler",
+        &[
+            "player_height",
+            "player_pace",
+            "player_jump",
+            "player_gravity",
+            "speed",
+            "fov",
+        ],
+    ),
+    (
+        "Himmel",
+        &["time", "time_speed", "sun_angle", "storm", "haze"],
+    ),
+    ("Licht", &["sun", "sky", "glow", "sun_size"]),
     ("Bild", &["exposure", "warmth", "saturation"]),
     (
         "Grafik",
@@ -23,11 +37,24 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "vsync",
         ],
     ),
-    ("Steuerung und Anzeige", &["fov", "speed", "ui_scale"]),
+    ("Anzeige", &["debug_view", "ui_scale"]),
 ];
 
+/// Something to do that is more than changing a setting.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    ResetSettings,
+    GoToStart,
+    NewWorld,
+}
+
 /// Shows the menu at the right edge of a window of the given size.
-pub fn show(ui: &mut Ui, config: &mut Config, (width, height): (f32, f32)) {
+pub fn show(
+    ui: &mut Ui,
+    config: &mut Config,
+    flying: &mut bool,
+    (width, height): (f32, f32),
+) -> Option<Action> {
     let panel_width = WIDTH.min(width - 2.0 * MARGIN);
     let area = Rect::new(
         width - panel_width - MARGIN,
@@ -36,7 +63,12 @@ pub fn show(ui: &mut Ui, config: &mut Config, (width, height): (f32, f32)) {
         height - 2.0 * MARGIN,
     );
     let defaults = Config::default();
+    let mut action = None;
     ui.panel("Einstellungen", "Rechtsklick: Standardwert", area, |ui| {
+        let actions = [Action::GoToStart, Action::NewWorld, Action::ResetSettings];
+        let clicked = ui.buttons(&["Zum Start", "Neue Welt", "Alles auf Standard"]);
+        action = clicked.map(|i| actions[i]);
+        ui.switch("Fliegen (G)", flying, false);
         for (title, keys) in SECTIONS {
             ui.heading(title);
             for setting in keys.iter().filter_map(|key| find(key)) {
@@ -44,6 +76,7 @@ pub fn show(ui: &mut Ui, config: &mut Config, (width, height): (f32, f32)) {
             }
         }
     });
+    action
 }
 
 fn find(key: &str) -> Option<&'static Setting> {

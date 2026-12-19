@@ -48,6 +48,11 @@ constant uint MODE_PATH = 1;
 constant uint MODE_RAY = 2;       // No fine shading in corners.
 constant uint MODE_SIMPLE = 3;    // No bounced light at all.
 
+// What to show instead of the finished image.
+constant uint VIEW_LIGHT = 1;    // Light without the colors of surfaces.
+constant uint VIEW_LEVELS = 2;   // A color for each level of detail.
+constant uint VIEW_SURFACES = 3; // A color for each direction that surfaces face.
+
 struct Frame {
     Camera camera;
     Camera previous;
@@ -60,6 +65,8 @@ struct Frame {
     uint shadows;
     float lod_distance;  // How far the finest voxels reach. Each further level reaches twice as far.
     float cache_history; // Samples that patches of the light cache average over.
+    uint view;
+    uint padding[3];
     Ring rings[RING_LEVELS];
 };
 

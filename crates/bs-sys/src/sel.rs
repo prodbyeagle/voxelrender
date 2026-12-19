@@ -70,6 +70,7 @@ selectors! {
     delta_y = "deltaY";
     event_type = "type";
     event_window = "window";
+    has_precise_scrolling_deltas = "hasPreciseScrollingDeltas";
     key_code = "keyCode";
     location_in_window = "locationInWindow";
     modifier_flags = "modifierFlags";

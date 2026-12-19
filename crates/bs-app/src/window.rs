@@ -11,6 +11,8 @@ const STYLE_MASK: usize = 0b1111;
 /// Gives the window its own space when the green button is clicked.
 const FULL_SCREEN_PRIMARY: usize = 1 << 7;
 const OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
+/// How far one notch of a mouse wheel scrolls.
+const POINTS_PER_LINE: f64 = 56.0;
 const MODIFIER_SHIFT: usize = 1 << 17;
 const MODIFIER_COMMAND: usize = 1 << 20;
 /// Clicks this close to the edge, in points, resize the window instead of capturing the mouse.
@@ -200,7 +202,16 @@ impl Window {
                     input.mouse_delta.0 += msg![event, sel::delta_x(); f64];
                     input.mouse_delta.1 += msg![event, sel::delta_y(); f64];
                 }
-                event::SCROLL => input.scroll += msg![event, sel::scrolling_delta_y(); f64],
+                event::SCROLL => {
+                    let delta = msg![event, sel::scrolling_delta_y(); f64];
+                    let is_smooth = msg![event, sel::has_precise_scrolling_deltas(); bool];
+                    input.scroll += if is_smooth || delta == 0.0 {
+                        delta
+                    } else {
+                        // Mouse wheels count lines, and slow turns count as fractions of one.
+                        delta.signum() * delta.abs().max(1.0) * POINTS_PER_LINE
+                    };
+                }
                 _ => {}
             }
             true
