@@ -9,7 +9,7 @@ pub use brick::{BRICK_SIZE, BRICK_VOXELS, Brick, Cell, PaletteOverflow, Voxels, 
 pub use material::{Material, Voxel, materials};
 pub use ring::{
     CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS, RingUpdate, World, cell_index,
-    measure_empty_space,
+    locate, measure_empty_space,
 };
 pub use trace::{Hit, trace};
 

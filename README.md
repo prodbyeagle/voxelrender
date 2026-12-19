@@ -11,8 +11,9 @@ cargo run --release
 | Input | Action |
 |---|---|
 | Click, then mouse | Look around |
-| W A S D, Space, C | Fly, up, down |
-| Shift | Fly faster |
+| W A S D | Walk |
+| Space, Shift, C | Jump, sprint, sneak |
+| G | Switch between walking and flying, with Space, C and Shift for up, down and fast |
 | Tab | Settings: time of day, weather, light, quality |
 | F | Full screen |
 | H | Toggle the statistics |

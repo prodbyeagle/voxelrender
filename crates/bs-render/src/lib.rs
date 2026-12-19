@@ -12,7 +12,7 @@ pub use shaders::compile_embedded;
 
 use bs_core::{Config, Pod, error, info};
 use bs_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
-use bs_world::{RING_LEVELS, RingUpdate, materials};
+use bs_world::{RING_LEVELS, RingUpdate, Voxel, materials};
 use camera::View;
 use shaders::{Pipelines, Watcher};
 use sky::Light;
@@ -245,6 +245,11 @@ impl Renderer {
     pub fn apply_now(&mut self, update: RingUpdate) -> Vec<u32> {
         self.rings.apply(update);
         self.rings.retire_all()
+    }
+
+    /// The voxel at a world position, or `None` if it is not loaded at full detail.
+    pub fn voxel(&self, at: [i32; 3]) -> Option<Voxel> {
+        self.rings.find(at)
     }
 
     /// Recompiles the shaders if their source changed. Broken shaders are logged and the last

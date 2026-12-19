@@ -121,9 +121,10 @@ impl Stats {
 
 /// Shows the most important keys at the bottom of the window. `opacity` goes from 0 to 1.
 pub fn show_hints(ui: &mut Ui, (width, height): (f32, f32), opacity: f32) {
-    const HINTS: [(&str, &str); 5] = [
+    const HINTS: [(&str, &str); 6] = [
         ("Klick", "Umsehen"),
-        ("WASD", "Fliegen"),
+        ("WASD", "Laufen"),
+        ("G", "Fliegen"),
         ("Tab", "Einstellungen"),
         ("F", "Vollbild"),
         ("H", "Anzeige"),

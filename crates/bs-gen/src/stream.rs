@@ -108,9 +108,7 @@ impl Builder {
             if self.rings[level].is_some() && core as f32 / focus.speed().max(1.0) < MIN_USE {
                 continue;
             }
-            let half = CORE_CELLS / 2;
-            let core = [[CELLS / 2 - half; 3], [CELLS / 2 + half; 3]];
-            return Some(self.build(level, centered(level, focus.target(level)), core));
+            return Some(self.start(level, focus));
         }
         // Then the one that needs it most: rings that are off center, or not full yet.
         let (level, _) = (0..RING_LEVELS)
@@ -118,6 +116,18 @@ impl Builder {
             .map(|level| (level, self.urgency(level, focus)))
             .filter(|(_, urgency)| *urgency >= 1.0)
             .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        Some(self.improve(level, focus))
+    }
+
+    /// Builds the core of a ring from nothing.
+    fn start(&mut self, level: usize, focus: Focus) -> RingUpdate {
+        let half = CORE_CELLS / 2;
+        let core = [[CELLS / 2 - half; 3], [CELLS / 2 + half; 3]];
+        self.build(level, centered(level, focus.target(level)), core)
+    }
+
+    /// Centers a ring if it needs to be, and grows it by a step.
+    fn improve(&mut self, level: usize, focus: Focus) -> RingUpdate {
         let ring = self.rings[level].as_ref().expect("the ring is loaded");
         let origin = if self.off_center(level, focus) > SLACK_CELLS {
             centered(level, focus.target(level))
@@ -132,7 +142,15 @@ impl Builder {
             std::array::from_fn(|a| (low[a] - moved[a] - GROW_CELLS).clamp(0, CELLS)),
             std::array::from_fn(|a| (high[a] - moved[a] + GROW_CELLS).clamp(0, CELLS)),
         ];
-        Some(self.build(level, origin, filled))
+        self.build(level, origin, filled)
+    }
+
+    /// Like [`Builder::advance`], but only for one ring.
+    pub fn advance_level(&mut self, level: usize, focus: Focus) -> Option<RingUpdate> {
+        if !self.surrounds(level, focus.position) {
+            return Some(self.start(level, focus));
+        }
+        (self.urgency(level, focus) >= 1.0).then(|| self.improve(level, focus))
     }
 
     fn surrounds(&self, level: usize, position: [i32; 3]) -> bool {

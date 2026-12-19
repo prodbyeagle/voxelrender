@@ -6,6 +6,7 @@ pub mod key {
     pub const S: u16 = 1;
     pub const D: u16 = 2;
     pub const F: u16 = 3;
+    pub const G: u16 = 5;
     pub const H: u16 = 4;
     pub const C: u16 = 8;
     pub const Q: u16 = 12;

@@ -44,6 +44,18 @@ struct Ring {
     cells: Vec<Cell>,
 }
 
+/// Finds a world position in a ring of the finest level: the cell's index, and the voxel's index
+/// in its brick. `None` if it is outside of what is filled.
+pub fn locate(origin: [i32; 3], filled: CellBox, at: [i32; 3]) -> Option<(usize, usize)> {
+    const SIZE: i32 = BRICK_SIZE as i32;
+    let local: [i32; 3] = std::array::from_fn(|a| at[a] - origin[a]);
+    let cell = local.map(|l| l.div_euclid(SIZE));
+    let [low, high] = filled;
+    let inside = (0..3).all(|a| (low[a]..high[a]).contains(&cell[a]));
+    let [x, y, z] = local.map(|l| l.rem_euclid(SIZE) as usize);
+    inside.then(|| (cell_index(cell.map(|c| c as usize)), voxel_index(x, y, z)))
+}
+
 /// A world in CPU memory, for tests. The renderer keeps its own copy on the GPU.
 #[derive(Default)]
 pub struct World {
@@ -65,6 +77,17 @@ impl World {
             filled: update.filled,
             cells: update.cells.clone(),
         });
+    }
+
+    /// The finest voxel at a world position, or `None` if that ring is not loaded there.
+    pub fn find(&self, at: [i32; 3]) -> Option<Voxel> {
+        let ring = self.rings[0].as_ref()?;
+        let (cell, voxel) = locate(ring.origin, ring.filled, at)?;
+        let cell = ring.cells[cell];
+        Some(match cell.as_brick() {
+            Some(brick) => self.bricks[brick].get(voxel),
+            None => cell.as_uniform().unwrap_or(0),
+        })
     }
 
     /// Whether two worlds hold the same voxels in one ring, wherever their bricks are stored.

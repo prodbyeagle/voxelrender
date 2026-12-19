@@ -63,12 +63,11 @@ Ideas that are left, for when a later step needs time back:
 | Trace sun shadows for half the pixels per frame | 0.3 ms |
 | Generate frames in between with MetalFX | Smoother, but with input delay, and MetalFX is slow and soft here |
 
-### 2. Walking
+### 2. Walking: done
 
-Walk, sprint, jump, sneak, with gravity and collision. Flying stays available with a key. Small steps of a few voxels are climbed without jumping. Sneaking does not walk off edges.
+Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.8 m tall, less than half a person, because trees are only 4 to 5 m high. Ledges of up to 4 voxels need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
 
-**Budget:** nothing on the GPU, 0.1 ms on the CPU.
-**Done when** crossing hills, caves and water works without getting stuck or falling through ground that is still loading.
+Single blades of grass and flowers do not block the way. Step 3 should replace this rule with plants that know they are plants.
 
 ### 3. Plants you can recognize
 

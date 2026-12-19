@@ -1,0 +1,536 @@
+//! Walking: gravity, collision, sprinting, jumping, sneaking and swimming.
+//!
+//! The player is an upright box. Lengths are in voxels and times in seconds.
+
+use bs_world::{VOXEL_METERS, Voxel, materials};
+
+/// The player compared to a person. Trees here are only 4 to 5 m high, and should still tower
+/// above. Everything below is given for a person and shrinks along, including gravity, so that
+/// jumps take as long as they should.
+const SCALE: f64 = 0.44;
+
+const fn meters(m: f64) -> f64 {
+    m * SCALE / VOXEL_METERS as f64
+}
+
+const RADIUS: f64 = meters(0.28);
+const HEIGHT: f64 = meters(1.8);
+const SNEAK_HEIGHT: f64 = meters(1.4);
+/// From the top of the box down to the eyes.
+const EYE_DEPTH: f64 = meters(0.15);
+
+const WALK: f64 = meters(5.0);
+const SPRINT: f64 = meters(9.0);
+const SNEAK: f64 = meters(1.6);
+const SWIM: f64 = meters(3.0);
+const GRAVITY: f64 = meters(25.0);
+/// Reaches a height of 1.25 m.
+const JUMP_SPEED: f64 = meters(7.9);
+const MAX_FALL: f64 = meters(60.0);
+/// Ledges up to this many voxels are climbed and descended without jumping.
+const STEP: i32 = 4;
+
+/// How quickly the speed follows the keys, on the ground and in the air.
+const GRIP: f64 = 14.0;
+const AIR_GRIP: f64 = 3.0;
+const WATER_GRIP: f64 = 5.0;
+/// A jump still counts this long after walking off an edge.
+const LATE_JUMP: f64 = 0.1;
+/// How quickly the eyes follow when climbing a step or ducking.
+const EYE_SPEED: f64 = 14.0;
+
+/// Longest time simulated at once. Longer frames are split.
+const MAX_STEP: f64 = 1.0 / 120.0;
+/// Longest frame that is made up for.
+const MAX_FRAME: f64 = 0.1;
+/// Keeps touching from counting as overlapping.
+const GAP: f64 = 1e-4;
+/// The world has to be loaded this far around the player.
+const NEEDED: f64 = 24.0;
+
+/// What the player tries to do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Controls {
+    /// Direction along x and z, at most 1 long.
+    pub walk: [f64; 2],
+    pub jump: bool,
+    pub sprint: bool,
+    pub sneak: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct Player {
+    /// The middle of the soles.
+    position: [f64; 3],
+    velocity: [f64; 3],
+    height: f64,
+    on_ground: bool,
+    /// Time since last standing on something.
+    airborne: f64,
+    /// Where the eyes are above where they should be, after climbing or ducking.
+    eye_offset: f64,
+}
+
+/// Looks up voxels, or returns `None` where the world is not loaded.
+pub trait Voxels: Fn([i32; 3]) -> Option<Voxel> {}
+impl<F: Fn([i32; 3]) -> Option<Voxel>> Voxels for F {}
+
+/// Whether a voxel stops the player. Water, flowers and single blades of grass do not.
+fn is_solid(world: &impl Voxels, [x, y, z]: [i32; 3]) -> bool {
+    match world([x, y, z]) {
+        None | Some(materials::AIR | materials::WATER | materials::FLOWER) => false,
+        Some(materials::GRASS) => {
+            let sides = [[x + 1, y, z], [x - 1, y, z], [x, y, z + 1], [x, y, z - 1]];
+            let open =
+                |at: &&[i32; 3]| matches!(world(**at), Some(materials::AIR | materials::FLOWER));
+            sides.iter().filter(open).count() < 3
+        }
+        Some(_) => true,
+    }
+}
+
+impl Player {
+    /// Puts a player's eyes at a position.
+    pub fn with_eyes_at(eyes: [f64; 3]) -> Self {
+        Self {
+            position: [eyes[0], eyes[1] - HEIGHT + EYE_DEPTH, eyes[2]],
+            velocity: [0.0; 3],
+            height: HEIGHT,
+            on_ground: false,
+            airborne: LATE_JUMP,
+            eye_offset: 0.0,
+        }
+    }
+
+    pub fn eyes(&self) -> [f64; 3] {
+        let [x, y, z] = self.position;
+        [x, y + self.height - EYE_DEPTH + self.eye_offset, z]
+    }
+
+    pub fn velocity(&self) -> [f64; 3] {
+        self.velocity
+    }
+
+    /// Moves on by one frame.
+    pub fn update(&mut self, world: &impl Voxels, controls: Controls, seconds: f64) {
+        let seconds = seconds.min(MAX_FRAME);
+        let steps = (seconds / MAX_STEP).ceil().max(1.0);
+        for _ in 0..steps as usize {
+            self.advance(world, controls, seconds / steps);
+        }
+        self.eye_offset *= (-EYE_SPEED * seconds).exp();
+    }
+
+    fn advance(&mut self, world: &impl Voxels, controls: Controls, seconds: f64) {
+        // Wait in place where the ground might still be missing.
+        let loaded = |offset: f64| world(self.position.map(|p| (p + offset).floor() as i32));
+        if loaded(-NEEDED).is_none() || loaded(NEEDED + HEIGHT).is_none() {
+            self.velocity = [0.0; 3];
+            return;
+        }
+        // Landed inside of something, as when flying through rock. Rise until there is room.
+        if self.is_stuck(world) {
+            self.velocity = [0.0; 3];
+            self.position[1] += 1.0;
+            self.eye_offset -= 1.0;
+            return;
+        }
+
+        self.set_sneaking(world, controls.sneak);
+        let sneaking = self.height < HEIGHT;
+        let waist = [0, 1, 2].map(|a| {
+            (self.position[a] + if a == 1 { self.height * 0.5 } else { 0.0 }).floor() as i32
+        });
+        let swimming = world(waist) == Some(materials::WATER);
+
+        let (speed, grip) = match (swimming, sneaking, controls.sprint) {
+            (true, _, _) => (SWIM, WATER_GRIP),
+            (_, true, _) => (SNEAK, GRIP),
+            (_, _, true) => (SPRINT, GRIP),
+            _ => (WALK, GRIP),
+        };
+        let grip = if self.on_ground || swimming {
+            grip
+        } else {
+            AIR_GRIP
+        };
+        let follow = 1.0 - (-grip * seconds).exp();
+        for (axis, walk) in [0, 2].into_iter().zip(controls.walk) {
+            self.velocity[axis] += (walk * speed - self.velocity[axis]) * follow;
+        }
+
+        let mut rise;
+        if swimming {
+            let wanted = match (controls.jump, controls.sneak) {
+                (true, _) => SWIM,
+                (_, true) => -SWIM,
+                _ => -SWIM * 0.2,
+            };
+            self.velocity[1] += (wanted - self.velocity[1]) * follow;
+            rise = self.velocity[1] * seconds;
+        } else {
+            if controls.jump && self.airborne < LATE_JUMP {
+                self.velocity[1] = JUMP_SPEED;
+                self.airborne = LATE_JUMP;
+                self.on_ground = false;
+            }
+            // Half of the change in speed applies, so that jumps do not depend on the frame rate.
+            rise = (self.velocity[1] - 0.5 * GRAVITY * seconds) * seconds;
+            self.velocity[1] = (self.velocity[1] - GRAVITY * seconds).max(-MAX_FALL);
+        }
+        rise = rise.max(-MAX_FALL * seconds);
+
+        let was_on_ground = self.on_ground;
+        for axis in [0, 2] {
+            let before = self.position;
+            let distance = self.velocity[axis] * seconds;
+            let blocked = self.sweep(world, axis, distance)
+                && !((was_on_ground || swimming) && self.climb(world, axis, before, distance));
+            let over_edge = sneaking && was_on_ground && !self.has_ground(world);
+            if over_edge {
+                self.position = before;
+            }
+            if blocked || over_edge {
+                self.velocity[axis] = 0.0;
+            }
+            if blocked && swimming && controls.jump {
+                // Pull up onto the shore.
+                self.velocity[1] = JUMP_SPEED;
+            }
+        }
+
+        let hit = self.sweep(world, 1, rise);
+        self.on_ground = hit && rise <= 0.0;
+        if hit {
+            self.velocity[1] = 0.0;
+        }
+        // Walking downhill follows the ground instead of hopping off every step.
+        if was_on_ground && !self.on_ground && rise <= 0.0 && !swimming {
+            let before = self.position[1];
+            if self.sweep(world, 1, f64::from(-STEP)) {
+                self.eye_offset += before - self.position[1];
+                self.velocity[1] = 0.0;
+                self.on_ground = true;
+            } else {
+                self.position[1] = before;
+            }
+        }
+        self.airborne = if self.on_ground {
+            0.0
+        } else {
+            self.airborne + seconds
+        };
+    }
+
+    /// Ducks, or stands up if there is room.
+    fn set_sneaking(&mut self, world: &impl Voxels, sneak: bool) {
+        let height = if sneak { SNEAK_HEIGHT } else { HEIGHT };
+        if height == self.height {
+            return;
+        }
+        let before = std::mem::replace(&mut self.height, height);
+        if height > before && self.is_stuck(world) {
+            self.height = before;
+        } else {
+            self.eye_offset += before - height;
+        }
+    }
+
+    /// The lowest and highest corner of the player's box.
+    fn corners(&self) -> [[f64; 3]; 2] {
+        let [x, y, z] = self.position;
+        [
+            [x - RADIUS, y, z - RADIUS],
+            [x + RADIUS, y + self.height, z + RADIUS],
+        ]
+    }
+
+    /// The voxels that the box touches along one axis.
+    fn span(&self, axis: usize) -> [i32; 2] {
+        let [low, high] = self.corners();
+        [
+            (low[axis] + GAP).floor() as i32,
+            (high[axis] - GAP).floor() as i32,
+        ]
+    }
+
+    /// Whether there is something solid where the box is, with one axis limited to some voxels.
+    fn overlaps(&self, world: &impl Voxels, axis: usize, limit: [i32; 2]) -> bool {
+        let [x, y, z] = [0, 1, 2].map(|a| if a == axis { limit } else { self.span(a) });
+        (y[0]..=y[1])
+            .any(|y| (z[0]..=z[1]).any(|z| (x[0]..=x[1]).any(|x| is_solid(world, [x, y, z]))))
+    }
+
+    fn is_stuck(&self, world: &impl Voxels) -> bool {
+        self.overlaps(world, 1, self.span(1))
+    }
+
+    /// Whether there is something to stand on, no further down than a step.
+    fn has_ground(&self, world: &impl Voxels) -> bool {
+        let feet = self.span(1)[0];
+        self.overlaps(world, 1, [feet - STEP, feet - 1])
+    }
+
+    /// Moves along one axis up to the first obstacle. Returns whether there was one.
+    fn sweep(&mut self, world: &impl Voxels, axis: usize, distance: f64) -> bool {
+        // Only layers of voxels that the front of the box enters can be in the way.
+        let [back, front] = self.span(axis);
+        let [low, high] = self.corners();
+        if distance > 0.0 {
+            let last = (high[axis] + distance - GAP).floor() as i32;
+            for layer in front + 1..=last {
+                if self.overlaps(world, axis, [layer, layer]) {
+                    self.position[axis] += f64::from(layer) - high[axis];
+                    return true;
+                }
+            }
+        } else {
+            let last = (low[axis] + distance + GAP).floor() as i32;
+            for layer in (last..back).rev() {
+                if self.overlaps(world, axis, [layer, layer]) {
+                    self.position[axis] += f64::from(layer + 1) - low[axis];
+                    return true;
+                }
+            }
+        }
+        self.position[axis] += distance;
+        false
+    }
+
+    /// Repeats a blocked move from `before`, starting a little higher. Returns whether that
+    /// worked. If not, nothing changes.
+    fn climb(&mut self, world: &impl Voxels, axis: usize, before: [f64; 3], distance: f64) -> bool {
+        let blocked = self.position;
+        for height in 1..=STEP {
+            self.position = before;
+            if self.sweep(world, 1, f64::from(height)) {
+                break;
+            }
+            if !self.sweep(world, axis, distance) {
+                // Stand on the step, not above it.
+                self.sweep(world, 1, -f64::from(height));
+                self.eye_offset -= self.position[1] - before[1];
+                return true;
+            }
+        }
+        self.position = blocked;
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bs_gen::{Builder, Focus};
+    use bs_world::{World, materials::*};
+
+    const EAST: Controls = Controls {
+        walk: [1.0, 0.0],
+        jump: false,
+        sprint: false,
+        sneak: false,
+    };
+
+    /// A player standing at zero, on ground whose surface is at height 0.
+    fn standing(world: &impl Voxels) -> Player {
+        let mut player = Player::with_eyes_at([0.5, HEIGHT + 2.0, 0.5]);
+        run(&mut player, world, Controls::default(), 1.0);
+        assert!(player.on_ground);
+        player
+    }
+
+    fn run(player: &mut Player, world: &impl Voxels, controls: Controls, seconds: f64) {
+        let frames = (seconds * 60.0).round() as usize;
+        (0..frames).for_each(|_| player.update(world, controls, 1.0 / 60.0));
+    }
+
+    /// Flat ground, with something standing on it east of `x`.
+    fn wall(x: i32, height: i32) -> impl Voxels {
+        move |[vx, y, _]| {
+            Some(if y < 0 || vx >= x && y < height {
+                STONE
+            } else {
+                AIR
+            })
+        }
+    }
+
+    #[test]
+    fn walking_has_the_right_speed_at_any_frame_rate() {
+        let world = wall(100_000, 0);
+        for rate in [25.0, 60.0, 240.0] {
+            let mut player = standing(&world);
+            (0..(rate * 4.0) as usize).for_each(|_| player.update(&world, EAST, 1.0 / rate));
+            let walked = player.position[0] / (4.0 * WALK);
+            assert!((walked - 1.0).abs() < 0.03, "{walked} at {rate} fps");
+            assert_eq!(player.position[1], 0.0);
+        }
+    }
+
+    #[test]
+    fn low_ledges_are_climbed_and_high_ones_are_not() {
+        for (height, climbs) in [(1, true), (STEP, true), (STEP + 1, false), (30, false)] {
+            let world = wall(30, height);
+            let mut player = standing(&world);
+            run(&mut player, &world, EAST, 2.0);
+            assert_eq!(player.position[0] > 60.0, climbs, "ledge of {height}");
+            let expected = if climbs { f64::from(height) } else { 0.0 };
+            assert!((player.position[1] - expected).abs() < 1e-3);
+            assert!(!player.is_stuck(&world));
+        }
+    }
+
+    #[test]
+    fn jumps_reach_the_same_height_at_any_frame_rate() {
+        let world = wall(100_000, 0);
+        for rate in [25.0, 60.0, 240.0] {
+            let mut player = standing(&world);
+            let jump = Controls {
+                jump: true,
+                ..Controls::default()
+            };
+            let mut highest = 0.0f64;
+            for frame in 0..rate as usize {
+                let controls = if frame == 0 {
+                    jump
+                } else {
+                    Controls::default()
+                };
+                player.update(&world, controls, 1.0 / rate);
+                highest = highest.max(player.position[1]);
+            }
+            let reached = highest / meters(1.0);
+            assert!((reached - 1.25).abs() < 0.06, "{reached} m at {rate} fps");
+            assert!(player.on_ground, "still in the air at {rate} fps");
+        }
+    }
+
+    #[test]
+    fn falling_fast_does_not_go_through_thin_floors() {
+        let world = |[_, y, _]: [i32; 3]| Some(if y == 0 { STONE } else { AIR });
+        let mut player = Player::with_eyes_at([0.5, 20_000.0, 0.5]);
+        (0..1200).for_each(|_| player.update(&world, EAST, 0.1));
+        assert_eq!(player.position[1], 1.0);
+    }
+
+    #[test]
+    fn sneaking_stops_at_edges_and_fits_under_low_ceilings() {
+        let cliff = |[x, y, _]: [i32; 3]| Some(if y < 0 && x < 50 { STONE } else { AIR });
+        let sneak = Controls {
+            sneak: true,
+            ..EAST
+        };
+        let mut player = standing(&cliff);
+        run(&mut player, &cliff, sneak, 10.0);
+        assert!(player.on_ground && player.position[0] > 50.0, "{player:?}");
+        run(&mut player, &cliff, EAST, 1.0);
+        assert!(player.position[1] < -10.0, "walking should fall");
+
+        // Too low to walk into from x = 30 on.
+        let ceiling = ((HEIGHT + SNEAK_HEIGHT) * 0.5) as i32;
+        let tunnel = |[x, y, _]: [i32; 3]| {
+            Some(if y < 0 || x >= 30 && y >= ceiling {
+                STONE
+            } else {
+                AIR
+            })
+        };
+        let mut player = standing(&tunnel);
+        run(&mut player, &tunnel, EAST, 2.0);
+        assert!(player.position[0] < 30.0);
+        run(&mut player, &tunnel, sneak, 6.0);
+        assert!(player.position[0] > 60.0);
+        // There is no room to stand up in there.
+        run(&mut player, &tunnel, Controls::default(), 1.0);
+        assert_eq!(player.height, SNEAK_HEIGHT);
+        assert!(!player.is_stuck(&tunnel));
+    }
+
+    #[test]
+    fn water_carries_and_can_be_left() {
+        // A lake 4 m deep, with a shore 2 voxels above the water at x = 100.
+        let lake = |[x, y, _]: [i32; 3]| {
+            Some(match y {
+                _ if y < -80 || x >= 100 && y < 2 => STONE,
+                ..0 => WATER,
+                _ => AIR,
+            })
+        };
+        let mut player = Player::with_eyes_at([0.5, 10.0, 0.5]);
+        let up = Controls { jump: true, ..EAST };
+        run(&mut player, &lake, up, 1.5);
+        assert!(player.position[1] > -30.0, "sank to {}", player.position[1]);
+        run(&mut player, &lake, up, 6.0);
+        assert!(player.position[0] > 110.0, "{player:?}");
+    }
+
+    #[test]
+    fn nothing_happens_until_the_world_is_there() {
+        let missing = |_: [i32; 3]| None;
+        let mut player = Player::with_eyes_at([0.5, 100.0, 0.5]);
+        let eyes = player.eyes();
+        run(&mut player, &missing, EAST, 1.0);
+        assert_eq!(player.eyes(), eyes);
+    }
+
+    /// Crosses the real terrain, with hills, caves, trees and lakes.
+    #[test]
+    fn long_walks_do_not_get_stuck() {
+        for (seed, start) in [(1, [0, 0]), (1, [3000, -2000]), (7, [0, 0])] {
+            let mut builder = Builder::new(seed, 8);
+            let mut world = World::default();
+            let height = bs_gen::Terrain::new(seed).height(start[0], start[1]);
+            let eyes = [start[0], height + 60, start[1]].map(f64::from);
+            let mut player = Player::with_eyes_at(eyes);
+            let (mut time, mut turns, mut longest) = (0.0, 0, 0);
+            let mut angle = 0.6f64;
+            let mut checkpoint = player.position;
+            for frame in 0..60 * 60 {
+                let focus = Focus {
+                    position: player.position.map(|p| p as i32),
+                    velocity: [0; 3],
+                };
+                if frame % 20 == 0 {
+                    while let Some(update) = builder.advance_level(0, focus) {
+                        world.apply(&update);
+                        builder.release(update.freed);
+                    }
+                }
+                let voxels = |at| world.find(at);
+                let controls = Controls {
+                    walk: [angle.cos(), angle.sin()],
+                    sprint: true,
+                    // Keeps jumping when something is in the way.
+                    jump: player.velocity[0].hypot(player.velocity[2]) < WALK * 0.5,
+                    sneak: false,
+                };
+                let start = std::time::Instant::now();
+                player.update(&voxels, controls, 1.0 / 60.0);
+                time += start.elapsed().as_secs_f64();
+                // May start inside of a tree.
+                let settled = frame > 120;
+                assert!(
+                    !settled || !player.is_stuck(&voxels),
+                    "inside something: {player:?}"
+                );
+                if frame % 120 == 119 {
+                    // Turn away from walls that are too high, like a person would.
+                    let [x, _, z] = [0, 1, 2].map(|a| player.position[a] - checkpoint[a]);
+                    if x.hypot(z) < meters(3.0) {
+                        angle += 1.9;
+                        turns += 1;
+                        longest = longest.max(turns);
+                    } else {
+                        turns = 0;
+                    }
+                    checkpoint = player.position;
+                }
+            }
+            let average = time / 3600.0 * 1e6;
+            println!("seed {seed}: {longest} turns in one place, {average:.0} µs per frame");
+            // Walking blindly into caves takes a few turns to get out of.
+            assert!(longest < 10, "no way out after {longest} turns");
+            assert!(average < 1000.0);
+        }
+    }
+}

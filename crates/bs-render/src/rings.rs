@@ -3,6 +3,7 @@
 use bs_core::Pod;
 use bs_gpu::{Buffer, Device};
 use bs_world::{Brick, Cell, CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RingUpdate};
+use bs_world::{Voxel, locate};
 
 const CELLS: usize = RING_CELLS.pow(3);
 /// Room for new versions of rings while the GPU still reads the old ones.
@@ -104,6 +105,17 @@ impl Rings {
             self.released.extend(old.bricks);
         }
         std::mem::take(&mut self.released)
+    }
+
+    /// The finest voxel at a world position, or `None` if that ring is not loaded there.
+    pub fn find(&self, at: [i32; 3]) -> Option<Voxel> {
+        let ring = self.loaded[0].as_ref()?;
+        let (cell, voxel) = locate(ring.origin, ring.filled, at)?;
+        let cell: Cell = self.cells.read_at(ring.slot * CELLS + cell);
+        Some(match cell.as_brick() {
+            Some(brick) => self.bricks.read_at::<Brick>(brick).get(voxel),
+            None => cell.as_uniform().unwrap_or(0),
+        })
     }
 
     /// The rings as shaders see them, without those past `levels`.

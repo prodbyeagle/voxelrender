@@ -260,6 +260,18 @@ impl Buffer {
         }
     }
 
+    /// Reads the `index`th value. The GPU must not be writing it.
+    pub fn read_at<T: Pod>(&self, index: usize) -> T {
+        assert!(
+            (index + 1) * size_of::<T>() <= self.length,
+            "read past the end of a buffer"
+        );
+        unsafe {
+            let contents = msg![self.obj.id(), sel::contents(); *const T];
+            contents.add(index).read()
+        }
+    }
+
     /// Copies the contents out. The GPU must be done writing them.
     pub fn read<T: Pod>(&self) -> Vec<T> {
         let mut values = Vec::with_capacity(self.length / size_of::<T>());

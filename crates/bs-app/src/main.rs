@@ -1,6 +1,7 @@
 mod args;
 mod input;
 mod menu;
+mod player;
 mod stats;
 mod window;
 
@@ -13,6 +14,7 @@ use bs_sys::AutoreleasePool;
 use bs_ui::Ui;
 use bs_world::VOXEL_METERS;
 use input::{Input, key};
+use player::{Controls, Player};
 use stats::Stats;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -203,8 +205,10 @@ struct Session {
     renderer: Renderer,
     streamer: Streamer,
     camera: Camera,
+    /// The body on the ground. `None` while flying.
+    player: Option<Player>,
     input: Input,
-    /// Voxels per second.
+    /// Of the camera, in voxels per second.
     velocity: Vec3,
     in_flight: VecDeque<Submission>,
     config: Config,
@@ -236,6 +240,7 @@ impl Session {
             streamer,
             camera,
             input: Input::default(),
+            player: None,
             velocity: Vec3::default(),
             in_flight: VecDeque::new(),
             ui: Ui::new(device)?,
@@ -250,7 +255,11 @@ impl Session {
     }
 
     fn run(mut self, args: &Args) -> Result<(), String> {
-        info!("WASD to fly, space and C for up and down, shift for speed");
+        // Options that place or move the camera are about the view.
+        if args.camera.is_none() && args.fly == 0.0 {
+            self.player = Some(Player::with_eyes_at(self.camera.position));
+        }
+        info!("WASD to walk, space to jump, shift to sprint, C to sneak, G to fly");
         info!(
             "click to look around, Esc to let go or quit, F for full screen, H for overlay, P for screenshot, Tab for settings"
         );
@@ -325,6 +334,12 @@ impl Session {
     fn handle_keys(&mut self) {
         if self.input.pressed(key::F) {
             self.window.toggle_full_screen();
+        }
+        if self.input.pressed(key::G) {
+            self.player = match self.player {
+                Some(_) => None,
+                None => Some(Player::with_eyes_at(self.camera.position)),
+            };
         }
         self.stats.visible ^= self.input.pressed(key::H);
         let escape = self.input.pressed(key::ESCAPE);
@@ -407,6 +422,26 @@ impl Session {
         let axis = |positive, negative| {
             f32::from(self.input.held(positive)) - f32::from(self.input.held(negative))
         };
+        if let Some(player) = &mut self.player {
+            // Looking up or down does not change the speed.
+            let (sin, cos) = self.camera.yaw.sin_cos();
+            let (ahead, aside) = (axis(key::W, key::S), axis(key::D, key::A));
+            let walk = vec3(sin * ahead + cos * aside, 0.0, sin * aside - cos * ahead);
+            let walk = walk.normalized();
+            let controls = Controls {
+                walk: [f64::from(walk.x), f64::from(walk.z)],
+                jump: self.input.held(key::SPACE),
+                // Nobody sprints backwards.
+                sprint: self.input.held(key::SHIFT) && ahead > 0.0,
+                sneak: self.input.held(key::C),
+            };
+            let world = |at| self.renderer.voxel(at);
+            player.update(&world, controls, f64::from(seconds));
+            self.camera.position = player.eyes();
+            let [x, y, z] = player.velocity().map(|v| v as f32);
+            self.velocity = vec3(x, y, z);
+            return;
+        }
         let direction = self.camera.forward() * axis(key::W, key::S)
             + self.camera.right() * axis(key::D, key::A)
             + vec3(0.0, 1.0, 0.0) * axis(key::SPACE, key::C);
