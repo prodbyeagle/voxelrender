@@ -48,8 +48,8 @@ vertex Corner quad_vertex(uint corner [[vertex_id]], uint i [[instance_id]],
     out.border = quad.border;
     out.clip = quad.clip;
     out.half_size = half_size;
-    out.shape = float3(min(quad.radius, min(half_size.x, half_size.y)), quad.border_width,
-                       quad.softness);
+    out.shape =
+        float3(min(quad.radius, min(half_size.x, half_size.y)), quad.border_width, quad.softness);
     out.is_glyph = is_glyph;
     return out;
 }
@@ -67,8 +67,8 @@ fragment float4 quad_fragment(Corner in [[stage_in]], texture2d<float> atlas [[t
     float2 q = abs(in.local) - in.half_size + radius;
     float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
     float softness = in.shape.z;
-    float inside = softness > 0.0 ? 1.0 - smoothstep(-softness, softness, distance)
-                                  : saturate(0.5 - distance);
+    float inside =
+        softness > 0.0 ? 1.0 - smoothstep(-softness, softness, distance) : saturate(0.5 - distance);
     float edge = in.shape.y > 0.0 ? saturate(0.5 + distance + in.shape.y) * in.border.a : 0.0;
     // The outline lies over the filling.
     float alpha = in.color.a * (1.0 - edge) + edge;

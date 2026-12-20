@@ -11,7 +11,7 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 1. **Performance comes first.** Every change is measured before it is committed. See below.
 2. **Zero crates**, dev-dependencies included. Only `std` and the system frameworks of macOS.
 3. **Code that is not about the game stays out of the game.** It goes into its own crate, like `brick-ui`.
-4. **Every crate has its own version,** which goes up with every commit that changes the crate: the last number for fixes, the middle one for anything new. `scripts/versions.sh` checks that, as part of `scripts/check.sh`.
+4. **Every crate has its own version** `YY.M.N`: the year without the century, the month, and the number of that crate in that month. December 2026 is `26.12`, and the thirteenth change that month is `26.12.13`. A commit that changes a crate raises `N` by one, or starts again at `1` in a new month. `scripts/versions.sh` checks that, as part of `scripts/check.sh`.
 5. Each step ends in something to see or to measure, with `scripts/check.sh` passing.
 
 ## Performance

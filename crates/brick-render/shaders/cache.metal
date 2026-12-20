@@ -146,9 +146,7 @@ static bool always_shaded(Cache cache, World world, int level, float3 position, 
     return patch.light.w >= CACHE_HISTORY && patch.extra.y < 1e-4;
 }
 
-static float3 perpendicular(float3 n) {
-    return abs(n.y) > 0.5 ? float3(1, 0, 0) : float3(0, 1, 0);
-}
+static float3 perpendicular(float3 n) { return abs(n.y) > 0.5 ? float3(1, 0, 0) : float3(0, 1, 0); }
 
 static float3 cosine_direction(float3 n, thread uint &seed) {
     float angle = random(seed) * 2.0 * M_PI_F;
@@ -161,8 +159,9 @@ static float3 cosine_direction(float3 n, thread uint &seed) {
 
 // Whether the sun reaches a point, with the ray aimed at a random spot on the sun's disk. `sways` is
 // set if a plant is close to the ray, so that the wind may change the answer.
-static bool sees_sun(World world, float3 from, float3 n, int level, constant Light &light, float coarsen,
-                     thread uint &seed, thread bool &sways, bool sees_plants = false) {
+static bool sees_sun(World world, float3 from, float3 n, int level, constant Light &light,
+                     float coarsen, thread uint &seed, thread bool &sways,
+                     bool sees_plants = false) {
     float3 sun = light.sun.xyz;
     float angle = random(seed) * 2.0 * M_PI_F;
     float radius = sqrt(random(seed)) * light.sun.w;
@@ -200,12 +199,10 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
                          const device Brick *bricks [[buffer(1)]],
                          const device Material *materials [[buffer(2)]],
                          device atomic_uint *keys [[buffer(3)]],
-                         device PatchSum *sums [[buffer(4)]],
-                         device Patch *patches [[buffer(5)]],
+                         device PatchSum *sums [[buffer(4)]], device Patch *patches [[buffer(5)]],
                          constant Frame &frame [[buffer(6)]],
                          texture2d<uint, access::read> surfaces [[texture(0)]],
-                         uint2 at [[thread_position_in_grid]],
-                         uint2 grid [[threads_per_grid]]) {
+                         uint2 at [[thread_position_in_grid]], uint2 grid [[threads_per_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, sums, patches};
     uint seed = at.x + at.y * 8192u + frame.index * 0x9E3779B9u;
@@ -237,8 +234,8 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
         bool sways;
         sunlit[i] = sees_sun(world, position, n, level, frame.light, COARSEN, seed, sways);
         if (i > 0 && sunlit[i]) {
-            emitted[i - 1] += reflected[i - 1] * frame.light.sunlight.rgb
-                * max(dot(n, frame.light.sun.xyz), 0.0);
+            emitted[i - 1] +=
+                reflected[i - 1] * frame.light.sunlight.rgb * max(dot(n, frame.light.sun.xyz), 0.0);
         }
 
         float3 d = cosine_direction(n, seed);
@@ -275,8 +272,7 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
 
 // Folds this frame's samples into the averages, and drops patches nobody needed for a while.
 kernel void resolve_cache(device atomic_uint *keys [[buffer(0)]],
-                          device PatchSum *sums [[buffer(1)]],
-                          device Patch *patches [[buffer(2)]],
+                          device PatchSum *sums [[buffer(1)]], device Patch *patches [[buffer(2)]],
                           constant float2 &constants [[buffer(3)]], // Frame and history.
                           uint i [[thread_position_in_grid]]) {
     if (atomic_load_explicit(&keys[i], memory_order_relaxed) == 0) return;
@@ -293,7 +289,8 @@ kernel void resolve_cache(device atomic_uint *keys [[buffer(0)]],
     }
     float3 light = float3(atomic_load_explicit(&sum.red, memory_order_relaxed),
                           atomic_load_explicit(&sum.green, memory_order_relaxed),
-                          atomic_load_explicit(&sum.blue, memory_order_relaxed)) / FIXED_POINT;
+                          atomic_load_explicit(&sum.blue, memory_order_relaxed)) /
+                   FIXED_POINT;
     float open = float(atomic_load_explicit(&sum.open, memory_order_relaxed));
     float sun = float(atomic_load_explicit(&sum.sun, memory_order_relaxed));
 

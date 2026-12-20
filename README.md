@@ -30,7 +30,7 @@ The look of the world is in these files, which the running game picks up as you 
 | `assets/biomes.cfg` | Climate, ground, trees, plants, sky and mood of every biome |
 | `assets/presets.cfg` | Presets in the debug menu |
 
-Run `scripts/check.sh` before committing.
+Work on a branch, not on `main`. Each thread uses its own worktree. Run `scripts/install-hooks.sh` once, then `scripts/check.sh` before committing. Pull requests run the same check on GitHub.
 
 To render an image without opening a window:
 
