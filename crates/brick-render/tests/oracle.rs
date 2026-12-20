@@ -687,3 +687,53 @@ fn shadows_do_not_crawl() {
     println!("{share:.3} % of pixels are lit in another way in every frame");
     assert!(share < 0.2, "{share} % of pixels crawl");
 }
+
+/// While the sun sets, shadows have wide and soft edges. They must look the same as if the sun had
+/// always been there, without dots.
+#[test]
+fn evening_shadows_are_smooth() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(20.0, -2.0, -0.4);
+    let at = |time: f32| Config {
+        time,
+        debug_view: 1.0,
+        clouds: 0.0,
+        ..native()
+    };
+    let show = |frames: usize, speed: f32| {
+        let mut renderer = Renderer::new(&scene.device).unwrap();
+        for ring in &scene.rings {
+            renderer.apply_now(ring.clone());
+        }
+        for left in (0..frames).rev() {
+            let _pool = AutoreleasePool::new();
+            let config = at(17.5 - left as f32 * speed);
+            let mut commands = scene.queue.new_commands();
+            let look = (&config, &Mood::default());
+            let lighting = Lighting::Simple;
+            renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
+            commands.commit().wait().unwrap();
+        }
+        scene.output.read()
+    };
+    let still = show(300, 0.0);
+    // An hour takes 50 seconds at 120 frames per second.
+    let moving = show(300, 0.02 / 120.0);
+    let share = clearly_different(&still, &moving, 24);
+    let dots = [&still, &moving].map(|image| {
+        // Pixels that differ from both neighbors in the same way.
+        let width = scene.output.size().0;
+        let light = |i: usize| i32::from(image[i][1]);
+        let is_dot = |i: &usize| {
+            let (before, after) = (light(i - 1) - light(*i), light(i + 1) - light(*i));
+            before.abs().min(after.abs()) > 10 && before.signum() == after.signum()
+        };
+        (width..image.len() - width).filter(is_dot).count() as f64 / image.len() as f64 * 100.0
+    });
+    println!(
+        "{share:.2} % of pixels lag behind, dots: {:.2} % still, {:.2} % moving",
+        dots[0], dots[1]
+    );
+    assert!(share < 1.5, "{share} % of pixels lag behind");
+    assert!(dots[1] < dots[0] + 0.15, "{dots:?} % of pixels are dots");
+}

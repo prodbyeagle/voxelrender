@@ -219,8 +219,12 @@ fn render_to_file(
     let mut gpu = FrameStats::default();
     let mut passes: Vec<(String, FrameStats)> = Vec::new();
     let start_yaw = camera.yaw;
+    let mut config = config.clone();
     for frame in 0..args.frames.unwrap_or(64).max(1) {
         let _pool = AutoreleasePool::new();
+        let rate = if args.walk > 0.0 { WALK_RATE } else { 60.0 };
+        config.time = (config.time + config.time_speed / rate) % 24.0;
+        let config = &config;
         let scale = terrain.settings().scale;
         if args.walk > 0.0 {
             walk(
@@ -246,7 +250,6 @@ fn render_to_file(
             queue.new_commands()
         };
         let mood = mood_at(terrain, &camera, config);
-        let rate = if args.walk > 0.0 { WALK_RATE } else { 60.0 };
         renderer.blow(1.0 / rate, config);
         let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
         streamer.release(unused);

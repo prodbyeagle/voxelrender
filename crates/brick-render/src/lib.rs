@@ -64,6 +64,9 @@ const BLOOM_SHARE: f32 = 0.1;
 const STILL_FRAMES: u32 = 16;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
+/// Frames after which all that is known about sunlight is about the current sun. At least
+/// `SUN_MOVING` times `SUN_PACE` in `shaders/sun.metal`.
+const SUN_FRAMES: u32 = 72;
 
 /// How light is found. The order is that of the `lighting` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -321,7 +324,7 @@ impl Renderer {
             previous: None,
             previous_light: None,
             previous_sun: None,
-            sun_rests: SETTLE_FRAMES,
+            sun_rests: SUN_FRAMES,
             last_look: None,
             unchanged: 0,
             settled: 0,
@@ -481,7 +484,8 @@ impl Renderer {
 
         let base = camera.voxel().map(|v| v.div_euclid(BASE_STEP) * BASE_STEP);
         let aspect = size.0 as f32 / size.1 as f32;
-        let rests = self.previous == Some(*camera) && !light_changes;
+        let sun_moves = self.sun_rests < SUN_FRAMES;
+        let rests = self.previous == Some(*camera) && !light_changes && !sun_moves;
         let jitter_at = |index| match upscaling {
             Antialiasing::Off | Antialiasing::Fxaa => [0.0; 2],
             _ => Camera::jitter(index),
@@ -528,7 +532,7 @@ impl Renderer {
             view: config.debug_view as u32,
             is_still: u32::from(is_still),
             light_step: targets.light_step as u32,
-            sun_moves: u32::from(self.sun_rests < SETTLE_FRAMES),
+            sun_moves: u32::from(sun_moves),
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),

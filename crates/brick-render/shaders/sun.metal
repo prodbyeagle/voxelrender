@@ -4,17 +4,19 @@
 //
 // Every field aims the same few rays at the sun, spread evenly over its disk, and remembers for each
 // one whether it got there. As long as the sun and the world stand still, looking again gives the
-// same answer, so nothing flickers.
+// same answer, so nothing flickers. Nothing is random either, or neighbors would differ, which shows
+// as dots in the wide and soft edges of shadows when the sun is low.
 
 constant uint SUN_SLOTS = 1 << 22; // A power of two. Same as in `src/lib.rs`.
-constant uint SUN_PROBES = 4;
-constant uint SUN_RAYS = 32;      // For every field: one bit each.
-constant uint SUN_FIRST = 4;      // If these agree, the field is probably not at an edge.
-constant uint SUN_MOVING = 8;     // Rays that count while the sun moves, as older ones are wrong.
-constant uint SUN_START = 2;      // Rays at once for fields that nothing is known about.
-constant uint SUN_LIFETIME = 600; // Frames that fields are kept for after they were last seen.
-constant uint SUN_BUSY = 300000;  // Rays that a frame has time for.
-constant float SUN_FIELD = 2.0;   // Width of the finest fields, in tiny voxels of plants.
+constant uint SUN_PROBES = 8;
+constant uint SUN_RAYS = 32;        // For every field: one bit each.
+constant uint SUN_FIRST = 4;        // If these agree, the field is probably not at an edge.
+constant uint SUN_MOVING = 16;      // Rays that count while the sun moves, as older ones are wrong.
+constant uint SUN_START = 2;        // Rays at once for fields that nothing is known about.
+constant uint SUN_PACE = 4;         // Frames between two rays of a field while the sun moves.
+constant float SUN_COARSEN = 160.0; // See `trace`.
+constant uint SUN_BUSY = 300000;    // Rays that a frame has time for.
+constant float SUN_FIELD = 2.0;     // Width of the finest fields, in tiny voxels of plants.
 // What pixels have instead of a slot in the table.
 constant uint SUN_DARK = 0xFFFFFFFF;
 constant uint SUN_LIT = 0xFFFFFFFE;
@@ -86,25 +88,33 @@ static uint find_sun_field(device SunField *fields, SunSpot spot, uint now) {
         uint slot = spot.place + i;
         if (atomic_load_explicit(&fields[slot].key, memory_order_relaxed) == spot.key) return slot;
     }
-    for (uint i = 0; i < SUN_PROBES; i++) {
-        uint slot = spot.place + i;
-        device SunField &field = fields[slot];
-        uint key = atomic_load_explicit(&field.key, memory_order_relaxed);
-        uint age = now - atomic_load_explicit(&field.seen, memory_order_relaxed);
-        if (key != 0 && key != spot.key && age < SUN_LIFETIME) continue;
-        while (key != spot.key) {
-            uint old = key;
-            if (atomic_compare_exchange_weak_explicit(&field.key, &key, spot.key,
-                                                      memory_order_relaxed, memory_order_relaxed)) {
-                atomic_store_explicit(&field.lit, 0, memory_order_relaxed);
-                atomic_store_explicit(&field.known, 0, memory_order_relaxed);
-                atomic_store_explicit(&field.seen, now, memory_order_relaxed);
-                return slot;
+    // Several threads may want the same slot. Who comes too late tries again.
+    for (uint attempt = 0; attempt < 4; attempt++) {
+        uint best = 0;
+        uint best_key = 0;
+        uint best_age = 0;
+        for (uint i = 0; i < SUN_PROBES; i++) {
+            device SunField &field = fields[spot.place + i];
+            uint key = atomic_load_explicit(&field.key, memory_order_relaxed);
+            if (key == spot.key) return spot.place + i;
+            uint age = key == 0 ? 0xFFFFFFFF
+                                : now - atomic_load_explicit(&field.seen, memory_order_relaxed);
+            if (age > best_age) {
+                best = spot.place + i;
+                best_key = key;
+                best_age = age;
             }
-            // Another thread took it for another field.
-            if (key != old) break;
         }
-        if (key == spot.key) return slot;
+        // All of them are in view.
+        if (best_age < 3) return SUN_DARK;
+        device SunField &field = fields[best];
+        if (atomic_compare_exchange_weak_explicit(&field.key, &best_key, spot.key,
+                                                  memory_order_relaxed, memory_order_relaxed)) {
+            atomic_store_explicit(&field.lit, 0, memory_order_relaxed);
+            atomic_store_explicit(&field.known, 0, memory_order_relaxed);
+            atomic_store_explicit(&field.seen, now, memory_order_relaxed);
+            return best;
+        }
     }
     return SUN_DARK;
 }
@@ -150,11 +160,12 @@ kernel void find_sun(device SunField *fields [[buffer(0)]], device SunWork &work
         // Fields take turns. Those that are complete look again now and then, as the world around
         // them may have changed.
         uint pause = count < SUN_FIRST   ? 1
-                     : frame.sun_moves   ? 4
+                     : frame.sun_moves   ? SUN_PACE
                      : count >= SUN_RAYS ? 64
                      : agrees            ? 8
                                          : 2;
-        if (count > 0) pause *= work.load;
+        // While the sun moves, all fields must see the same one.
+        if (count > 0 && !frame.sun_moves) pause *= work.load;
         if ((spot.key + frame.index) % pause != 0) return;
         // Only one of the pixels that see a field does the work.
         uint mark = frame.index << 6;
@@ -214,9 +225,6 @@ kernel void trace_sun(const device uint *cells [[buffer(0)]],
         count = min(count, most);
     }
 
-    uint seed = spot.key;
-    float2 start = float2(random(seed), random(seed));
-    float coarsen = COARSEN * (0.6 + 0.8 * random(seed));
     bool is_plant = surface.face == PLANT_FACE;
     float3 n = face_normal(surface.face);
     float3 toward = frame.light.sun.xyz;
@@ -227,15 +235,15 @@ kernel void trace_sun(const device uint *cells [[buffer(0)]],
     uint rays = count == 0 ? SUN_START : 1;
     for (uint k = 0; k < rays; k++) {
         // Complete fields check one of their rays again.
-        uint turn = frame.sun_moves ? frame.index / 4 : (spot.key + frame.index) / 64;
+        uint turn = frame.sun_moves ? frame.index / SUN_PACE : (spot.key + frame.index) / 64;
         uint index = count < most ? count : turn % most;
-        float2 place = fract(start + float(index) * float2(0.7548777, 0.5698403));
+        float2 place = fract(0.5 + float(index) * float2(0.7548777, 0.5698403));
         float angle = place.x * 2.0 * M_PI_F;
         float radius = sqrt(place.y) * frame.light.sun.w;
         float3 d = normalize(toward + (u * cos(angle) + v * sin(angle)) * radius);
         bool arrives = is_plant || dot(n, d) > 0.0;
         if (arrives) {
-            Hit hit = trace(world, from, d, 0.0, INFINITY, spot.level, coarsen, !is_plant);
+            Hit hit = trace(world, from, d, 0.0, INFINITY, spot.level, SUN_COARSEN, !is_plant);
             arrives = hit.material == 0;
         }
         lit = arrives ? lit | 1u << index : lit & ~(1u << index);
