@@ -22,6 +22,17 @@ pub struct Input {
     pub activate: bool,
 }
 
+/// What the user did to a control, for giving an answer that can be heard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feedback {
+    /// Pressed a button, or chose something.
+    Pressed,
+    SwitchedOn,
+    SwitchedOff,
+    /// Moved a slider by at least a step.
+    Moved,
+}
+
 pub struct Slider<'a> {
     pub label: &'a str,
     /// The value as shown to the user.
@@ -75,6 +86,7 @@ pub struct Ui {
     content_height: f32,
     /// From the middle of a slider's knob to where the mouse grabbed it.
     grab: f32,
+    feedback: Option<Feedback>,
 }
 
 impl Ui {
@@ -94,6 +106,7 @@ impl Ui {
             scroll_goal: 0.0,
             content_height: 0.0,
             grab: 0.0,
+            feedback: None,
         })
     }
 
@@ -120,6 +133,11 @@ impl Ui {
         self.focus = None;
         self.active = None;
         self.motion.clear();
+    }
+
+    /// What the user did since the last call.
+    pub fn take_feedback(&mut self) -> Option<Feedback> {
+        self.feedback.take()
     }
 
     /// Records drawing the interface over `target`.
@@ -334,7 +352,10 @@ impl Ui {
         }
         if let Some(wanted) = wanted {
             let steps = ((wanted - min) / slider.step).round();
-            *value = (min + steps * slider.step).clamp(min, max);
+            let before = std::mem::replace(value, (min + steps * slider.step).clamp(min, max));
+            if *value != before {
+                self.feedback = Some(Feedback::Moved);
+            }
         }
 
         self.label(row, slider.label);
@@ -375,6 +396,7 @@ impl Ui {
     pub fn switch(&mut self, label: &str, on: &mut bool, default: bool) {
         let id = self.count;
         let response = self.control();
+        let before = *on;
         if response.clicked {
             *on = !*on;
         }
@@ -383,6 +405,13 @@ impl Ui {
         }
         if response.reset {
             *on = default;
+        }
+        if *on != before {
+            self.feedback = Some(if *on {
+                Feedback::SwitchedOn
+            } else {
+                Feedback::SwitchedOff
+            });
         }
         let row = response.row;
         self.label(row, label);
@@ -421,6 +450,7 @@ impl Ui {
         );
         let width = track.width / options.len() as f32;
         let last = options.len() - 1;
+        let before = *chosen;
         if response.clicked && track.contains(self.input.cursor) {
             *chosen = ((self.input.cursor[0] - track.x) / width) as usize;
         }
@@ -431,6 +461,7 @@ impl Ui {
             *chosen = default;
         }
         *chosen = (*chosen).min(last);
+        self.note_choice(before, *chosen);
 
         self.fill(track, theme::GROOVE, 7.0);
         let slide = self.approach(id, 1, *chosen as f32);
@@ -451,6 +482,12 @@ impl Ui {
         }
     }
 
+    fn note_choice(&mut self, before: usize, after: usize) {
+        if before != after {
+            self.feedback = Some(Feedback::Pressed);
+        }
+    }
+
     /// Chooses between pages of controls.
     pub fn tabs(&mut self, names: &[&str], chosen: &mut usize) {
         let id = self.count;
@@ -461,11 +498,13 @@ impl Ui {
             ..response.row
         };
         let width = track.width / names.len() as f32;
+        let before = *chosen;
         if response.clicked {
             *chosen = ((self.input.cursor[0] - track.x) / width).max(0.0) as usize;
         }
         *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
         *chosen = (*chosen).min(names.len() - 1);
+        self.note_choice(before, *chosen);
         self.fill(track, theme::GROOVE, 9.0);
         let slide = self.approach(id, 1, *chosen as f32);
         let marked = Rect::new(track.x + width * slide, track.y, width, track.height).inset(3.0);
@@ -494,7 +533,11 @@ impl Ui {
         let at = [row.x + row.width * 0.5, row.y + row.height * 0.5];
         self.painter
             .text(label, at, Style::Strong, Align::Center, theme::TEXT);
-        response.clicked || response.activated
+        let pressed = response.clicked || response.activated;
+        if pressed {
+            self.feedback = Some(Feedback::Pressed);
+        }
+        pressed
     }
 
     /// Buttons side by side. Returns the number of the one that was clicked.
@@ -523,11 +566,15 @@ impl Ui {
                 .text(label, at, Style::Small, Align::Center, theme::TEXT);
         }
         // With the keyboard, left chooses the first one and right the last.
-        match response.change {
+        let chosen = match response.change {
             0 if response.activated => Some(0),
             0 => clicked,
             change if change < 0 => Some(0),
             _ => Some(labels.len() - 1),
+        };
+        if chosen.is_some() {
+            self.feedback = Some(Feedback::Pressed);
         }
+        chosen
     }
 }

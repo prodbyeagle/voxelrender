@@ -25,6 +25,10 @@ const SEA_LEVEL: i32 = 0;
 /// Caves reach down to this height, and are filled with lava up to another.
 const CAVE_BOTTOM: i32 = -320;
 const LAVA_LEVEL: i32 = -256;
+/// Water belongs to the sea where the map of how far inland a place is has less than this.
+const COAST: f32 = -0.12;
+/// Rivers run where the map of ridges is closer to zero than this.
+const RIVER_WIDTH: f32 = 0.045;
 /// The open sea: its color, and how far one can see in it, in meters.
 const SEA_COLOR: [f32; 3] = [0.008, 0.075, 0.165];
 const SEA_CLARITY: f32 = 2.0;
@@ -146,6 +150,25 @@ impl Slow {
             magic: self.magic,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WaterKind {
+    Sea,
+    River,
+    Lake,
+}
+
+/// What there is at a place, roughly. For those who want to know about it without building it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Site {
+    /// Of the ground, in voxels.
+    pub height: i32,
+    pub water: Option<WaterKind>,
+    /// By its number in the list of biomes.
+    pub biome: usize,
+    /// Share of possible places that have a tree, from 0 to 1.
+    pub trees: f32,
 }
 
 /// Everything about an 8×8 column of voxels that does not depend on height.
@@ -425,7 +448,7 @@ impl Terrain {
         if bank > 0.0 && height > 4.0 {
             height += (4.0 + (height - 4.0) * 0.12 - height) * bank;
         }
-        let bed = smoothstep(0.045, 0.012, distance) * lowland;
+        let bed = smoothstep(RIVER_WIDTH, 0.012, distance) * lowland;
         if height > -14.0 {
             height += (-14.0 - height) * bed;
         }
@@ -454,6 +477,42 @@ impl Terrain {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, 0.0);
         &self.biomes[self.pick_biome(&slow.climate(height / self.scale.fine()), 0.0) as usize]
+    }
+
+    /// What there is at a place, leaving out features of the ground smaller than `detail`, in voxels.
+    pub fn site(&self, x: i32, z: i32, detail: f64) -> Site {
+        let slow = self.slow(x, z);
+        let height = self.surface(&slow, x, z, detail);
+        let biome = self.pick_biome(&slow.climate(height / self.scale.fine()), 0.0) as usize;
+        let water = (height < SEA_LEVEL as f32).then_some(if slow.inland < COAST {
+            WaterKind::Sea
+        } else if slow.ridge.abs() < RIVER_WIDTH {
+            WaterKind::River
+        } else {
+            WaterKind::Lake
+        });
+        let trees = match water {
+            None => self.tree_density(&self.biomes[biome], x, z).clamp(0.0, 1.0),
+            Some(_) => 0.0,
+        };
+        Site {
+            height: height.floor() as i32,
+            water,
+            biome,
+            trees,
+        }
+    }
+
+    /// Share of possible places that have a tree.
+    fn tree_density(&self, biome: &Biome, x: i32, z: i32) -> f32 {
+        // Trees form groups with clearings between them.
+        let groups = perlin(
+            self.seed ^ 0x6209,
+            f64::from(x) / (700.0 * f64::from(self.scale.fine())),
+            0.5,
+            f64::from(z) / (700.0 * f64::from(self.scale.fine())),
+        );
+        biome.trees * self.settings.trees * (1.0 + groups * 1.2)
     }
 
     /// The mood at a place. Changes gradually, over a wider area than the ground does.
@@ -723,15 +782,7 @@ impl Terrain {
         let slow = self.slow(x, z);
         let climate = slow.climate(0.0);
         let biome = &self.biomes[self.pick_biome(&climate, 0.0) as usize];
-        // Trees form groups with clearings between them.
-        let groups = perlin(
-            self.seed ^ 0x6209,
-            f64::from(x) / (700.0 * f64::from(self.scale.fine())),
-            0.5,
-            f64::from(z) / (700.0 * f64::from(self.scale.fine())),
-        );
-        let density = biome.trees * self.settings.trees * (1.0 + groups * 1.2);
-        if (h >> 16) as f32 / 65536.0 >= density {
+        if (h >> 16) as f32 / 65536.0 >= self.tree_density(biome, x, z) {
             return None;
         }
         let height = |x, z| self.surface(&slow, x, z, 0.0).floor() as i32;

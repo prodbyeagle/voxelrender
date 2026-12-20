@@ -2,6 +2,7 @@
 //!
 //! The player is an upright box. Lengths are in voxels and times in seconds.
 
+use crate::sound::{Footing, step_on};
 use brick_world::{Scale, Voxel, is_plant, materials};
 
 /// What the player's body can do, in voxels and seconds.
@@ -89,6 +90,7 @@ pub struct Player {
     velocity: [f64; 3],
     height: f64,
     on_ground: bool,
+    swimming: bool,
     /// Time since last standing on something.
     airborne: f64,
     /// Where the eyes are above where they should be, after climbing or ducking.
@@ -116,6 +118,7 @@ impl Player {
             velocity: [0.0; 3],
             height: body.height,
             on_ground: false,
+            swimming: false,
             airborne: LATE_JUMP,
             eye_offset: 0.0,
         }
@@ -132,6 +135,38 @@ impl Player {
 
     pub fn velocity(&self) -> [f64; 3] {
         self.velocity
+    }
+
+    /// How the player stands and moves, in meters, for what that sounds like.
+    pub fn footing(&self, world: &impl Voxels, scale: Scale) -> Footing {
+        let meters = f64::from(scale.meters());
+        let [[west, feet, north], [east, _, south]] = self.corners();
+        let [x, _, z] = self.position;
+        // Soles may rest on the edge of something, next to the middle.
+        let places = [
+            [x, z],
+            [west, north],
+            [east, north],
+            [west, south],
+            [east, south],
+        ];
+        let find = |height: f64, wanted: &dyn Fn(Voxel) -> bool| {
+            let mut voxels = places
+                .iter()
+                .filter_map(|[x, z]| world([*x, feet + height, *z].map(|c| c.floor() as i32)));
+            voxels.find(|voxel| wanted(*voxel))
+        };
+        let ground = find(-0.5, &|voxel| step_on(voxel).is_some());
+        Footing {
+            soles: self.position.map(|p| p * meters),
+            height: (self.body.height * meters) as f32,
+            on_ground: self.on_ground,
+            swimming: self.swimming,
+            rise: (self.velocity[1] * meters) as f32,
+            ground: ground.and_then(step_on),
+            wading: find(0.5, &|voxel| voxel == materials::WATER).is_some(),
+            in_plants: find(1.5, &is_plant).is_some(),
+        }
     }
 
     /// Changes size and abilities, with both feet staying where they are.
@@ -173,6 +208,7 @@ impl Player {
             (self.position[a] + if a == 1 { self.height * 0.5 } else { 0.0 }).floor() as i32
         });
         let swimming = world(waist) == Some(materials::WATER);
+        self.swimming = swimming;
 
         let (speed, grip) = match (swimming, sneaking, controls.sprint) {
             (true, _, _) => (self.body.swim, WATER_GRIP),
@@ -358,6 +394,7 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sound::{Event, Sound};
     use brick_gen::{Builder, Focus};
     use brick_world::{RING_LEVELS, World, materials::*};
 
@@ -508,6 +545,106 @@ mod tests {
         assert!(player.position[1] > -30.0, "sank to {}", player.position[1]);
         run(&mut player, &lake, up, 6.0);
         assert!(player.position[0] > 110.0, "{player:?}");
+    }
+
+    /// Walks for some seconds and returns what could be heard.
+    fn listen(
+        world: &impl Voxels,
+        controls: impl Fn(f64) -> Controls,
+        rate: f64,
+        seconds: f64,
+    ) -> Vec<Event> {
+        let mut player = standing(world);
+        let mut feet = crate::sound::Body::default();
+        let mut heard = Vec::new();
+        feet.follow(&player.footing(world, Scale::default()), 1.0, |_| {});
+        for frame in 0..(rate * seconds) as usize {
+            player.update(world, controls(frame as f64 / rate), 1.0 / rate);
+            let footing = player.footing(world, Scale::default());
+            feet.follow(&footing, (1.0 / rate) as f32, |event| heard.push(event));
+        }
+        heard
+    }
+
+    #[test]
+    fn steps_do_not_depend_on_the_frame_rate() {
+        let world = wall(100_000, 0);
+        let count = |controls: Controls, rate: f64| {
+            let heard = listen(&world, |_| controls, rate, 6.0);
+            let is_step = |event: &&Event| {
+                matches!(
+                    event,
+                    Event::Step {
+                        sound: Sound::StepStone,
+                        ..
+                    }
+                )
+            };
+            assert_eq!(heard.iter().filter(is_step).count(), heard.len());
+            heard.len()
+        };
+        let sprint = Controls {
+            sprint: true,
+            ..EAST
+        };
+        let sneak = Controls {
+            sneak: true,
+            ..EAST
+        };
+        for controls in [EAST, sprint, sneak] {
+            let [slow, usual, fast] = [25.0, 60.0, 240.0].map(|rate| count(controls, rate));
+            assert!(slow.abs_diff(fast) <= 1, "{slow} and {fast}");
+            assert!(usual.abs_diff(fast) <= 1, "{usual} and {fast}");
+        }
+        let [sneaking, walking, sprinting] = [sneak, EAST, sprint].map(|c| count(c, 60.0));
+        assert!(sneaking < walking && walking < sprinting);
+        assert_eq!(count(Controls::default(), 60.0), 0);
+        // Pushing against a wall goes nowhere.
+        let heard = listen(&wall(3, 60), |_| EAST, 60.0, 4.0);
+        assert!(heard.len() < 3, "{heard:?}");
+    }
+
+    #[test]
+    fn jumps_are_heard_at_both_ends_and_not_in_between() {
+        let world = wall(100_000, 0);
+        for rate in [25.0, 60.0, 240.0] {
+            let jump = |time: f64| Controls {
+                jump: time < 0.05,
+                ..EAST
+            };
+            // A little longer than the jump takes.
+            let heard = listen(&world, jump, rate, 0.8);
+            let [Event::Jump, Event::Land { force, .. }, ..] = heard[..] else {
+                panic!("{heard:?} at {rate} fps");
+            };
+            assert!((0.4..1.3).contains(&force), "{force} at {rate} fps");
+        }
+    }
+
+    #[test]
+    fn swimming_is_heard_and_has_no_steps() {
+        let lake = |[_, y, _]: [i32; 3]| {
+            Some(match y {
+                _ if y < -80 => STONE,
+                ..0 => WATER,
+                _ => AIR,
+            })
+        };
+        let mut player = Player::with_eyes_at([0.5, 30.0, 0.5], body());
+        let mut feet = crate::sound::Body::default();
+        let mut heard = Vec::new();
+        for _ in 0..600 {
+            player.update(&lake, Controls { jump: true, ..EAST }, 1.0 / 60.0);
+            let footing = player.footing(&lake, Scale::default());
+            feet.follow(&footing, 1.0 / 60.0, |event| heard.push(event));
+        }
+        assert!(matches!(heard[0], Event::Splash { .. }), "{heard:?}");
+        let strokes = heard.iter().filter(|e| matches!(e, Event::Stroke { .. }));
+        assert!(strokes.count() > 3, "{heard:?}");
+        // Bobbing up and down at the surface is not a splash each time.
+        let splashes = heard.iter().filter(|e| matches!(e, Event::Splash { .. }));
+        assert_eq!(splashes.count(), 1, "{heard:?}");
+        assert!(!heard.iter().any(|e| matches!(e, Event::Step { .. })));
     }
 
     #[test]

@@ -132,9 +132,24 @@ In this order:
 
 Needs the hand first, and a way to draw things that move.
 
+### 8. Sound: done
+
+Things are heard because of where they are, not because of the biome one stands in. The beach behind the forest is there before one sees it: quiet and dull from 40 m on, and louder, brighter and wider on the way.
+
+- **Far away:** a thread asks the generator what there is within 54 m, on a grid of 3 m, whenever the player has moved by 2 m. That takes 3 ms. Water that covers little ground is a pond and only trickles, also near the coast. Waves carry 48 m, streams 18 m and ponds 10 m. Surf, streams, lakes, leaves, needles and sand add up from there, by distance and direction. Each plays as two voices, which move apart when it is all around.
+- **Close by:** four rays per frame through the loaded voxels tell how closed a place is, which decides on echo and on how much of the outside is heard, what is behind a wall, and where lava is. Caves have no sound of their own besides echo and drops.
+- **Now and then:** animals, creaking wood and waves that break come from a fitting place nearby. `sounds` in `assets/biomes.cfg` says how often.
+- **Body:** steps follow the distance walked and the material under the feet. Jumps, landings, wading, strokes and dives are heard, too. Under water, the rest of the world gets dull, more so further down.
+- **Sounds** are recordings under CC0 in `assets/sounds`, 7 MB in all. macOS decodes them, on three threads at the start. Sounds made from noise and tones were tried first, and did not sound good enough.
+- **The mixer** runs on the thread of the sound device, which neither waits nor allocates. Tests let it play into memory instead.
+
+**Budget:** nothing on the GPU, 0.1 ms per frame on the main thread, 5 % of one core for mixing. Measured: 0.03 ms, and under 1 % for 40 voices. Runs with `--frames`, and images without a window, have no sound.
+
+The debug menu shows everything that can be heard, where it is and how loud, and plays every sound.
+
 ## Later
 
-- **Sound:** steps by material, wind, caves, a theme per biome.
+- **Music:** a theme per biome. Rain and thunder, once there is weather.
 - **Better small lights** in caves, so that crystals light their surroundings without spots.
 - Saving worlds, flowing water, sand and lava.
 
@@ -147,6 +162,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | Crate | Responsibility |
 |---|---|
 | `brick-sys` | Bindings to macOS frameworks, written by hand |
+| `brick-audio` | Sound engine: mixer, echo, hearing with two ears. Knows nothing about the game |
 | `brick-core` | Math, settings, logging, statistics, PNG |
 | `brick-gpu` | Safe wrapper around Metal and MetalFX |
 | `brick-world` | Voxels, bricks, rings, CPU ray tracer for tests |

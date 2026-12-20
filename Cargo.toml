@@ -10,6 +10,7 @@ publish = false
 # Local crates only. scripts/check.sh fails if anything else shows up.
 [workspace.dependencies]
 brick-sys = { path = "crates/brick-sys" }
+brick-audio = { path = "crates/brick-audio" }
 brick-core = { path = "crates/brick-core" }
 brick-gen = { path = "crates/brick-gen" }
 brick-gpu = { path = "crates/brick-gpu" }

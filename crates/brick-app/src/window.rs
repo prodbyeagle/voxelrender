@@ -137,6 +137,11 @@ impl Window {
         }
     }
 
+    /// Whether the user is in this app.
+    pub fn is_active(&self) -> bool {
+        unsafe { msg![self.app.id(), sel::is_active(); bool] }
+    }
+
     /// Handles all waiting events. Returns false once the user wants to quit.
     ///
     /// AppKit runs its own loop while the user drags the window or its edges, so this can block.
@@ -154,7 +159,7 @@ impl Window {
                     msg![self.app.id(), sel::send_event(), event => Id; ()];
                 }
             }
-            if !msg![self.app.id(), sel::is_active(); bool] {
+            if !self.is_active() {
                 input.release_all();
                 self.set_captured(false);
             }
