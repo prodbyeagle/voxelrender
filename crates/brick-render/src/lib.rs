@@ -46,7 +46,7 @@ const FINEST_VOXELS: f32 = 0.95;
 /// Most of the difficult pixels are guessed from this resolution on. See `trace_full`.
 const GUESS_SCALE: f32 = 0.7;
 /// Light is found for every other pixel along each axis, or for fewer above this many rows per step.
-const LIGHT_ROWS: usize = 430;
+const LIGHT_ROWS: usize = 360;
 /// Samples that the light cache averages over: normally, and while the light changes.
 const CACHE_HISTORY: f32 = 160.0;
 const CACHE_HISTORY_CHANGING: f32 = 24.0;
