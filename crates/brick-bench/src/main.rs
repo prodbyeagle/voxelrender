@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "usage: cargo run --release -p brick-bench -- [options] [-- GAME OPTIONS]
+  --generation  measure CPU world generation instead of GPU rendering
   --base REF    commit to compare with (default HEAD)
   --rounds N    how often both versions render each view (default 5)
   --view NAME   measure only this view";
@@ -26,6 +27,7 @@ const VIEWS: &[(&str, &[&str])] = &[
 ];
 
 struct Args {
+    generation: bool,
     base: String,
     rounds: usize,
     view: Option<String>,
@@ -35,6 +37,7 @@ struct Args {
 
 fn parse_args() -> Result<Args, String> {
     let mut parsed = Args {
+        generation: false,
         base: "HEAD".into(),
         rounds: 5,
         view: None,
@@ -44,6 +47,7 @@ fn parse_args() -> Result<Args, String> {
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
+            "--generation" => parsed.generation = true,
             "--base" => parsed.base = value()?,
             "--rounds" => {
                 let rounds = value()?.parse().ok().filter(|n| *n > 0);
@@ -70,6 +74,15 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.generation {
+        return match compare_generation(args.rounds) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("error: {error}");
+                ExitCode::from(2)
+            }
+        };
+    }
     match compare(&args) {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -78,6 +91,76 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+/// Measures the CPU time to create the near ring and then grow it, with fresh terrain each round.
+fn compare_generation(rounds: usize) -> Result<(), String> {
+    use brick_gen::{Builder, Focus, Terrain};
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |count| count.get().saturating_sub(2).max(1));
+    let mut start = Vec::with_capacity(rounds);
+    let mut grow = Vec::with_capacity(rounds);
+    let mut phases: [[Vec<f64>; 4]; 2] =
+        std::array::from_fn(|_| std::array::from_fn(|_| Vec::with_capacity(rounds)));
+    for round in 0..rounds {
+        let terrain = Arc::new(Terrain::with_seed(0xB12C + round as u32));
+        let mut builder = Builder::new(terrain, threads);
+        let focus = Focus {
+            rings: 1,
+            ..Focus::default()
+        };
+        let before = Instant::now();
+        let update = builder
+            .advance(focus)
+            .ok_or("generator did not create its first ring")?;
+        start.push(before.elapsed().as_secs_f64() * 1000.0);
+        let times = builder.last_timings();
+        for (samples, duration) in
+            phases[0]
+                .iter_mut()
+                .zip([times.fill, times.slots, times.empty_space, times.reuse])
+        {
+            samples.push(duration.as_secs_f64() * 1000.0);
+        }
+        drop(update);
+
+        let before = Instant::now();
+        let update = builder
+            .advance(focus)
+            .ok_or("generator did not grow its first ring")?;
+        grow.push(before.elapsed().as_secs_f64() * 1000.0);
+        let times = builder.last_timings();
+        for (samples, duration) in
+            phases[1]
+                .iter_mut()
+                .zip([times.fill, times.slots, times.empty_space, times.reuse])
+        {
+            samples.push(duration.as_secs_f64() * 1000.0);
+        }
+        drop(update);
+    }
+    println!("CPU world generation, median of {rounds} fresh seeds, {threads} worker threads");
+    println!("{:<18} {:>12}", "stage", "median ms");
+    println!("{:<18} {:>12.2}", "first ring", median(&mut start));
+    println!("{:<18} {:>12.2}", "ring growth", median(&mut grow));
+    for (stage, samples) in ["first ring", "ring growth"].into_iter().zip(&mut phases) {
+        println!(
+            "{stage} phases (median ms): fill {:.2}, slots {:.2}, empty-space {:.2}, reuse {:.2}",
+            median(&mut samples[0]),
+            median(&mut samples[1]),
+            median(&mut samples[2]),
+            median(&mut samples[3])
+        );
+    }
+    Ok(())
+}
+
+fn median(samples: &mut [f64]) -> f64 {
+    samples.sort_by(f64::total_cmp);
+    samples[samples.len() / 2]
 }
 
 /// Returns whether no view got too slow.
