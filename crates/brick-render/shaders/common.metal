@@ -70,7 +70,7 @@ struct Frame {
     uint view;
     uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world.
     uint light_step; // Light is found for every so many pixels along each axis.
-    uint guesses;    // 1 if most of the difficult pixels may be guessed. See `trace_full`.
+    uint sun_moves;  // 1 while the sun does.
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.
@@ -175,9 +175,6 @@ struct Surface {
     uint shade;
 };
 
-// Marks pixels whose surface is only a guess.
-constant uint GUESSED = 1u << 23;
-
 static uint4 pack_surface(Hit hit) {
     return uint4(as_type<uint>(hit.t),
                  hit.face | uint(hit.level) << 4 | hit.material << 8 | hit.shade << 24, 0, 0);
@@ -185,7 +182,7 @@ static uint4 pack_surface(Hit hit) {
 
 static Surface unpack_surface(uint2 packed) {
     return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15),
-            packed.y >> 8 & 0x7FFF, packed.y >> 24};
+            packed.y >> 8 & 0xFFFF, packed.y >> 24};
 }
 
 // Where a point appears on the screen. The inverse of `view_ray`.

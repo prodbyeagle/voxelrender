@@ -1,7 +1,7 @@
 //! Checks the GPU tracer against the CPU, and the fast lighting against brute force.
 
 use brick_core::{Config, Mood, Pod, Vec3, math::vec3};
-use brick_gen::{Builder, Focus, Terrain};
+use brick_gen::{Builder, Focus, Terrain, WorldSettings};
 use brick_gpu::{Device, Math, Queue, Texture};
 use brick_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
 use brick_sys::AutoreleasePool;
@@ -120,6 +120,74 @@ fn gpu_and_cpu_tracers_agree() {
         // then decide differently.
         assert!(different <= RAYS / 2000, "{different} rays differ");
     }
+}
+
+/// The rasterizer must find the same surfaces as rays, without gaps between rectangles.
+#[test]
+fn rectangles_show_what_rays_hit() {
+    let _pool = AutoreleasePool::new();
+    let settings = WorldSettings {
+        plants: 0.0,
+        ..WorldSettings::default()
+    };
+    let biomes = Terrain::with_seed(1).biomes().to_vec();
+    let terrain = Arc::new(Terrain::new(settings, biomes));
+    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+    let camera = Camera {
+        position: [x, terrain.height(x, z) + 25, z].map(|p| f64::from(p) + 0.3),
+        yaw: 0.6,
+        pitch: -0.5,
+        fov: 1.0,
+    };
+    let scene = scene_at(terrain, camera);
+    let mut world = World::default();
+    for ring in &scene.rings {
+        world.apply(ring);
+    }
+    // A color for each side of voxels.
+    let config = Config {
+        debug_view: 3.0,
+        haze: 0.0,
+        fog: 0.0,
+        ..native()
+    };
+    let image = scene.render(&config, Lighting::Simple, std::iter::once(camera));
+
+    let (width, height) = scene.output.size();
+    let base = camera.voxel();
+    let origin: [f32; 3] =
+        std::array::from_fn(|a| (camera.position[a] - f64::from(base[a])) as f32);
+    let origin = vec3(origin[0], origin[1], origin[2]);
+    let (forward, right) = (camera.forward(), camera.right());
+    let half = (camera.fov * 0.5).tan();
+    let up = right.cross(forward) * half;
+    let right = right * (half * width as f32 / height as f32);
+    let mut sides: [Vec<[u8; 4]>; 6] = Default::default();
+    for (i, color) in image.iter().enumerate() {
+        let spot = |i: usize, size: usize| (i as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+        let aside = spot(i % width, width);
+        let above = -spot(i / width, height);
+        let direction = (forward + right * aside + up * above).normalized();
+        // Further away, the rasterizer shows coarser voxels.
+        let hit = trace(&world, base, origin, direction, 0.0).filter(|hit| hit.t < 300.0);
+        if let Some(hit) = hit {
+            sides[hit.face as usize].push(*color);
+        }
+    }
+    let seen: usize = sides.iter().map(Vec::len).sum();
+    let mut wrong = 0;
+    for colors in sides.iter_mut().filter(|colors| !colors.is_empty()) {
+        // Most of them are right, and all of those look the same.
+        colors.sort_unstable();
+        let usual = colors[colors.len() / 2];
+        let differs = |c: &&[u8; 4]| (0..3).any(|i| c[i].abs_diff(usual[i]) > 12);
+        wrong += colors.iter().filter(differs).count();
+    }
+    let share = wrong as f64 / seen as f64 * 100.0;
+    println!("{seen} pixels, {share:.2} % show something else");
+    assert!(seen > width * height / 2, "{seen} pixels test little");
+    assert!(share < 0.5, "{share} % of pixels show something else");
 }
 
 /// A world with a camera in it, and an image to render to.

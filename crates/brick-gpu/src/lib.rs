@@ -4,7 +4,7 @@
 //! to be active, normally the one around each frame.
 
 use brick_core::{Pod, bytes_of};
-use brick_sys::ffi::{self, Region, Size};
+use brick_sys::ffi::{self, ClearColor, Region, Size};
 use brick_sys::{Id, Obj, class, msg, nsstring, sel, string_from};
 use std::ptr::null_mut;
 
@@ -12,6 +12,12 @@ const STORAGE_MODE_SHARED: usize = 0;
 const STORAGE_MODE_PRIVATE: usize = 2;
 /// Shader reads and writes, and render target, which MetalFX needs.
 const USAGE_ALL: usize = 7;
+/// Without writes from shaders, which depth does not allow.
+const USAGE_DEPTH: usize = 5;
+const LOAD_ACTION_CLEAR: usize = 2;
+const COMPARE_GREATER: usize = 4;
+const PRIMITIVE_TRIANGLE: usize = 3;
+const INDEX_16_BIT: usize = 0;
 const LOAD_ACTION_LOAD: usize = 1;
 const STORE_ACTION_STORE: usize = 1;
 const BLEND_ONE_MINUS_SOURCE_ALPHA: usize = 5;
@@ -41,6 +47,8 @@ pub enum Format {
     Rg32Uint = 103,
     Rgba16Float = 115,
     Rgba32Float = 125,
+    /// For [`Commands::draw_meshes`]. Shaders can read it, but not write it.
+    Depth32Float = 252,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -187,7 +195,12 @@ impl Device {
             let descriptor = msg![class(c"MTLTextureDescriptor"), sel::texture_2d_descriptor(),
                 format as usize => usize, width => usize, height => usize, mipmapped => bool; Id];
             msg![descriptor, sel::set_storage_mode(), storage => usize; ()];
-            msg![descriptor, sel::set_usage(), USAGE_ALL => usize; ()];
+            let usage = if format == Format::Depth32Float {
+                USAGE_DEPTH
+            } else {
+                USAGE_ALL
+            };
+            msg![descriptor, sel::set_usage(), usage => usize; ()];
             let texture = msg![self.0.id(), sel::new_texture(), descriptor => Id; Id];
             Texture(Obj::from_owned(texture).expect("out of GPU memory"))
         }
@@ -249,6 +262,43 @@ impl Library {
         }
     }
 
+    /// Builds a pipeline that draws triangles into an image of the given format. The closest one
+    /// wins. Depth is 1 at the viewer and 0 infinitely far away.
+    pub fn mesh_pipeline(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        format: Format,
+    ) -> Result<MeshPipeline, String> {
+        let (vertex, fragment) = (self.function(vertex)?, self.function(fragment)?);
+        let mut error: Id = null_mut();
+        unsafe {
+            let descriptor =
+                Obj::from_owned(msg![class(c"MTLRenderPipelineDescriptor"), sel::new(); Id])
+                    .expect("no pipeline descriptor");
+            let id = descriptor.id();
+            msg![id, sel::set_vertex_function(), vertex.id() => Id; ()];
+            msg![id, sel::set_fragment_function(), fragment.id() => Id; ()];
+            let attachments = msg![id, sel::color_attachments(); Id];
+            let target = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
+            msg![target, sel::set_pixel_format(), format as usize => usize; ()];
+            msg![id, sel::set_depth_attachment_format(),
+                Format::Depth32Float as usize => usize; ()];
+            let pipeline = msg![self.device.0.id(), sel::new_render_pipeline(), id => Id,
+                &mut error => *mut Id; Id];
+            let pipeline = Obj::from_owned(pipeline).ok_or_else(|| describe(error))?;
+            let descriptor =
+                Obj::from_owned(msg![class(c"MTLDepthStencilDescriptor"), sel::new(); Id])
+                    .expect("no depth descriptor");
+            msg![descriptor.id(), sel::set_depth_compare(), COMPARE_GREATER => usize; ()];
+            msg![descriptor.id(), sel::set_depth_write(), true => bool; ()];
+            let depth = msg![self.device.0.id(), sel::new_depth_stencil_state(),
+                descriptor.id() => Id; Id];
+            let depth = Obj::from_owned(depth).expect("no depth state");
+            Ok(MeshPipeline { pipeline, depth })
+        }
+    }
+
     /// Builds the pipeline for one `kernel` function.
     pub fn pipeline(&self, function: &str) -> Result<Pipeline, String> {
         let mut error: Id = null_mut();
@@ -288,6 +338,23 @@ impl Pipeline {
         }
         self
     }
+}
+
+/// Draws triangles. See [`Library::mesh_pipeline`].
+pub struct MeshPipeline {
+    pipeline: Obj,
+    depth: Obj,
+}
+
+/// Triangles to draw, of which the GPU decides how many.
+pub struct MeshDraw<'a> {
+    pub pipeline: &'a MeshPipeline,
+    /// For both shaders, at consecutive indices from 0. The constants follow.
+    pub buffers: &'a [&'a Buffer],
+    /// 16 bits for each corner of a triangle.
+    pub indices: &'a Buffer,
+    /// Holds an `MTLDrawIndexedPrimitivesIndirectArguments`, this many bytes from its start.
+    pub arguments: (&'a Buffer, usize),
 }
 
 /// Draws shapes over an image. See [`Library::draw_pipeline`].
@@ -417,9 +484,7 @@ impl Commands {
         textures: &[&Texture],
         constants: &T,
     ) {
-        if let Some(encoder) = &self.encoder {
-            unsafe { msg![encoder.id(), sel::memory_barrier(), BARRIER_ALL => usize; ()] };
-        }
+        self.barrier();
         self.dispatch_alongside(pipeline, size, buffers, textures, constants);
     }
 
@@ -443,6 +508,51 @@ impl Commands {
                 1,
             ],
         };
+        let encoder = self.bind(pipeline, buffers, textures, constants);
+        unsafe {
+            msg![encoder, sel::dispatch_threads(), [size.0, size.1, 1] => [usize; 3],
+                group => [usize; 3]; ()];
+        }
+        self.measure(&pipeline.name);
+    }
+
+    /// Like [`Commands::dispatch_alongside`], but the GPU decides how many groups of `group` threads
+    /// there are. `arguments` holds their number along each axis, this many bytes from its start.
+    pub fn dispatch_indirect<T: Pod>(
+        &mut self,
+        pipeline: &Pipeline,
+        arguments: (&Buffer, usize),
+        group: usize,
+        buffers: &[&Buffer],
+        textures: &[&Texture],
+        constants: &T,
+    ) {
+        assert!(group <= pipeline.threads, "too many threads in a group");
+        let encoder = self.bind(pipeline, buffers, textures, constants);
+        unsafe {
+            msg![encoder, sel::dispatch_indirect(), arguments.0.obj.id() => Id,
+                arguments.1 => usize, [group, 1, 1] => [usize; 3]; ()];
+        }
+        self.measure(&pipeline.name);
+    }
+
+    /// Lets later dispatches see what earlier ones wrote. Only needed for those that run alongside.
+    pub fn barrier(&mut self) {
+        if let Some(encoder) = &self.encoder {
+            unsafe { msg![encoder.id(), sel::memory_barrier(), BARRIER_ALL => usize; ()] };
+        }
+    }
+
+    /// Prepares a dispatch, and returns the encoder that takes it.
+    fn bind<T: Pod>(
+        &mut self,
+        pipeline: &Pipeline,
+        buffers: &[&Buffer],
+        textures: &[&Texture],
+        constants: &T,
+    ) -> Id {
+        let bytes = bytes_of(std::slice::from_ref(constants));
+        assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
         unsafe {
             let encoder = self.encoder.get_or_insert_with(|| {
                 let encoder = msg![self.buffer.id(), sel::compute_command_encoder(),
@@ -454,17 +564,68 @@ impl Commands {
             for (i, buffer) in buffers.iter().enumerate() {
                 msg![encoder, sel::set_buffer(), buffer.obj.id() => Id, 0 => usize, i => usize; ()];
             }
-            let bytes = bytes_of(std::slice::from_ref(constants));
-            assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
             msg![encoder, sel::set_bytes(), bytes.as_ptr() => *const u8, bytes.len() => usize,
                 buffers.len() => usize; ()];
             for (i, texture) in textures.iter().enumerate() {
                 msg![encoder, sel::set_texture(), texture.0.id() => Id, i => usize; ()];
             }
-            msg![encoder, sel::dispatch_threads(), [size.0, size.1, 1] => [usize; 3],
-                group => [usize; 3]; ()];
+            encoder
         }
-        self.measure(&pipeline.name);
+    }
+
+    /// Draws triangles over `color` and `depth`. If `clear` is given, both start empty, with that
+    /// color.
+    pub fn draw_meshes<T: Pod>(
+        &mut self,
+        name: &str,
+        (color, depth): (&Texture, &Texture),
+        clear: Option<[f64; 4]>,
+        draws: &[MeshDraw],
+        constants: &T,
+    ) {
+        self.end_dispatches();
+        let bytes = bytes_of(std::slice::from_ref(constants));
+        assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
+        unsafe {
+            let pass = msg![class(c"MTLRenderPassDescriptor"), sel::render_pass_descriptor(); Id];
+            let attachments = msg![pass, sel::color_attachments(); Id];
+            let first = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
+            let load = if clear.is_some() {
+                LOAD_ACTION_CLEAR
+            } else {
+                LOAD_ACTION_LOAD
+            };
+            let second = msg![pass, sel::depth_attachment(); Id];
+            for (attachment, texture) in [(first, color), (second, depth)] {
+                msg![attachment, sel::set_attachment_texture(), texture.0.id() => Id; ()];
+                msg![attachment, sel::set_load_action(), load => usize; ()];
+                msg![attachment, sel::set_store_action(), STORE_ACTION_STORE => usize; ()];
+            }
+            if let Some(clear) = clear {
+                msg![first, sel::set_clear_color(), ClearColor(clear) => ClearColor; ()];
+                msg![second, sel::set_clear_depth(), 0.0 => f64; ()];
+            }
+            let encoder = msg![self.buffer.id(), sel::render_command_encoder(), pass => Id; Id];
+            for draw in draws {
+                msg![encoder, sel::set_render_pipeline(), draw.pipeline.pipeline.id() => Id; ()];
+                msg![encoder, sel::set_depth_stencil_state(), draw.pipeline.depth.id() => Id; ()];
+                for (i, buffer) in draw.buffers.iter().enumerate() {
+                    let id = buffer.obj.id();
+                    msg![encoder, sel::set_vertex_buffer(), id => Id, 0 => usize, i => usize; ()];
+                    msg![encoder, sel::set_fragment_buffer(), id => Id, 0 => usize, i => usize; ()];
+                }
+                let index = draw.buffers.len();
+                msg![encoder, sel::set_vertex_bytes(), bytes.as_ptr() => *const u8,
+                    bytes.len() => usize, index => usize; ()];
+                msg![encoder, sel::set_fragment_bytes(), bytes.as_ptr() => *const u8,
+                    bytes.len() => usize, index => usize; ()];
+                msg![encoder, sel::draw_indexed_indirect(), PRIMITIVE_TRIANGLE => usize,
+                    INDEX_16_BIT => usize, draw.indices.obj.id() => Id, 0 => usize,
+                    draw.arguments.0.obj.id() => Id, draw.arguments.1 => usize; ()];
+            }
+            msg![encoder, sel::end_encoding(); ()];
+        }
+        self.measure(name);
     }
 
     /// Must come before anything that is not a dispatch.

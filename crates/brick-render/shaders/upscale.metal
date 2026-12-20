@@ -1,26 +1,19 @@
-// Turns a series of small images, each shifted by a different part of a pixel, into a large one.
-// Does the same as MetalFX, in a fraction of the time, and tuned for the hard edges of voxels.
+// Turns a series of images, each shifted by a different part of a pixel, into one with smooth edges,
+// which may also be larger. Does the same as MetalFX, in a fraction of the time, and tuned for the
+// hard edges of voxels: those stay as sharp as they can without flickering.
 
 // How many frames' worth of samples a pixel remembers, while nothing changes and otherwise.
 constant float STILL_MEMORY = 120.0;
-// The same where pixels take turns, so that only every fourth frame adds one.
-constant float STILL_TURNS = 24.0;
-constant float MOTION_MEMORY = 16.0;
+constant float MOTION_MEMORY = 8.0;
 // How far old colors may be from those around a pixel now, in standard deviations.
 constant float STILL_REACH = 8.0;
-constant float MOTION_REACH = 1.4;
+constant float MOTION_REACH = 1.0;
 // How quickly samples lose weight with their distance from a pixel's middle.
-constant float SHARPNESS = 2.5;
+constant float SHARPNESS = 4.5;
 // Distances that differ by less than this share may belong to the same surface.
 constant float DEPTH_TOLERANCE = 0.05;
 // How far to trust the past where only the neighbors of a pixel saw a surface.
 constant float SEEN_NEARBY = 0.7;
-// How much pixels count that `trace_full` only guessed.
-constant float GUESS_WEIGHT = 0.06;
-// The same while nothing changes. All pixels get their turn soon then, and the image becomes exact.
-constant float STILL_GUESS_WEIGHT = 0.002;
-// How much further colors may be off where all pixels are guessed.
-constant float GUESS_REACH = 3.5;
 
 // Reads between pixels with a Catmull-Rom curve, which stays sharp where plain blending gets
 // softer with every frame. The corners weigh so little that they can be left out.
@@ -102,31 +95,26 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
     float3 off_y = off.y + float3(-1.0, 0.0, 1.0) * ratio.y;
     half3 near_x = half3(exp(-SHARPNESS * off_x * off_x));
     half3 near_y = half3(exp(-SHARPNESS * off_y * off_y));
-    half doubt = half(frame.is_still ? STILL_GUESS_WEIGHT : GUESS_WEIGHT);
     half3 sum = 0.0h;
     half weights = 0.0h;
     half3 mean = 0.0h;
     half3 square = 0.0h;
-    half trusted = 0.0h;
     half middle = 0.0h;
     for (int y = 0; y < 3; y++) {
         for (int x = 0; x < 3; x++) {
             int2 tap = clamp(nearest + int2(x, y) - 1, 0, last);
             // `compose` has toned these down.
             half4 color = colors.read(uint2(tap));
-            half trust = color.a > 1.5h ? doubt : 1.0h;
-            half weight = (near_x[x] * near_y[y] + 1e-4h) * trust;
+            half weight = near_x[x] * near_y[y] + 1e-4h;
             sum += color.rgb * weight;
             weights += weight;
-            half3 part = color.rgb * trust;
-            mean += part;
-            square += color.rgb * part;
-            trusted += trust;
+            mean += color.rgb;
+            square += color.rgb * color.rgb;
             if (x == 1 && y == 1) middle = color.a;
         }
     }
-    mean /= trusted;
-    half3 deviation = sqrt(max(square / trusted - mean * mean, 0.0h));
+    mean /= 9.0h;
+    half3 deviation = sqrt(max(square / 9.0h - mean * mean, 0.0h));
 
     // Where this pixel was in the last frame.
     float depth = 1.0 / max(depths.read(uint2(clamp(nearest, 0, last))).x, 1e-7);
@@ -148,22 +136,11 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
         if (moves) seen = seen_before(old_depths, uv * traced - frame.jitter.zw, old_depth);
         // What was hidden until now must not keep the color of what hid it. Elsewhere, colors that
         // are far from anything around here are out of date, unless nothing can have changed.
-        bool is_still = frame.is_still && fmod(middle, 2.0h) > 0.5h;
-        if (is_still && middle > 1.5h && old.w > 1.0h) {
-            // Nothing new is known about this pixel, and nothing has changed. Its turn comes soon.
-            output.write(old, at);
-            return;
-        }
-        // With few real samples around, their spread is uncertain.
-        half unsure = 1.0h + half(GUESS_REACH) * (1.0h - trusted / 9.0h);
+        bool is_still = frame.is_still && middle > 0.5h;
         half reach = is_still ? half(STILL_REACH) : half(MOTION_REACH * seen);
-        half3 room = deviation * (reach * unsure) + 0.002h;
-        // Where pixels take turns at rest, too few around are new to tell.
-        bool takes_turns = is_still && frame.guesses;
-        if (!takes_turns) old.rgb = clamp(old.rgb, mean - room, mean + room);
-        old.w = min(old.w, half(takes_turns ? STILL_TURNS
-                                : is_still  ? STILL_MEMORY
-                                            : mix(0.3, MOTION_MEMORY, seen)));
+        half3 room = deviation * reach + 0.002h;
+        old.rgb = clamp(old.rgb, mean - room, mean + room);
+        old.w = min(old.w, half(is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen)));
     }
     half total = old.w + weights;
     output.write(half4((old.rgb * old.w + sum) / total, total), at);

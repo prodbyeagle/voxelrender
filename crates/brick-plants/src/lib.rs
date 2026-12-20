@@ -7,6 +7,7 @@
 //! which variant it is. The generator and the shaders work that out in the same way.
 
 mod canvas;
+mod mesh;
 mod shapes;
 
 pub use shapes::{Habitat, SHAPES, Shape, TINT};

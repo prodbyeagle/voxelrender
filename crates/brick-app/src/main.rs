@@ -55,6 +55,8 @@ const WARM_UP_FRAMES: u32 = 45;
 const COVER_FADE: f32 = 0.5;
 /// The highest setting for the frame rate means no limit.
 const UNLIMITED_FPS: f32 = 260.0;
+/// How much longer than asked for the system may sleep.
+const SLEEP_MARGIN: Duration = Duration::from_micros(1800);
 /// Time between looks at whether the window can be seen again.
 const HIDDEN_FRAME: Duration = Duration::from_millis(16);
 /// How loud the world is behind the main menu, and behind the pause menu.
@@ -286,11 +288,21 @@ fn render_to_file(
             }
             ui.render(&mut commands, &output);
         }
-        for (i, (name, ms)) in commands.times().iter().enumerate() {
-            if i == passes.len() {
-                passes.push((name.clone(), FrameStats::default()));
+        // Some steps run several times in a frame.
+        let mut frame_passes: Vec<(&str, f64)> = Vec::new();
+        for (name, ms) in commands.times() {
+            match frame_passes.iter_mut().find(|(known, _)| known == name) {
+                Some((_, sum)) => *sum += ms,
+                None => frame_passes.push((name, *ms)),
             }
-            passes[i].1.push(*ms);
+        }
+        for (name, ms) in frame_passes {
+            let known = passes.iter().position(|(known, _)| known == name);
+            let i = known.unwrap_or_else(|| {
+                passes.push((name.into(), FrameStats::default()));
+                passes.len() - 1
+            });
+            passes[i].1.push(ms);
         }
         let ms = commands.commit().wait()?;
         gpu.push(ms);
@@ -400,6 +412,8 @@ struct Session {
     /// Of the camera, in voxels per second.
     velocity: Vec3,
     in_flight: VecDeque<Submission>,
+    /// When the last frame was due, if there is a limit.
+    due: Option<Instant>,
     config: Config,
     ui: Ui,
     /// Size of the interface. Follows the setting, but not while the mouse is dragging it.
@@ -452,6 +466,7 @@ impl Session {
             player: None,
             velocity: Vec3::default(),
             in_flight: VecDeque::new(),
+            due: None,
             ui: Ui::new(device)?,
             ui_scale: config.ui_scale,
             config,
@@ -525,7 +540,7 @@ impl Session {
             }
             self.handle_keys();
             if !is_automatic || args.walk > 0.0 {
-                self.limit_frame_rate(last_frame);
+                self.limit_frame_rate();
             }
             // The renderer relies on this limit.
             if self.in_flight.len() >= MAX_IN_FLIGHT
@@ -595,15 +610,22 @@ impl Session {
     }
 
     /// Waits until the next frame is due.
-    fn limit_frame_rate(&self, last_frame: Option<Instant>) {
+    fn limit_frame_rate(&mut self) {
         let limit = self.config.max_fps;
-        let Some(last) = last_frame.filter(|_| limit < UNLIMITED_FPS) else {
+        if limit >= UNLIMITED_FPS {
+            self.due = None;
             return;
-        };
-        let due = last + Duration::from_secs_f32(1.0 / limit);
-        // Sleeping takes a bit longer than asked for. Wait out the rest.
-        let left = due.saturating_duration_since(Instant::now());
-        std::thread::sleep(left.saturating_sub(Duration::from_millis(1)));
+        }
+        let step = Duration::from_secs_f32(1.0 / limit);
+        let now = Instant::now();
+        // Frames follow a schedule. Counting from when the last one really started would add up
+        // every delay. Only who is far behind starts over.
+        let due = self.due.map_or(now, |due| due + step);
+        let due = if due + step < now { now } else { due };
+        self.due = Some(due);
+        // Sleeping takes longer than asked for. Wait out the rest.
+        let left = due.saturating_duration_since(now);
+        std::thread::sleep(left.saturating_sub(SLEEP_MARGIN));
         while Instant::now() < due {
             std::hint::spin_loop();
         }

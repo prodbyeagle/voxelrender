@@ -41,7 +41,7 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
     uint4 faces = kinds & 15;
     // Plants also take the light of the ground around them.
     bool4 fits =
-        (faces == surface.face || (is_plant && faces == UP_FACE)) && (kinds >> 8 & 0x7FFF) != 0;
+        (faces == surface.face || (is_plant && faces == UP_FACE)) && (kinds >> 8 & 0xFFFF) != 0;
     float4 near = planes.at(float4(0, 1, 0, 1), float4(0, 0, 1, 1), distances);
     fits = fits && abs(near - own_plane) <= tolerance;
     half4 shares =
@@ -54,23 +54,8 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
                       whole);
     }
 
-    // Otherwise look one further.
     float3 sum = 0.0;
     float total = 0.0;
-    for (int i = 0; i < 16; i++) {
-        int x = (i & 3) - 1, y = (i >> 2) - 1;
-        int2 tap = corner + int2(x, y);
-        if (any(tap < 0) || any(tap >= size)) continue;
-        Surface other = unpack_surface(surfaces.read(uint2(tap)).xy);
-        bool matches = other.face == surface.face || (is_plant && other.face == UP_FACE);
-        if (other.material == 0 || !matches) continue;
-        if (abs(planes.at(float2(x, y), other.t) - own_plane) > tolerance) continue;
-        float2 distance = float2(x, y) - f;
-        float weight = 1.0 / (1.0 + dot(distance, distance));
-        sum += float3(light.read(uint2(tap)).rgb) * weight;
-        total += weight;
-    }
-    if (total > 0.0) return sum / total;
     // A detail too small for the half resolution, like the side of a distant step. Use what lies
     // right next to it, whichever way it faces, made darker or brighter like the cache says.
     float4 cached = 0.0;
@@ -80,10 +65,8 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
         uint seed = hash(int3(position * 64.0)) + frame.index;
         cached = cached_light(cache, world, surface.level, position, surface.face, open, seed);
     }
-    float facing = sunlight_share(n, frame);
     if (any(cached.rgb > 0.0)) {
-        return cached.rgb * mix(NEAR_SHADE, 1.0, open) +
-               frame.light.sunlight.rgb * facing * (frame.shadows ? cached.w : 1.0);
+        return cached.rgb * mix(NEAR_SHADE, 1.0, open);
     }
     for (int i = 0; i < 4; i++) {
         uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
@@ -123,16 +106,15 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         texture2d<float, access::write> motions [[texture(6)]],
         texture2d<float, access::write> reactive [[texture(7)]],
         texture2d<float, access::sample> wave_picture [[texture(8)]],
-        uint2 at [[thread_position_in_grid]]) {
+        texture2d<float, access::read> sun [[texture(9)]], uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
     constant Light &sky_light = frame.light;
     float3 d = view_ray(frame.camera, pixel_uv(at, frame));
-    uint2 packed = surfaces.read(at).xy;
-    Surface surface = unpack_surface(packed);
-    bool is_guess = packed.y & GUESSED;
+    Surface surface = unpack_surface(surfaces.read(at).xy);
     float3 color;
     float t = 1e7;
+    bool shadow_sways = false;
     if (surface.material == 0) {
         color = visible_sky(d, frame) + sun_disk(d, frame);
         // Looking up, fog ends soon. Towards the horizon, it hides the sky.
@@ -142,14 +124,17 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     } else {
         t = surface.t;
         bool is_water = surface.material == WATER && surface.face == UP_FACE;
-        if (is_water) {
-            // Its surface is flat, so even a guess can be made exact.
-            float flat = -(frame.camera.position.y + float(frame.base.y)) / d.y;
-            if (abs(flat - t) < 0.25 * t) t = flat;
-        }
         float3 position = frame.camera.position.xyz + d * t;
         float3 n = face_normal(surface.face);
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
+        float2 shone = sun.read(at).xy;
+        shadow_sways = shone.y >= SWAYS;
+        if (frame.mode != MODE_REFERENCE) {
+            float facing = sunlight_share(n, frame);
+            // The sides of blades catch light from a low sun, too.
+            if (surface.face == PLANT_FACE && frame.shadows) facing = mix(facing, 1.0, 0.2);
+            color += sky_light.sunlight.rgb * (facing * shone.x);
+        }
         float3 arriving = color;
         float mirrors = materials[surface.material].reflectance;
         if (is_water) {
@@ -182,10 +167,10 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         cloud.a > 0.0 || surface.material == 0 ||
         ((surface.face == PLANT_FACE || surface.material == WATER || frame.water.x > 0.0) &&
          frame.wind.z > 0.0) ||
-        light.read(at / frame.light_step).w < 0.0h;
+        (shadow_sways && frame.wind.z > 0.0);
     color = min(color, 100.0);
     if (frame.air.z == 1.0) color = tone_down(color);
-    colors.write(float4(color, (moves ? 0.0 : 1.0) + (is_guess ? 2.0 : 0.0)), at);
+    colors.write(float4(color, moves ? 0.0 : 1.0), at);
     depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);
     if (frame.air.z != 2.0) return;
     // MetalFX trusts the past less where things move.
