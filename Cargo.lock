@@ -18,6 +18,9 @@ dependencies = [
 [[package]]
 name = "brick-bench"
 version = "26.12.1"
+dependencies = [
+ "brick-gen",
+]
 
 [[package]]
 name = "brick-core"

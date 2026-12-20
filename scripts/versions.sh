@@ -141,6 +141,11 @@ check_commit() {
             continue
         fi
         old=$(git show "$parent:$manifest" 2>/dev/null | sed -n 's/^version = "\(.*\)"/\1/p' || true)
+        if [ -n "$old" ] && ! parse_version "$old" >/dev/null && ! parse_version "$version" >/dev/null; then
+            # Keep commits from before the YY.M.N convention; validate the migration commit and
+            # every versioned commit after it normally.
+            continue
+        fi
         expect_bump "$crate" "$version" "$old" "$year" "$month"
     done
 }

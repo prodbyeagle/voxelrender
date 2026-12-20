@@ -302,7 +302,7 @@ fn dark_room() -> Scene {
         level: 0,
         origin: [-((N * BRICK_SIZE / 2) as i32); 3],
         filled: [[0; 3], [N as i32; 3]],
-        cells,
+        cells: cells.into(),
         bricks: Vec::new(),
         freed: Vec::new(),
     };
