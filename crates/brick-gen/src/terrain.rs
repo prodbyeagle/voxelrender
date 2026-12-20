@@ -829,12 +829,13 @@ impl Terrain {
         let voxel = 1 << column.level;
         let mut voxels: Voxels = [AIR; _];
         for z in 0..BRICK_SIZE {
-            for x in 0..BRICK_SIZE {
-                let ground = column.ground[x + z * BRICK_SIZE];
-                for y in 0..BRICK_SIZE {
+            for y in 0..BRICK_SIZE {
+                let world_y = low + y as i32 * voxel + voxel / 2;
+                for x in 0..BRICK_SIZE {
+                    let ground = column.ground[x + z * BRICK_SIZE];
                     let at = [
                         column.x + x as i32 * voxel + voxel / 2,
-                        low + y as i32 * voxel + voxel / 2,
+                        world_y,
                         column.z + z as i32 * voxel + voxel / 2,
                     ];
                     let cave = cave[voxel_index(x, y, z)];
