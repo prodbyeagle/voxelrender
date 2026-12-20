@@ -3,6 +3,7 @@
 //! from 7.5 cm voxels nearby to mountains 14 km away.
 
 use crate::{BRICK_SIZE, Brick, Cell, Voxel, WaterTexel, voxel_index};
+use std::sync::Arc;
 use std::thread;
 
 /// Cells along each edge of a ring. Same as in `shaders/common.metal`.
@@ -31,7 +32,7 @@ pub struct RingUpdate {
     /// The box of cells that is filled, as its lowest corner and the one past its highest. Rays
     /// treat the rest as if the ring ended there.
     pub filled: CellBox,
-    pub cells: Vec<Cell>,
+    pub cells: Arc<[Cell]>,
     /// A map of `WATER_SIDE`² points across the whole ring, with x varying fastest.
     pub water: Vec<WaterTexel>,
     /// Bricks to store in the pool before using the cells.
@@ -43,7 +44,7 @@ pub struct RingUpdate {
 struct Ring {
     origin: [i32; 3],
     filled: CellBox,
-    cells: Vec<Cell>,
+    cells: Arc<[Cell]>,
 }
 
 /// Finds a world position in a ring of the finest level: the cell's index, and the voxel's index
@@ -77,7 +78,7 @@ impl World {
         self.rings[update.level] = Some(Ring {
             origin: update.origin,
             filled: update.filled,
-            cells: update.cells.clone(),
+            cells: Arc::clone(&update.cells),
         });
     }
 
@@ -101,7 +102,7 @@ impl World {
             && a.filled == b.filled
             && a.cells
                 .iter()
-                .zip(&b.cells)
+                .zip(b.cells.iter())
                 .all(|(a, b)| match (a.as_brick(), b.as_brick()) {
                     (Some(a), Some(b)) => self.bricks[a] == other.bricks[b],
                     _ => a == b,

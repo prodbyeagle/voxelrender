@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CELLS: i32 = RING_CELLS as i32;
 /// Rings move in steps of this many cells.
@@ -63,7 +63,7 @@ impl Focus {
 struct Ring {
     origin: [i32; 3],
     filled: CellBox,
-    cells: Vec<Cell>,
+    cells: Arc<[Cell]>,
     water: Vec<WaterTexel>,
 }
 
@@ -90,6 +90,16 @@ pub struct Builder {
     free: Vec<u32>,
     /// Slots from here on were never used.
     next: u32,
+    last_timings: BuildTimings,
+}
+
+/// Time spent in the main phases of the most recently built ring.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct BuildTimings {
+    pub fill: Duration,
+    pub slots: Duration,
+    pub empty_space: Duration,
+    pub reuse: Duration,
 }
 
 impl Builder {
@@ -100,7 +110,12 @@ impl Builder {
             rings: Default::default(),
             free: Vec::new(),
             next: 0,
+            last_timings: BuildTimings::default(),
         }
+    }
+
+    pub fn last_timings(&self) -> BuildTimings {
+        self.last_timings
     }
 
     /// Takes back the slots of an update's `freed` list, once nothing reads them anymore.
@@ -197,6 +212,8 @@ impl Builder {
 
     /// Builds a ring so that the given box is filled.
     fn build(&mut self, level: usize, origin: [i32; 3], filled: CellBox) -> RingUpdate {
+        let mut timings = BuildTimings::default();
+        let phase = Instant::now();
         const N: usize = RING_CELLS;
         let cell_size = (BRICK_SIZE as i32) << level;
         let old = self.rings[level].take();
@@ -239,7 +256,9 @@ impl Builder {
                 });
             }
         });
+        timings.fill = phase.elapsed();
 
+        let phase = Instant::now();
         let mut bricks = Vec::new();
         for (index, brick) in new_bricks.into_iter().flatten() {
             let slot = self.free.pop().or_else(|| {
@@ -258,8 +277,12 @@ impl Builder {
                 None => Cell::uniform(brick_world::materials::STONE),
             };
         }
+        timings.slots = phase.elapsed();
+        let phase = Instant::now();
         measure_empty_space(&mut cells);
+        timings.empty_space = phase.elapsed();
 
+        let phase = Instant::now();
         let freed = old.map_or(Vec::new(), |old| {
             let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - old.origin[a]) / cell_size);
             let leaves = |i: usize| {
@@ -274,12 +297,15 @@ impl Builder {
                 .map(|(_, slot)| slot as u32)
                 .collect()
         });
+        timings.reuse = phase.elapsed();
+        let cells: Arc<[Cell]> = cells.into();
         self.rings[level] = Some(Ring {
             origin,
             filled,
-            cells: cells.clone(),
+            cells: Arc::clone(&cells),
             water: water.clone(),
         });
+        self.last_timings = timings;
         RingUpdate {
             level,
             origin,
