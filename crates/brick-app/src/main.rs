@@ -1,0 +1,1061 @@
+mod args;
+mod assets;
+mod input;
+mod menu;
+mod player;
+mod presets;
+mod screens;
+mod stats;
+mod window;
+
+use args::{Args, USAGE};
+use assets::Assets;
+use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
+use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
+use brick_gpu::{Device, Queue, Submission, Surface, Texture};
+use brick_render::{Camera, Lighting, Renderer, rings_for};
+use brick_sys::AutoreleasePool;
+use brick_ui::Ui;
+use brick_world::Scale;
+use input::{Input, key};
+use menu::Action;
+use player::{Body, Controls, Player};
+use presets::Preset;
+use screens::{Choice, Screen};
+use stats::Stats;
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+use window::Window;
+
+const CONFIG_PATH: &str = "brickstorm.cfg";
+/// How much faster flying is with shift.
+const BOOST: f32 = 8.0;
+/// How long the keys are explained at the start, and how long that takes to fade, in seconds.
+const HINT_SECONDS: f32 = 12.0;
+const HINT_FADE: f32 = 0.6;
+/// How quickly the mood follows when entering another biome, per second.
+const MOOD_SPEED: f32 = 1.0;
+/// Seconds to wait for further changes before building the world anew.
+const REBUILD_DELAY: f32 = 0.4;
+/// Frames the GPU may still be working on when the next one starts.
+const MAX_IN_FLIGHT: usize = 2;
+const RADIANS_PER_POINT: f32 = 0.0025;
+/// Frames to wait after the world is loaded, so that its light can settle.
+const WARM_UP_FRAMES: u32 = 45;
+/// How long the world takes to appear after loading, in seconds.
+const COVER_FADE: f32 = 0.5;
+/// The highest setting for the frame rate means no limit.
+const UNLIMITED_FPS: f32 = 260.0;
+/// Behind the main menu, the camera is this many voxels higher, and turns, in radians per second.
+const TITLE_HEIGHT: i32 = 60;
+const TITLE_TURN: f32 = 0.03;
+
+fn main() -> ExitCode {
+    let args = match Args::parse(std::env::args().skip(1)) {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(&args) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            error!("{e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(args: &Args) -> Result<(), String> {
+    let _pool = AutoreleasePool::new();
+    let mut config = Config::load(Path::new(CONFIG_PATH))?;
+    for setting in &args.settings {
+        config.assign(setting)?;
+    }
+    let device = Device::system_default().ok_or("no Metal device")?;
+    let raytracing = device.supports_raytracing();
+    info!("GPU: {} (ray tracing: {raytracing})", device.name());
+
+    let mut renderer = Renderer::new(&device)?;
+    let (assets, materials, biomes) = Assets::load();
+    renderer.set_materials(&materials);
+    let terrain = Arc::new(Terrain::new(world_settings(&config), biomes));
+    renderer.forget_world(terrain.settings().scale);
+    let biome = match &args.biome {
+        Some(name) => Some(find_biome(&terrain, name)?),
+        None => None,
+    };
+    let mut camera = args
+        .camera
+        .unwrap_or_else(|| starting_camera(&terrain, [0, 0], biome));
+    camera.move_by(vec3(0.0, args.above, 0.0));
+    camera.fov = config.fov.to_radians();
+    let focus = Focus {
+        position: camera.voxel(),
+        velocity: [0; 3],
+        at_once: true,
+        rings: rings_for(&config, terrain.settings().scale),
+    };
+    let streamer = Streamer::new(terrain.clone(), focus);
+    match &args.screenshot {
+        Some(path) => {
+            let scene = (&mut renderer, &streamer, &*terrain, camera);
+            render_to_file(args, &device, &config, scene, path)
+        }
+        None => {
+            let world = (assets, terrain, streamer);
+            Session::new(&device, config, renderer, world, camera)?.run(args)
+        }
+    }
+}
+
+/// The part of the settings that decides what the world is like.
+fn world_settings(config: &Config) -> WorldSettings {
+    WorldSettings {
+        seed: config.seed as u32,
+        mountains: config.mountains,
+        hills: config.hills,
+        caves: config.caves,
+        trees: config.trees,
+        plants: config.plants,
+        biome_size: config.biome_size,
+        scale: Scale::from_centimeters(config.voxel_size),
+    }
+}
+
+/// Finds a biome by the start of its name, in any case.
+fn find_biome(terrain: &Terrain, name: &str) -> Result<usize, String> {
+    let name = name.to_lowercase();
+    let found = terrain
+        .biomes()
+        .iter()
+        .position(|biome| biome.name.to_lowercase().starts_with(&name));
+    found.ok_or_else(|| format!("there is no biome `{name}`"))
+}
+
+/// The mood of a place, as far as the settings allow.
+fn mood_at(terrain: &Terrain, camera: &Camera, config: &Config) -> Mood {
+    let [x, _, z] = camera.voxel();
+    Mood::default().towards(&terrain.mood_at(x, z), config.mood)
+}
+
+/// Stands on the closest good spot, in a certain biome if there is one to choose.
+fn starting_camera(terrain: &Terrain, from: [i32; 2], biome: Option<usize>) -> Camera {
+    let [x, z] = terrain.find_spot(from, biome).unwrap_or(from);
+    let ground = terrain.height(x, z).max(0);
+    Camera {
+        position: [
+            f64::from(x),
+            f64::from(ground) + f64::from(1.0 / terrain.settings().scale.meters()),
+            f64::from(z),
+        ],
+        yaw: 0.6,
+        pitch: -0.1,
+        fov: 1.2,
+    }
+}
+
+/// Renders without a window.
+fn render_to_file(
+    args: &Args,
+    device: &Device,
+    config: &Config,
+    (renderer, streamer, terrain, mut camera): (&mut Renderer, &Streamer, &Terrain, Camera),
+    path: &Path,
+) -> Result<(), String> {
+    let start = Instant::now();
+    let lighting = if args.reference {
+        Lighting::Reference
+    } else {
+        Lighting::from_config(config)
+    };
+    while let Some(update) = streamer.wait() {
+        streamer.release(renderer.apply_now(update));
+    }
+    info!("world loaded in {} ms", start.elapsed().as_millis());
+
+    let queue = device.new_queue();
+    let output = device.new_readable_texture(args.size.0, args.size.1);
+    let mut ui = if args.menu || args.screen.is_some() {
+        Some(Ui::new(device)?)
+    } else {
+        None
+    };
+    let presets = presets::parse(presets::INCLUDED)?;
+    let mut stats = Stats::default();
+    let mut gpu = FrameStats::default();
+    let mut passes: Vec<(String, FrameStats)> = Vec::new();
+    for _ in 0..args.frames.unwrap_or(64).max(1) {
+        let _pool = AutoreleasePool::new();
+        let velocity = camera.forward() * (args.fly / terrain.settings().scale.meters());
+        let scale = terrain.settings().scale;
+        stream(
+            renderer,
+            streamer,
+            &camera,
+            velocity,
+            false,
+            (config, scale),
+        );
+        let mut commands = if args.profile {
+            queue.new_profiled_commands()
+        } else {
+            queue.new_commands()
+        };
+        let mood = mood_at(terrain, &camera, config);
+        renderer.blow(1.0 / 60.0, config);
+        let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
+        streamer.release(unused);
+        if let Some(ui) = &mut ui {
+            let size = (args.size.0 as f32, args.size.1 as f32);
+            ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
+            let size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
+            match &args.screen {
+                Some(name) => show_screen(ui, name, config, size)?,
+                None => {
+                    let (width, height) = (args.size.0 as u32, args.size.1 as u32);
+                    let resolution = describe_resolution(width, height, config);
+                    stats.show(ui, [&resolution, &describe_position(terrain, &camera)]);
+                    menu::show(
+                        ui,
+                        &mut config.clone(),
+                        &mut false,
+                        (terrain.biomes(), [&presets, &[]]),
+                        size,
+                    );
+                }
+            }
+            ui.render(&mut commands, &output);
+        }
+        for (i, (name, ms)) in commands.times().iter().enumerate() {
+            if i == passes.len() {
+                passes.push((name.clone(), FrameStats::default()));
+            }
+            passes[i].1.push(*ms);
+        }
+        let ms = commands.commit().wait()?;
+        gpu.push(ms);
+        stats.push_gpu(ms);
+        stats.push_frame(ms);
+        camera.move_by(velocity * (1.0 / 60.0));
+        if args.fly > 0.0 {
+            // Keep to real time, or the world could not keep up.
+            std::thread::sleep(Duration::from_secs_f32(1.0 / 60.0));
+        }
+    }
+    for (name, stats) in &passes {
+        if let Some(summary) = stats.summary() {
+            info!("{name:>15}: {summary}");
+        }
+    }
+    if let (Some(summary), false) = (gpu.summary(), args.profile) {
+        info!("gpu: {summary}");
+    }
+    save(&output, path)
+}
+
+/// Draws one of the screens around the game by its name.
+fn show_screen(ui: &mut Ui, name: &str, config: &Config, size: (f32, f32)) -> Result<(), String> {
+    let settings = |page| Screen::Settings {
+        page,
+        from_title: false,
+    };
+    let mut screen = match name {
+        "title" => Screen::Title,
+        "pause" => Screen::Pause,
+        "graphics" => settings(0),
+        "image" => settings(1),
+        "controls" => settings(2),
+        "loading" => {
+            screens::show_loading(ui, size, Some(0.6), 1.0);
+            return Ok(());
+        }
+        _ => return Err(format!("there is no screen `{name}`")),
+    };
+    screens::show(ui, &mut screen, &mut config.clone(), size);
+    Ok(())
+}
+
+fn save(image: &Texture, path: &Path) -> Result<(), String> {
+    png::write(path, image.size().0, &image.read())
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    info!("saved {}", path.display());
+    Ok(())
+}
+
+/// Hands at most one new ring to the renderer, so that no frame has to wait for several.
+fn stream(
+    renderer: &mut Renderer,
+    streamer: &Streamer,
+    camera: &Camera,
+    velocity: Vec3,
+    at_once: bool,
+    (config, scale): (&Config, Scale),
+) {
+    streamer.set_focus(Focus {
+        position: camera.voxel(),
+        velocity: velocity.to_array().map(|v| v as i32),
+        at_once,
+        rings: rings_for(config, scale),
+    });
+    if renderer.has_room()
+        && let Some(update) = streamer.poll()
+    {
+        renderer.apply(update);
+    }
+}
+
+/// The interactive window and everything it needs from frame to frame.
+struct Session {
+    device: Device,
+    queue: Queue,
+    surface: Surface,
+    window: Window,
+    renderer: Renderer,
+    assets: Assets,
+    /// For the debug menu: those that come with the game, and those saved by the player.
+    presets: Vec<Preset>,
+    own_presets: Vec<Preset>,
+    terrain: Arc<Terrain>,
+    streamer: Streamer,
+    /// The mood around the camera, which follows the place with some delay.
+    mood: Mood,
+    /// Seconds until the world is built anew, after a change of its settings.
+    rebuild_in: Option<f32>,
+    camera: Camera,
+    /// The body on the ground. `None` while flying.
+    player: Option<Player>,
+    input: Input,
+    /// Of the camera, in voxels per second.
+    velocity: Vec3,
+    in_flight: VecDeque<Submission>,
+    config: Config,
+    ui: Ui,
+    /// Size of the interface. Follows the setting, but not while the mouse is dragging it.
+    ui_scale: f32,
+    screen: Screen,
+    /// The debug menu.
+    menu_open: bool,
+    /// While the world around the camera is loading: frames since it is complete.
+    loading: Option<u32>,
+    /// How much the loading screen covers the world, from 0 to 1.
+    cover: f32,
+    /// How far the camera has turned behind the main menu.
+    title_turn: f32,
+    /// Whether the mouse steered the camera in the last frame.
+    was_captured: bool,
+    arrow_repeat: Repeat,
+    stats: Stats,
+    /// Seconds that the keys will still be explained for.
+    hint_left: f32,
+}
+
+impl Session {
+    fn new(
+        device: &Device,
+        config: Config,
+        renderer: Renderer,
+        (mut assets, terrain, streamer): (Assets, Arc<Terrain>, Streamer),
+        camera: Camera,
+    ) -> Result<Self, String> {
+        let surface = Surface::new(device, config.vsync > 0.0);
+        let (width, height) = (config.width as u32, config.height as u32);
+        Ok(Self {
+            queue: device.new_queue(),
+            window: Window::open("Brickstorm", width, height, surface.layer()),
+            surface,
+            renderer,
+            mood: mood_at(&terrain, &camera, &config),
+            presets: assets.presets(),
+            own_presets: presets::load_own(),
+            assets,
+            terrain,
+            streamer,
+            rebuild_in: None,
+            camera,
+            input: Input::default(),
+            player: None,
+            velocity: Vec3::default(),
+            in_flight: VecDeque::new(),
+            ui: Ui::new(device)?,
+            ui_scale: config.ui_scale,
+            config,
+            screen: Screen::Title,
+            menu_open: false,
+            loading: Some(0),
+            cover: 1.0,
+            title_turn: 0.0,
+            was_captured: false,
+            arrow_repeat: Repeat::default(),
+            stats: Stats::default(),
+            hint_left: HINT_SECONDS,
+            device: device.clone(),
+        })
+    }
+
+    fn run(mut self, args: &Args) -> Result<(), String> {
+        // Options that place or move the camera are about the view.
+        if args.camera.is_none() && args.fly == 0.0 {
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config, &self.terrain),
+            ));
+        }
+        // Whoever asks for a certain view wants to see it right away.
+        let is_automatic = args.frames.is_some() || args.soak;
+        if is_automatic || args.camera.is_some() || args.biome.is_some() || args.fly > 0.0 {
+            self.screen = Screen::Game;
+        }
+        if is_automatic {
+            self.loading = None;
+            self.cover = 0.0;
+        }
+        // Kept only for --frames runs.
+        let (mut frames, mut gpu) = (FrameStats::default(), FrameStats::default());
+        let (mut rendered, mut skipped) = (0u64, 0u64);
+        let mut last_frame: Option<Instant> = None;
+
+        loop {
+            let _pool = AutoreleasePool::new();
+            let done = args.frames.is_some_and(|n| rendered + skipped >= n);
+            if !self.window.pump(&mut self.input) || done {
+                break;
+            }
+            while let Some(result) = self.in_flight.front().and_then(Submission::poll) {
+                self.in_flight.pop_front();
+                let ms = result?;
+                self.stats.push_gpu(ms);
+                if args.frames.is_some() {
+                    gpu.push(ms);
+                }
+            }
+            if args.soak {
+                let t = (rendered + skipped) as f64 * 0.05;
+                let size = (700.0 + 300.0 * t.sin(), 500.0 + 200.0 * (t * 1.3).cos());
+                self.window.set_content_size(size.0, size.1);
+            }
+
+            self.handle_keys();
+            if !is_automatic {
+                self.limit_frame_rate(last_frame);
+            }
+            // The renderer relies on this limit.
+            if self.in_flight.len() >= MAX_IN_FLIGHT
+                && let Some(oldest) = self.in_flight.front()
+            {
+                oldest.wait()?;
+            }
+
+            let now = Instant::now();
+            let elapsed = last_frame.map(|last| now - last);
+            last_frame = Some(now);
+            if let Some(elapsed) = elapsed {
+                let seconds = elapsed.as_secs_f32();
+                self.update_loading(seconds);
+                if self.is_playing() && self.config.time_speed > 0.0 {
+                    let time = self.config.time + self.config.time_speed * seconds;
+                    self.config.time = time % 24.0;
+                }
+                self.steer(seconds, args.fly);
+            }
+            if self.draw(elapsed.unwrap_or_default().as_secs_f32())? {
+                rendered += 1;
+                if let Some(elapsed) = elapsed {
+                    let ms = elapsed.as_secs_f64() * 1000.0;
+                    self.stats.push_frame(ms);
+                    if args.frames.is_some() {
+                        frames.push(ms);
+                    }
+                }
+            } else {
+                skipped += 1;
+                last_frame = None;
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        }
+
+        for submission in &self.in_flight {
+            submission.wait()?;
+        }
+        info!("rendered {rendered} frames, skipped {skipped} while off screen");
+        if let (Some(frames), Some(gpu)) = (frames.summary(), gpu.summary()) {
+            info!("frame: {frames}");
+            info!("gpu:   {gpu}");
+        }
+        Ok(())
+    }
+
+    /// Whether time passes and keys steer the player.
+    fn is_playing(&self) -> bool {
+        self.screen == Screen::Game && self.loading.is_none()
+    }
+
+    /// Waits until the next frame is due.
+    fn limit_frame_rate(&self, last_frame: Option<Instant>) {
+        let limit = self.config.max_fps;
+        let Some(last) = last_frame.filter(|_| limit < UNLIMITED_FPS) else {
+            return;
+        };
+        let due = last + Duration::from_secs_f32(1.0 / limit);
+        // Sleeping takes a bit longer than asked for. Wait out the rest.
+        let left = due.saturating_duration_since(Instant::now());
+        std::thread::sleep(left.saturating_sub(Duration::from_millis(1)));
+        while Instant::now() < due {
+            std::hint::spin_loop();
+        }
+    }
+
+    /// Covers the world until everything around the camera is there.
+    fn update_loading(&mut self, seconds: f32) {
+        if let Some(warm) = self.loading {
+            let complete = self.coverage() >= 1.0;
+            let warm = if complete { warm + 1 } else { 0 };
+            self.loading = (warm < WARM_UP_FRAMES).then_some(warm);
+            if self.loading.is_none() {
+                info!("world loaded");
+            }
+            self.cover = 1.0;
+        } else {
+            self.cover = (self.cover - seconds / COVER_FADE).max(0.0);
+        }
+    }
+
+    /// How much of the world around the camera is loaded, from 0 to 1.
+    fn coverage(&self) -> f32 {
+        let levels = rings_for(&self.config, self.terrain.settings().scale);
+        self.renderer.coverage(self.camera.voxel(), levels)
+    }
+
+    fn handle_keys(&mut self) {
+        if self.input.pressed(key::F) {
+            self.window.toggle_full_screen();
+        }
+        if self.is_playing() {
+            if self.input.pressed(key::G) {
+                self.toggle_flying();
+            }
+            self.stats.visible ^= self.input.pressed(key::H);
+            if self.input.pressed(key::TAB) {
+                self.toggle_debug_menu();
+            }
+        }
+        if self.input.pressed(key::ESCAPE) {
+            match self.screen {
+                Screen::Game if self.menu_open => self.toggle_debug_menu(),
+                Screen::Game => self.go_to_screen(Screen::Pause),
+                Screen::Pause => self.go_to_screen(Screen::Game),
+                Screen::Settings { .. } => self.close_settings(),
+                Screen::Title => {}
+            }
+        }
+        // Pause when the player switches to another app.
+        let captured = self.window.is_captured();
+        if self.screen == Screen::Game && !self.menu_open && self.was_captured && !captured {
+            self.go_to_screen(Screen::Pause);
+        }
+        self.was_captured = self.window.is_captured();
+        self.window.captures_clicks = self.screen == Screen::Game && !self.menu_open;
+    }
+
+    fn toggle_debug_menu(&mut self) {
+        self.menu_open = !self.menu_open;
+        self.ui.forget_focus();
+        self.capture_mouse(!self.menu_open);
+        if !self.menu_open {
+            self.save_settings();
+        }
+    }
+
+    fn capture_mouse(&mut self, captured: bool) {
+        self.window.set_captured(captured);
+        self.was_captured = captured;
+    }
+
+    fn go_to_screen(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.menu_open = false;
+        self.ui.forget_focus();
+        self.capture_mouse(screen == Screen::Game);
+    }
+
+    fn close_settings(&mut self) {
+        self.save_settings();
+        let is_title = |screen| {
+            matches!(
+                screen,
+                Screen::Settings {
+                    from_title: true,
+                    ..
+                }
+            )
+        };
+        self.go_to_screen(if is_title(self.screen) {
+            Screen::Title
+        } else {
+            Screen::Pause
+        });
+    }
+
+    fn save_settings(&self) {
+        if let Err(e) = self.config.save(Path::new(CONFIG_PATH)) {
+            error!("settings not saved: {e}");
+        }
+    }
+
+    /// Does what the player chose on one of the screens around the game.
+    fn choose(&mut self, choice: Choice) -> Result<(), String> {
+        match choice {
+            Choice::Play => self.go_to_screen(Screen::Game),
+            Choice::NewWorld => {
+                self.new_world()?;
+                self.save_settings();
+                self.go_to_screen(Screen::Game);
+            }
+            Choice::OpenSettings => {
+                let from_title = self.screen == Screen::Title;
+                self.go_to_screen(Screen::Settings {
+                    page: 0,
+                    from_title,
+                });
+            }
+            Choice::CloseSettings => self.close_settings(),
+            Choice::ToggleFullScreen => self.window.toggle_full_screen(),
+            Choice::GoToTitle => self.go_to_screen(Screen::Title),
+            Choice::Quit => self.window.close(),
+        }
+        Ok(())
+    }
+
+    fn new_world(&mut self) -> Result<(), String> {
+        let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+        let time = time.map_or(0, |t| t.as_millis());
+        self.config.seed = (time % 1_000_000) as f32;
+        self.build_world(None)?;
+        self.go_to([0, 0], None);
+        Ok(())
+    }
+
+    /// Whether the main menu is open, or the settings that were opened from there.
+    fn is_at_title(&self) -> bool {
+        match self.screen {
+            Screen::Title => true,
+            Screen::Settings { from_title, .. } => from_title,
+            _ => false,
+        }
+    }
+
+    /// What to show the world from. Behind the main menu, that is a slow look around.
+    fn view(&self) -> Camera {
+        let mut view = self.camera;
+        if self.is_at_title() {
+            let [x, y, z] = view.voxel();
+            // Not into a ceiling, or the leaves of a tree.
+            let is_free = |up: &i32| matches!(self.renderer.voxel([x, y + up, z]), None | Some(0));
+            let free = (1..=TITLE_HEIGHT).take_while(is_free).count();
+            view.move_by(vec3(0.0, free.saturating_sub(4) as f32, 0.0));
+            view.yaw += self.title_turn;
+            view.pitch = -0.12;
+        }
+        view
+    }
+
+    /// Builds the interface for this frame, which may change settings. `scale` is the number of
+    /// pixels per point.
+    fn build_interface(
+        &mut self,
+        (width, height): (u32, u32),
+        scale: f32,
+        seconds: f32,
+    ) -> Result<(), String> {
+        let input = &self.input;
+        let mouse_down = input.buttons & 1 != 0;
+        if !mouse_down {
+            self.ui_scale = self.config.ui_scale;
+        }
+        let pressed =
+            |plus, minus| i32::from(input.pressed(plus)) - i32::from(input.pressed(minus));
+        let events = if self.menu_open || self.screen != Screen::Game {
+            let (x, y) = input.cursor;
+            brick_ui::Input {
+                cursor: [x as f32 / self.ui_scale, y as f32 / self.ui_scale],
+                pressed: mouse_down,
+                reset_pressed: input.buttons & 2 != 0,
+                scroll: input.scroll as f32,
+                move_focus: pressed(key::DOWN, key::UP),
+                change: pressed(key::RIGHT, key::LEFT) + self.arrow_repeat.advance(input, seconds),
+                reset: input.pressed(key::R),
+                activate: input.pressed(key::RETURN),
+            }
+        } else {
+            brick_ui::Input::default()
+        };
+        let pixels_per_point = scale * self.ui_scale;
+        let size = (
+            width as f32 / pixels_per_point,
+            height as f32 / pixels_per_point,
+        );
+        self.ui.begin(events, pixels_per_point, seconds);
+
+        let progress = (self.screen == Screen::Game).then(|| match self.loading {
+            Some(_) => self.coverage(),
+            None => 1.0,
+        });
+        screens::show_loading(&mut self.ui, size, progress, self.cover);
+        if let Some(choice) = screens::show(&mut self.ui, &mut self.screen, &mut self.config, size)
+        {
+            self.choose(choice)?;
+        }
+        self.surface.set_vsync(self.config.vsync > 0.0);
+        if self.screen != Screen::Game || self.loading.is_some() {
+            return Ok(());
+        }
+
+        if self.stats.visible {
+            let resolution = describe_resolution(width, height, &self.config);
+            let position = describe_position(&self.terrain, &self.camera);
+            self.stats.show(&mut self.ui, [&resolution, &position]);
+        }
+        // Whoever opens the menu has understood.
+        if self.menu_open {
+            self.hint_left = self.hint_left.min(HINT_FADE);
+        }
+        self.hint_left -= seconds;
+        if self.hint_left > 0.0 {
+            let opacity = (self.hint_left / HINT_FADE).min(1.0);
+            stats::show_hints(&mut self.ui, size, opacity);
+        }
+        if self.menu_open {
+            let mut flying = self.player.is_none();
+            let action = menu::show(
+                &mut self.ui,
+                &mut self.config,
+                &mut flying,
+                (self.terrain.biomes(), [&self.presets, &self.own_presets]),
+                size,
+            );
+            if flying != self.player.is_none() {
+                self.toggle_flying();
+            }
+            match action {
+                Some(Action::GoToStart) => self.go_to([0, 0], None),
+                Some(Action::GoToBiome(biome)) => {
+                    let [x, _, z] = self.camera.voxel();
+                    self.go_to([x, z], Some(biome));
+                }
+                Some(Action::NewWorld) => {
+                    self.new_world()?;
+                }
+                Some(Action::ResetSettings) => self.reset_settings(),
+                Some(Action::ApplyPreset(i)) => {
+                    let mut presets = self.presets.iter().chain(&self.own_presets);
+                    if let Some(preset) = presets.nth(i) {
+                        preset.apply(&mut self.config);
+                    }
+                }
+                Some(Action::SavePreset) => {
+                    if let Err(e) = presets::save_own(&self.config) {
+                        error!("{e}");
+                    }
+                    self.own_presets = presets::load_own();
+                }
+                None => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn toggle_flying(&mut self) {
+        self.player = match self.player {
+            Some(_) => None,
+            None => Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config, &self.terrain),
+            )),
+        };
+    }
+
+    /// Moves to a good spot close to a place, or to the closest one in a biome.
+    fn go_to(&mut self, from: [i32; 2], biome: Option<usize>) {
+        let fov = self.camera.fov;
+        self.camera = starting_camera(&self.terrain, from, biome);
+        self.camera.fov = fov;
+        self.velocity = Vec3::default();
+        self.mood = mood_at(&self.terrain, &self.camera, &self.config);
+        if self.coverage() < 1.0 {
+            self.loading = Some(0);
+            self.cover = 1.0;
+        }
+        if self.player.is_some() {
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config, &self.terrain),
+            ));
+        }
+    }
+
+    /// Builds the world anew from the settings, and from other biomes if there are any.
+    fn build_world(&mut self, biomes: Option<Vec<Biome>>) -> Result<(), String> {
+        let biomes = biomes.unwrap_or_else(|| self.terrain.biomes().to_vec());
+        let old = self.terrain.settings().scale;
+        self.terrain = Arc::new(Terrain::new(world_settings(&self.config), biomes));
+        let scale = self.terrain.settings().scale;
+        self.rebuild_in = None;
+        self.renderer.forget_world(scale);
+        // Stay at the same place, however many voxels away that is now.
+        let ratio = f64::from(old.parts()) / f64::from(scale.parts());
+        self.camera.position = self.camera.position.map(|p| p * ratio);
+        // The ground may be somewhere else now.
+        let [x, y, z] = self.camera.voxel();
+        let ground = self.terrain.height(x, z).max(0) + scale.size(10);
+        if y < ground || self.player.is_some() {
+            self.camera.position[1] = f64::from(ground);
+        }
+        if self.player.is_some() {
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config, &self.terrain),
+            ));
+        }
+        let focus = Focus {
+            position: self.camera.voxel(),
+            velocity: [0; 3],
+            at_once: true,
+            rings: rings_for(&self.config, self.terrain.settings().scale),
+        };
+        self.streamer = Streamer::new(self.terrain.clone(), focus);
+        Ok(())
+    }
+
+    /// Applies changed files and settings, and lets the mood follow the camera.
+    fn update_world(&mut self, seconds: f32) -> Result<(), String> {
+        let changes = self.assets.poll();
+        if let Some(materials) = changes.materials {
+            self.renderer.set_materials(&materials);
+        }
+        if let Some(presets) = changes.presets {
+            self.presets = presets;
+        }
+        if changes.biomes.is_some() {
+            self.build_world(changes.biomes)?;
+        }
+        if world_settings(&self.config) == *self.terrain.settings() {
+            self.rebuild_in = None;
+        } else {
+            // Wait until the slider is let go.
+            let dragging = self.input.buttons & 1 != 0;
+            let left = self.rebuild_in.unwrap_or(REBUILD_DELAY) - seconds;
+            self.rebuild_in = Some(if dragging { REBUILD_DELAY } else { left });
+            if left <= 0.0 && !dragging {
+                self.build_world(None)?;
+            }
+        }
+        let goal = mood_at(&self.terrain, &self.camera, &self.config);
+        let share = 1.0 - (-MOOD_SPEED * seconds).exp();
+        self.mood = self.mood.towards(&goal, share);
+        Ok(())
+    }
+
+    /// Resets what the menu shows. The window and the world stay.
+    fn reset_settings(&mut self) {
+        let Config {
+            width,
+            height,
+            seed,
+            ..
+        } = self.config;
+        self.config = Config {
+            width,
+            height,
+            seed,
+            ..Config::default()
+        };
+    }
+
+    /// Moves the camera. `forced` is a speed to fly forward at, whatever the keys say.
+    fn steer(&mut self, seconds: f32, forced: f32) {
+        if self.is_at_title() {
+            self.title_turn += seconds * TITLE_TURN;
+        }
+        if !self.is_playing() {
+            self.velocity = Vec3::default();
+            return;
+        }
+        if self.window.is_captured() {
+            let (x, y) = self.input.mouse_delta;
+            let speed = RADIANS_PER_POINT * self.config.mouse_speed;
+            let up = if self.config.mouse_inverted > 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            self.camera.turn(x as f32 * speed, y as f32 * speed * up);
+        }
+        let axis = |positive, negative| {
+            f32::from(self.input.held(positive)) - f32::from(self.input.held(negative))
+        };
+        if let Some(player) = &mut self.player {
+            // Looking up or down does not change the speed.
+            let (sin, cos) = self.camera.yaw.sin_cos();
+            let (ahead, aside) = (axis(key::W, key::S), axis(key::D, key::A));
+            let walk = vec3(sin * ahead + cos * aside, 0.0, sin * aside - cos * ahead);
+            let walk = walk.normalized();
+            let controls = Controls {
+                walk: [f64::from(walk.x), f64::from(walk.z)],
+                jump: self.input.held(key::SPACE),
+                // Nobody sprints backwards.
+                sprint: self.input.held(key::SHIFT) && ahead > 0.0,
+                sneak: self.input.held(key::C),
+            };
+            player.set_body(body(&self.config, &self.terrain));
+            let world = |at| self.renderer.voxel(at);
+            player.update(&world, controls, f64::from(seconds));
+            self.camera.position = player.eyes();
+            let [x, y, z] = player.velocity().map(|v| v as f32);
+            self.velocity = vec3(x, y, z);
+            return;
+        }
+        let direction = self.camera.forward() * axis(key::W, key::S)
+            + self.camera.right() * axis(key::D, key::A)
+            + vec3(0.0, 1.0, 0.0) * axis(key::SPACE, key::C);
+        let boost = if self.input.held(key::SHIFT) {
+            BOOST
+        } else {
+            1.0
+        };
+        let voxel = self.terrain.settings().scale.meters();
+        let wanted = direction.normalized() * (self.config.speed * boost / voxel)
+            + self.camera.forward() * (forced / voxel);
+        // Pick up speed and slow down over about a tenth of a second.
+        let share = 1.0 - (-seconds * 14.0).exp();
+        self.velocity += (wanted - self.velocity) * share;
+        // After a stall, do not leap ahead.
+        self.camera.move_by(self.velocity * seconds.min(0.1));
+    }
+
+    /// Renders to the window. Returns false if it is not visible. `seconds` is the time passed
+    /// since the last frame.
+    fn draw(&mut self, seconds: f32) -> Result<bool, String> {
+        self.renderer.reload_shaders();
+        let (width, height, scale) = self.window.pixel_size();
+        self.surface.resize(width, height, scale);
+
+        if !self.window.is_on_screen() {
+            return Ok(false);
+        }
+        let Some(drawable) = self.surface.next_drawable() else {
+            return Ok(false);
+        };
+        self.build_interface((width, height), scale as f32, seconds)?;
+        self.update_world(seconds)?;
+        self.camera.fov = self.config.fov.to_radians();
+        if self.screen != Screen::Pause {
+            self.renderer.blow(seconds, &self.config);
+        }
+
+        stream(
+            &mut self.renderer,
+            &self.streamer,
+            &self.camera,
+            self.velocity,
+            self.loading.is_some(),
+            (&self.config, self.terrain.settings().scale),
+        );
+        let view = self.view();
+        let lighting = Lighting::from_config(&self.config);
+        let mut commands = self.queue.new_commands();
+        let target = drawable.texture();
+        let unused = self.renderer.draw(
+            &mut commands,
+            (&self.config, &self.mood),
+            lighting,
+            &view,
+            &target,
+        );
+        self.streamer.release(unused);
+        self.ui.render(&mut commands, &target);
+        commands.present(drawable);
+        self.in_flight.push_back(commands.commit());
+
+        if self.input.pressed(key::P) {
+            let image = self
+                .device
+                .new_readable_texture(width as usize, height as usize);
+            let mut commands = self.queue.new_commands();
+            let unused = self.renderer.draw(
+                &mut commands,
+                (&self.config, &self.mood),
+                lighting,
+                &view,
+                &image,
+            );
+            self.streamer.release(unused);
+            commands.commit().wait()?;
+            if let Err(e) = save(&image, &screenshot_path()) {
+                error!("screenshot failed: {e}");
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// The player's body according to the settings.
+fn body(config: &Config, terrain: &Terrain) -> Body {
+    Body::new(
+        config.player_height,
+        config.player_pace,
+        config.player_jump,
+        config.player_gravity,
+        terrain.settings().scale,
+    )
+}
+
+/// Repeats an arrow key that is held.
+#[derive(Default)]
+struct Repeat {
+    /// Seconds until the next step.
+    wait: f32,
+}
+
+impl Repeat {
+    const DELAY: f32 = 0.35;
+    const INTERVAL: f32 = 0.03;
+
+    /// Returns the direction if it is time for another step, and otherwise 0.
+    fn advance(&mut self, input: &Input, seconds: f32) -> i32 {
+        let direction = i32::from(input.held(key::RIGHT)) - i32::from(input.held(key::LEFT));
+        if direction == 0 || input.pressed(key::RIGHT) || input.pressed(key::LEFT) {
+            self.wait = Self::DELAY;
+            return 0;
+        }
+        self.wait -= seconds;
+        if self.wait > 0.0 {
+            return 0;
+        }
+        self.wait = Self::INTERVAL;
+        direction
+    }
+}
+
+fn describe_resolution(width: u32, height: u32, config: &Config) -> String {
+    let scale = config.render_scale * 100.0;
+    format!("{width} × {height} Pixel, {scale:.0} % berechnet")
+}
+
+fn describe_position(terrain: &Terrain, camera: &Camera) -> String {
+    let [x, _, z] = camera.voxel();
+    let biome = &terrain.biome_at(x, z).name;
+    let [x, y, z] = camera
+        .position
+        .map(|p| p * f64::from(terrain.settings().scale.meters()));
+    format!("{biome}   x {x:.0}  z {z:.0}  Höhe {y:.0} m")
+}
+
+fn screenshot_path() -> PathBuf {
+    let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let seconds = time.map_or(0, |t| t.as_secs());
+    format!("screenshot-{seconds}.png").into()
+}

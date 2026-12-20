@@ -3,69 +3,78 @@
 version = 4
 
 [[package]]
-name = "bs-app"
-version = "0.1.0"
+name = "brick-app"
+version = "0.9.0"
 dependencies = [
- "bs-core",
- "bs-gen",
- "bs-gpu",
- "bs-render",
- "bs-sys",
- "bs-ui",
- "bs-world",
+ "brick-core",
+ "brick-gen",
+ "brick-gpu",
+ "brick-render",
+ "brick-sys",
+ "brick-ui",
+ "brick-world",
 ]
 
 [[package]]
-name = "bs-bench"
-version = "0.1.0"
+name = "brick-bench"
+version = "0.3.0"
 
 [[package]]
-name = "bs-core"
-version = "0.1.0"
+name = "brick-core"
+version = "0.8.0"
 
 [[package]]
-name = "bs-gen"
-version = "0.1.0"
+name = "brick-gen"
+version = "0.7.0"
 dependencies = [
- "bs-core",
- "bs-world",
+ "brick-core",
+ "brick-plants",
+ "brick-world",
 ]
 
 [[package]]
-name = "bs-gpu"
-version = "0.1.0"
+name = "brick-gpu"
+version = "0.5.0"
 dependencies = [
- "bs-core",
- "bs-sys",
+ "brick-core",
+ "brick-sys",
 ]
 
 [[package]]
-name = "bs-render"
+name = "brick-plants"
 version = "0.1.0"
 dependencies = [
- "bs-core",
- "bs-gen",
- "bs-gpu",
- "bs-sys",
- "bs-world",
+ "brick-world",
 ]
 
 [[package]]
-name = "bs-sys"
-version = "0.1.0"
-
-[[package]]
-name = "bs-ui"
-version = "0.1.0"
+name = "brick-render"
+version = "0.9.0"
 dependencies = [
- "bs-core",
- "bs-gpu",
- "bs-sys",
+ "brick-core",
+ "brick-gen",
+ "brick-gpu",
+ "brick-plants",
+ "brick-sys",
+ "brick-world",
 ]
 
 [[package]]
-name = "bs-world"
-version = "0.1.0"
+name = "brick-sys"
+version = "0.5.0"
+
+[[package]]
+name = "brick-ui"
+version = "0.4.0"
 dependencies = [
- "bs-core",
+ "brick-core",
+ "brick-gpu",
+ "brick-sys",
+]
+
+[[package]]
+name = "brick-world"
+version = "0.5.0"
+dependencies = [
+ "brick-core",
 ]

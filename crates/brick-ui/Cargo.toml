@@ -1,0 +1,11 @@
+[package]
+name = "brick-ui"
+version = "0.4.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+brick-core.workspace = true
+brick-gpu.workspace = true
+brick-sys.workspace = true

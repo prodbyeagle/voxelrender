@@ -15,19 +15,20 @@ cargo run --release
 | Space, Shift, C | Jump, sprint, sneak |
 | G | Switch between walking and flying, with Space, C and Shift for up, down and fast |
 | Esc | Pause, with settings and the way out |
-| Tab | Debug menu: travel to biomes, time of day, weather, shape of the world |
+| Tab | Debug menu: travel to biomes, presets, time of day, weather, shape of the world. Presets saved there go to `presets.cfg` |
 | F | Full screen |
 | H | Toggle the statistics |
 | P | Save a screenshot |
 
-Settings are saved to `brickstorm.cfg` when a menu closes. For the highest frame rate, choose the quality Niedrig and turn VSync off. Shaders in `crates/bs-render/shaders` reload as you save them.
+Settings are saved to `brickstorm.cfg` when a menu closes. For the highest frame rate, choose the quality Niedrig and turn VSync off. Shaders in `crates/brick-render/shaders` reload as you save them.
 
-The look of the world is in two files, which the running game picks up as you save them:
+The look of the world is in these files, which the running game picks up as you save them:
 
 | File | Contents |
 |---|---|
 | `assets/materials.cfg` | Color, glow and reflection of every material |
 | `assets/biomes.cfg` | Climate, ground, trees, plants, sky and mood of every biome |
+| `assets/presets.cfg` | Presets in the debug menu |
 
 Run `scripts/check.sh` before committing.
 

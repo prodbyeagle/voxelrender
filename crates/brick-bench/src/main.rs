@@ -1,0 +1,181 @@
+//! Compares the speed of the working tree with a commit.
+//!
+//! Renders fixed views with both versions, taking turns, because the GPU's clock drifts too much
+//! to compare runs from different times. Fails if any view got slower by more than the limit.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+
+const USAGE: &str = "usage: cargo run --release -p brick-bench -- [options] [-- GAME OPTIONS]
+  --base REF    commit to compare with (default HEAD)
+  --rounds N    how often both versions render each view (default 5)
+  --view NAME   measure only this view";
+
+/// Slower than this, in percent, counts as a regression.
+const LIMIT: f64 = 3.0;
+
+/// Names of views, and the options that show them.
+const VIEWS: &[(&str, &[&str])] = &[
+    ("meadow", &[]),
+    ("forest", &["--biome", "wald"]),
+    ("taiga", &["--biome", "taiga"]),
+    ("magic", &["--biome", "zauber"]),
+    ("cave", &["--camera", "100,-150,-248,90,0"]),
+    ("high", &["--biome", "wald", "--above", "900"]),
+    ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
+];
+
+struct Args {
+    base: String,
+    rounds: usize,
+    view: Option<String>,
+    /// Passed on to both versions of the game.
+    game: Vec<String>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut parsed = Args {
+        base: "HEAD".into(),
+        rounds: 5,
+        view: None,
+        game: Vec::new(),
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        let mut value = || args.next().ok_or(format!("{arg} needs a value"));
+        match arg.as_str() {
+            "--base" => parsed.base = value()?,
+            "--rounds" => {
+                let rounds = value()?.parse().ok().filter(|n| *n > 0);
+                parsed.rounds = rounds.ok_or("--rounds needs a number above 0")?;
+            }
+            "--view" => parsed.view = Some(value()?),
+            "--" => parsed.game.extend(args.by_ref()),
+            _ => return Err(format!("unknown argument `{arg}`")),
+        }
+    }
+    if let Some(view) = &parsed.view
+        && !VIEWS.iter().any(|(name, _)| name == view)
+    {
+        return Err(format!("unknown view `{view}`"));
+    }
+    Ok(parsed)
+}
+
+fn main() -> ExitCode {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(e) => {
+            eprintln!("{e}\n{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match compare(&args) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+/// Returns whether no view got too slow.
+fn compare(args: &Args) -> Result<bool, String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let scratch = root.join("target/bench");
+    let old = build_commit(&root, &scratch, &args.base)?;
+    let new = build(&root, &root.join("target"))?;
+
+    // An empty directory, so that nobody's settings apply.
+    let empty = scratch.join("run");
+    std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
+    println!("GPU time per frame in ms, best of {} rounds", args.rounds);
+    println!("{:<8} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
+    let mut fast_enough = true;
+    let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
+    for (name, view) in VIEWS.iter().filter(|(name, _)| chosen(name)) {
+        let (mut a, mut b) = (f64::INFINITY, f64::INFINITY);
+        for round in 0..args.rounds {
+            // Take turns in going first, too.
+            let measure = |game| measure(game, &empty, view, &args.game);
+            let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
+            for version in order {
+                // The fastest run is the one that other apps disturbed least.
+                if version == 0 {
+                    a = a.min(measure(&old)?);
+                } else {
+                    b = b.min(measure(&new)?);
+                }
+            }
+        }
+        let change = (b / a - 1.0) * 100.0;
+        let note = if change > LIMIT { "  too slow" } else { "" };
+        fast_enough &= change <= LIMIT;
+        println!("{name:<8} {a:>8.2} {b:>8.2} {change:>+7.1}%{note}");
+    }
+    Ok(fast_enough)
+}
+
+/// Checks a commit out next to the working tree, builds it, and returns the game's path.
+fn build_commit(root: &Path, scratch: &Path, commit: &str) -> Result<PathBuf, String> {
+    let tree = scratch.join("tree");
+    let git = |directory: &Path, args: &[&str]| {
+        let mut command = Command::new("git");
+        command.current_dir(directory).args(args);
+        run(&mut command)
+    };
+    let hash = git(
+        root,
+        &["rev-parse", "--verify", &format!("{commit}^{{commit}}")],
+    )?;
+    if tree.exists() {
+        git(&tree, &["checkout", "--quiet", "--detach", hash.trim()])?;
+    } else {
+        let path = tree.to_str().ok_or("path is not valid UTF-8")?;
+        git(root, &["worktree", "prune"])?;
+        git(
+            root,
+            &["worktree", "add", "--quiet", "--detach", path, hash.trim()],
+        )?;
+    }
+    build(&tree, &scratch.join("target"))
+}
+
+fn build(tree: &Path, target: &Path) -> Result<PathBuf, String> {
+    let mut command = Command::new("cargo");
+    command
+        .current_dir(tree)
+        .args(["build", "--release", "--quiet", "--bin", "brickstorm"])
+        .env("CARGO_TARGET_DIR", target);
+    run(&mut command)?;
+    Ok(target.join("release/brickstorm"))
+}
+
+/// Renders a view and returns the median GPU time.
+fn measure(game: &Path, directory: &Path, view: &[&str], extra: &[String]) -> Result<f64, String> {
+    let mut command = Command::new(game);
+    command
+        .current_dir(directory)
+        .args(["--screenshot", "frame.png", "--size", "2560x1440"])
+        .args(["--frames", "120"])
+        .args(view)
+        .args(extra)
+        .stderr(Stdio::piped());
+    let output = command.output().map_err(|e| e.to_string())?;
+    let log = String::from_utf8_lossy(&output.stderr);
+    log.lines()
+        .find_map(|line| line.split_once("gpu: ")?.1.split_once("p50 "))
+        .and_then(|(_, rest)| rest.split(',').next()?.trim().parse().ok())
+        .ok_or_else(|| format!("no GPU time in the output of {}:\n{log}", game.display()))
+}
+
+/// Runs a command and returns what it prints.
+fn run(command: &mut Command) -> Result<String, String> {
+    let output = command.output().map_err(|e| format!("{command:?}: {e}"))?;
+    if !output.status.success() {
+        let log = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("{command:?} failed:\n{log}"));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}

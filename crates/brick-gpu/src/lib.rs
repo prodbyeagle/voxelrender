@@ -1,0 +1,645 @@
+//! A safe wrapper over the parts of Metal the engine uses.
+//!
+//! Methods that receive autoreleased objects expect an [`AutoreleasePool`](brick_sys::AutoreleasePool)
+//! to be active, normally the one around each frame.
+
+use brick_core::{Pod, bytes_of};
+use brick_sys::ffi::{self, Region, Size};
+use brick_sys::{Id, Obj, class, msg, nsstring, sel, string_from};
+use std::ptr::null_mut;
+
+const STORAGE_MODE_SHARED: usize = 0;
+const STORAGE_MODE_PRIVATE: usize = 2;
+/// Shader reads and writes, and render target, which MetalFX needs.
+const USAGE_ALL: usize = 7;
+const LOAD_ACTION_LOAD: usize = 1;
+const STORE_ACTION_STORE: usize = 1;
+const BLEND_ONE_MINUS_SOURCE_ALPHA: usize = 5;
+const PRIMITIVE_TRIANGLE_STRIP: usize = 4;
+/// Edge length of the tiles that images are computed in, in pixels.
+const TILE: usize = 8;
+const MATH_MODE_SAFE: isize = 0;
+const MATH_MODE_FAST: isize = 2;
+const STATUS_COMPLETED: usize = 4;
+const STATUS_ERROR: usize = 5;
+
+/// Values are from `MTLPixelFormat`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[repr(usize)]
+pub enum Format {
+    R8 = 10,
+    R32Float = 55,
+    Rg16Float = 65,
+    Rgba8 = 70,
+    Bgra8 = 80,
+    Rg32Uint = 103,
+    Rgba16Float = 115,
+    Rgba32Float = 125,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Math {
+    Fast,
+    /// Follows IEEE rules, for comparing results with the CPU.
+    Safe,
+}
+
+#[derive(Clone)]
+pub struct Device(Obj);
+
+impl Device {
+    pub fn system_default() -> Option<Self> {
+        unsafe { Obj::from_owned(ffi::MTLCreateSystemDefaultDevice()).map(Self) }
+    }
+
+    pub fn name(&self) -> String {
+        unsafe { string_from(msg![self.0.id(), sel::name(); Id]) }
+    }
+
+    pub fn supports_raytracing(&self) -> bool {
+        unsafe { msg![self.0.id(), sel::supports_raytracing(); bool] }
+    }
+
+    pub fn new_queue(&self) -> Queue {
+        unsafe {
+            let queue = msg![self.0.id(), sel::new_command_queue(); Id];
+            Queue(Obj::from_owned(queue).expect("Metal command queue creation failed"))
+        }
+    }
+
+    /// Compiles Metal Shading Language source. The error holds the compiler's messages.
+    pub fn compile(&self, source: &str, math: Math) -> Result<Library, String> {
+        let source = nsstring(source);
+        let mut error: Id = null_mut();
+        unsafe {
+            let options = Obj::from_owned(msg![class(c"MTLCompileOptions"), sel::new(); Id])
+                .expect("no compile options");
+            let mode = match math {
+                Math::Fast => MATH_MODE_FAST,
+                Math::Safe => MATH_MODE_SAFE,
+            };
+            msg![options.id(), sel::set_math_mode(), mode => isize; ()];
+            let library = msg![self.0.id(), sel::new_library_with_source(), source.id() => Id,
+                options.id() => Id, &mut error => *mut Id; Id];
+            match Obj::from_owned(library) {
+                Some(library) => Ok(Library {
+                    library,
+                    device: self.clone(),
+                }),
+                None => Err(describe(error)),
+            }
+        }
+    }
+
+    /// Creates a buffer holding a copy of `values`. CPU and GPU share its memory.
+    pub fn new_buffer<T: Pod>(&self, values: &[T]) -> Buffer {
+        let bytes = bytes_of(values);
+        // Metal rejects empty buffers.
+        let bytes = if bytes.is_empty() { &[0; 16] } else { bytes };
+        unsafe {
+            let buffer = msg![self.0.id(), sel::new_buffer_with_bytes(), bytes.as_ptr() => *const u8,
+                bytes.len() => usize, 0 => usize; Id];
+            Buffer {
+                obj: Obj::from_owned(buffer).expect("out of GPU memory"),
+                length: bytes.len(),
+            }
+        }
+    }
+
+    pub fn new_zeroed_buffer(&self, length: usize) -> Buffer {
+        unsafe {
+            let buffer = msg![self.0.id(), sel::new_buffer_with_length(), length => usize,
+                0 => usize; Id];
+            Buffer {
+                obj: Obj::from_owned(buffer).expect("out of GPU memory"),
+                length,
+            }
+        }
+    }
+
+    /// Creates a texture only the GPU can access.
+    pub fn new_texture(&self, format: Format, width: usize, height: usize) -> Texture {
+        self.texture(format, width, height, STORAGE_MODE_PRIVATE)
+    }
+
+    /// Creates an RGBA8 texture that [`Texture::read`] works on.
+    pub fn new_readable_texture(&self, width: usize, height: usize) -> Texture {
+        self.texture(Format::Rgba8, width, height, STORAGE_MODE_SHARED)
+    }
+
+    /// Creates an [`Format::R8`] texture holding `pixels`, one byte each, row by row.
+    pub fn new_mask(&self, width: usize, pixels: &[u8]) -> Texture {
+        let height = pixels.len() / width;
+        assert_eq!(pixels.len(), width * height);
+        let texture = self.texture(Format::R8, width, height, STORAGE_MODE_SHARED);
+        let region = Region {
+            origin: [0; 3],
+            size: [width, height, 1],
+        };
+        unsafe {
+            msg![texture.0.id(), sel::replace_region(), region => Region, 0 => usize,
+                pixels.as_ptr() => *const u8, width => usize; ()];
+        }
+        texture
+    }
+
+    fn texture(&self, format: Format, width: usize, height: usize, storage: usize) -> Texture {
+        unsafe {
+            let descriptor = msg![class(c"MTLTextureDescriptor"), sel::texture_2d_descriptor(),
+                format as usize => usize, width => usize, height => usize, false => bool; Id];
+            msg![descriptor, sel::set_storage_mode(), storage => usize; ()];
+            msg![descriptor, sel::set_usage(), USAGE_ALL => usize; ()];
+            let texture = msg![self.0.id(), sel::new_texture(), descriptor => Id; Id];
+            Texture(Obj::from_owned(texture).expect("out of GPU memory"))
+        }
+    }
+}
+
+unsafe fn describe(error: Id) -> String {
+    if error.is_null() {
+        return "unknown Metal error".into();
+    }
+    unsafe { string_from(msg![error, sel::localized_description(); Id]) }
+}
+
+pub struct Library {
+    library: Obj,
+    device: Device,
+}
+
+impl Library {
+    fn function(&self, name: &str) -> Result<Obj, String> {
+        unsafe {
+            let found = msg![self.library.id(), sel::new_function_with_name(),
+                nsstring(name).id() => Id; Id];
+            Obj::from_owned(found).ok_or_else(|| format!("no shader function `{name}`"))
+        }
+    }
+
+    /// Builds a pipeline that draws shapes over an image of the given format. Colors must be
+    /// multiplied by their alpha.
+    pub fn draw_pipeline(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        format: Format,
+    ) -> Result<DrawPipeline, String> {
+        let (vertex, fragment) = (self.function(vertex)?, self.function(fragment)?);
+        let mut error: Id = null_mut();
+        unsafe {
+            let descriptor =
+                Obj::from_owned(msg![class(c"MTLRenderPipelineDescriptor"), sel::new(); Id])
+                    .expect("no pipeline descriptor");
+            let id = descriptor.id();
+            msg![id, sel::set_vertex_function(), vertex.id() => Id; ()];
+            msg![id, sel::set_fragment_function(), fragment.id() => Id; ()];
+            let attachments = msg![id, sel::color_attachments(); Id];
+            let target = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
+            msg![target, sel::set_pixel_format(), format as usize => usize; ()];
+            msg![target, sel::set_blending_enabled(), true => bool; ()];
+            // The source factors are one by default.
+            msg![target, sel::set_destination_rgb_blend_factor(),
+                BLEND_ONE_MINUS_SOURCE_ALPHA => usize; ()];
+            msg![target, sel::set_destination_alpha_blend_factor(),
+                BLEND_ONE_MINUS_SOURCE_ALPHA => usize; ()];
+            let pipeline = msg![self.device.0.id(), sel::new_render_pipeline(), id => Id,
+                &mut error => *mut Id; Id];
+            Obj::from_owned(pipeline)
+                .map(DrawPipeline)
+                .ok_or_else(|| describe(error))
+        }
+    }
+
+    /// Builds the pipeline for one `kernel` function.
+    pub fn pipeline(&self, function: &str) -> Result<Pipeline, String> {
+        let mut error: Id = null_mut();
+        let found = self.function(function)?;
+        unsafe {
+            let pipeline = msg![self.device.0.id(), sel::new_compute_pipeline(),
+                found.id() => Id, &mut error => *mut Id; Id];
+            let pipeline = Obj::from_owned(pipeline)
+                .ok_or_else(|| format!("`{function}`: {}", describe(error)))?;
+            let threads = msg![pipeline.id(), sel::max_threads_per_group(); usize];
+            Ok(Pipeline {
+                name: function.into(),
+                pipeline,
+                threads,
+                tile: TILE,
+            })
+        }
+    }
+}
+
+pub struct Pipeline {
+    name: String,
+    pipeline: Obj,
+    /// Most threads that one group may have.
+    threads: usize,
+    /// Edge length of the tiles of pixels that groups work on.
+    tile: usize,
+}
+
+impl Pipeline {
+    /// Uses larger tiles than usual, for kernels whose threads share their work.
+    pub fn with_tiles(mut self, tile: usize) -> Result<Self, String> {
+        if tile * tile > self.threads {
+            return Err(format!("`{}` has too few threads for tiles", self.name));
+        }
+        self.tile = tile;
+        Ok(self)
+    }
+}
+
+/// Draws shapes over an image. See [`Library::draw_pipeline`].
+pub struct DrawPipeline(Obj);
+
+pub struct Buffer {
+    obj: Obj,
+    length: usize,
+}
+
+impl Buffer {
+    pub fn byte_length(&self) -> usize {
+        self.length
+    }
+
+    /// Overwrites part of the contents, starting at the `offset`th value. The GPU must not be
+    /// using that part.
+    pub fn write<T: Pod>(&self, offset: usize, values: &[T]) {
+        let end = (offset + values.len()) * size_of::<T>();
+        assert!(end <= self.length, "write past the end of a buffer");
+        unsafe {
+            let contents = msg![self.obj.id(), sel::contents(); *mut T];
+            std::ptr::copy_nonoverlapping(values.as_ptr(), contents.add(offset), values.len());
+        }
+    }
+
+    /// Reads the `index`th value. The GPU must not be writing it.
+    pub fn read_at<T: Pod>(&self, index: usize) -> T {
+        assert!(
+            (index + 1) * size_of::<T>() <= self.length,
+            "read past the end of a buffer"
+        );
+        unsafe {
+            let contents = msg![self.obj.id(), sel::contents(); *const T];
+            contents.add(index).read()
+        }
+    }
+
+    /// Copies the contents out. The GPU must be done writing them.
+    pub fn read<T: Pod>(&self) -> Vec<T> {
+        let mut values = Vec::with_capacity(self.length / size_of::<T>());
+        unsafe {
+            let contents = msg![self.obj.id(), sel::contents(); *const T];
+            std::ptr::copy_nonoverlapping(contents, values.as_mut_ptr(), values.capacity());
+            values.set_len(self.length / size_of::<T>());
+        }
+        values
+    }
+}
+
+#[derive(Clone)]
+pub struct Texture(Obj);
+
+impl Texture {
+    pub fn size(&self) -> (usize, usize) {
+        unsafe {
+            (
+                msg![self.0.id(), sel::texture_width(); usize],
+                msg![self.0.id(), sel::texture_height(); usize],
+            )
+        }
+    }
+
+    /// The `MTLPixelFormat`. May be one that [`Format`] does not list.
+    pub fn format(&self) -> usize {
+        unsafe { msg![self.0.id(), sel::pixel_format(); usize] }
+    }
+
+    /// Copies the pixels out, row by row. Only for textures from
+    /// [`Device::new_readable_texture`], and the GPU must be done writing them.
+    pub fn read(&self) -> Vec<[u8; 4]> {
+        let (width, height) = self.size();
+        let mut pixels = vec![[0u8; 4]; width * height];
+        let region = Region {
+            origin: [0; 3],
+            size: [width, height, 1],
+        };
+        unsafe {
+            msg![self.0.id(), sel::get_bytes(), pixels.as_mut_ptr() => *mut [u8; 4],
+                width * 4 => usize, region => Region, 0 => usize; ()];
+        }
+        pixels
+    }
+}
+
+pub struct Queue(Obj);
+
+impl Queue {
+    pub fn new_commands(&self) -> Commands {
+        unsafe {
+            let buffer = msg![self.0.id(), sel::command_buffer(); Id];
+            Commands {
+                buffer: Obj::retain(buffer).expect("Metal command buffer creation failed"),
+                encoder: None,
+                profile: None,
+            }
+        }
+    }
+
+    /// Like [`Queue::new_commands`], but runs every dispatch on its own and measures it. Slow.
+    pub fn new_profiled_commands(&self) -> Commands {
+        Commands {
+            profile: Some((Queue(self.0.clone()), Vec::new())),
+            ..self.new_commands()
+        }
+    }
+}
+
+/// A command buffer that is still being recorded.
+pub struct Commands {
+    buffer: Obj,
+    /// Takes dispatches. Consecutive ones share it, as starting a new one takes time.
+    encoder: Option<Obj>,
+    profile: Option<(Queue, Vec<(String, f64)>)>,
+}
+
+impl Commands {
+    /// Runs a pipeline once per pixel of a `size` grid. Buffers, then `constants`, are bound at
+    /// consecutive buffer indices from 0; textures at texture indices from 0.
+    ///
+    /// Dispatches run in order: Metal tracks what each one reads and writes.
+    pub fn dispatch<T: Pod>(
+        &mut self,
+        pipeline: &Pipeline,
+        size: (usize, usize),
+        buffers: &[&Buffer],
+        textures: &[&Texture],
+        constants: &T,
+    ) {
+        // Threads of a group run in step. Compact tiles of pixels do similar work, so that few of
+        // them have to wait for others.
+        let group = match size {
+            (_, 1) => [pipeline.threads, 1, 1],
+            _ => [
+                pipeline.tile,
+                pipeline.tile.min(pipeline.threads / pipeline.tile),
+                1,
+            ],
+        };
+        unsafe {
+            let encoder = self.encoder.get_or_insert_with(|| {
+                let encoder = msg![self.buffer.id(), sel::compute_command_encoder(); Id];
+                Obj::retain(encoder).expect("no compute encoder")
+            });
+            let encoder = encoder.id();
+            msg![encoder, sel::set_pipeline(), pipeline.pipeline.id() => Id; ()];
+            for (i, buffer) in buffers.iter().enumerate() {
+                msg![encoder, sel::set_buffer(), buffer.obj.id() => Id, 0 => usize, i => usize; ()];
+            }
+            let bytes = bytes_of(std::slice::from_ref(constants));
+            assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
+            msg![encoder, sel::set_bytes(), bytes.as_ptr() => *const u8, bytes.len() => usize,
+                buffers.len() => usize; ()];
+            for (i, texture) in textures.iter().enumerate() {
+                msg![encoder, sel::set_texture(), texture.0.id() => Id, i => usize; ()];
+            }
+            msg![encoder, sel::dispatch_threads(), [size.0, size.1, 1] => [usize; 3],
+                group => [usize; 3]; ()];
+        }
+        self.measure(&pipeline.name);
+    }
+
+    /// Must come before anything that is not a dispatch.
+    fn end_dispatches(&mut self) {
+        if let Some(encoder) = self.encoder.take() {
+            unsafe { msg![encoder.id(), sel::end_encoding(); ()] }
+        }
+    }
+
+    /// Draws one rectangle (a strip of four vertices) per instance over `target`. The vertex
+    /// shader gets `instances` at buffer index 0 and `constants` at 1, the fragment shader
+    /// `texture` at index 0.
+    pub fn draw<I: Pod, T: Pod>(
+        &mut self,
+        pipeline: &DrawPipeline,
+        target: &Texture,
+        instances: &[I],
+        texture: &Texture,
+        constants: &T,
+        device: &Device,
+    ) {
+        if instances.is_empty() {
+            return;
+        }
+        self.end_dispatches();
+        let buffer = device.new_buffer(instances);
+        let bytes = bytes_of(std::slice::from_ref(constants));
+        unsafe {
+            let pass = msg![class(c"MTLRenderPassDescriptor"), sel::render_pass_descriptor(); Id];
+            let attachments = msg![pass, sel::color_attachments(); Id];
+            let color = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
+            msg![color, sel::set_attachment_texture(), target.0.id() => Id; ()];
+            msg![color, sel::set_load_action(), LOAD_ACTION_LOAD => usize; ()];
+            msg![color, sel::set_store_action(), STORE_ACTION_STORE => usize; ()];
+            let encoder = msg![self.buffer.id(), sel::render_command_encoder(), pass => Id; Id];
+            msg![encoder, sel::set_render_pipeline(), pipeline.0.id() => Id; ()];
+            msg![encoder, sel::set_vertex_buffer(), buffer.obj.id() => Id, 0 => usize,
+                0 => usize; ()];
+            msg![encoder, sel::set_vertex_bytes(), bytes.as_ptr() => *const u8,
+                bytes.len() => usize, 1 => usize; ()];
+            msg![encoder, sel::set_fragment_texture(), texture.0.id() => Id, 0 => usize; ()];
+            msg![encoder, sel::draw_primitives(), PRIMITIVE_TRIANGLE_STRIP => usize, 0 => usize,
+                4 => usize, instances.len() => usize; ()];
+            msg![encoder, sel::end_encoding(); ()];
+        }
+        self.measure("draw");
+    }
+
+    /// When profiling, runs what was recorded since the last call and notes the time it took.
+    fn measure(&mut self, name: &str) {
+        if self.profile.is_some() {
+            self.end_dispatches();
+        }
+        if let Some((queue, times)) = &mut self.profile {
+            let next = queue.new_commands().buffer;
+            let done = std::mem::replace(&mut self.buffer, next);
+            unsafe { msg![done.id(), sel::commit(); ()] };
+            let ms = Submission(done).wait().unwrap_or(f64::NAN);
+            times.push((name.into(), ms));
+        }
+    }
+
+    /// GPU time of every dispatch so far, in milliseconds. Empty unless profiled.
+    pub fn times(&self) -> &[(String, f64)] {
+        self.profile.as_ref().map_or(&[], |(_, times)| times)
+    }
+
+    /// Shows the drawable once these commands have finished.
+    pub fn present(&mut self, drawable: Drawable) {
+        self.end_dispatches();
+        unsafe { msg![self.buffer.id(), sel::present_drawable(), drawable.0.id() => Id; ()] }
+    }
+
+    pub fn commit(mut self) -> Submission {
+        self.end_dispatches();
+        unsafe { msg![self.buffer.id(), sel::commit(); ()] };
+        Submission(self.buffer)
+    }
+}
+
+/// MetalFX temporal upscaling: turns a series of small, slightly shifted images into a large,
+/// smooth one.
+pub struct Upscaler(Obj);
+
+/// What the upscaler needs to know about a frame.
+pub struct UpscalerInput<'a> {
+    /// Linear color, [`Format::Rgba16Float`].
+    pub color: &'a Texture,
+    /// [`Format::R32Float`], 1 near the camera and 0 infinitely far away.
+    pub depth: &'a Texture,
+    /// [`Format::Rg16Float`]: where each pixel was in the last frame, relative to where it is.
+    pub motion: &'a Texture,
+    /// How far this frame is shifted, in pixels.
+    pub jitter: [f32; 2],
+    /// Whether to forget all past frames.
+    pub reset: bool,
+}
+
+impl Upscaler {
+    /// Returns `None` if the GPU or the sizes are not supported.
+    pub fn new(device: &Device, input: (usize, usize), output: (usize, usize)) -> Option<Self> {
+        unsafe {
+            let class = class(c"MTLFXTemporalScalerDescriptor");
+            if !msg![class, sel::supports_device(), device.0.id() => Id; bool] {
+                return None;
+            }
+            let descriptor = Obj::from_owned(msg![class, sel::new(); Id])?;
+            let id = descriptor.id();
+            msg![id, sel::set_color_texture_format(), Format::Rgba16Float as usize => usize; ()];
+            msg![id, sel::set_depth_texture_format(), Format::R32Float as usize => usize; ()];
+            msg![id, sel::set_motion_texture_format(), Format::Rg16Float as usize => usize; ()];
+            msg![id, sel::set_output_texture_format(), Format::Rgba16Float as usize => usize; ()];
+            msg![id, sel::set_input_width(), input.0 => usize; ()];
+            msg![id, sel::set_input_height(), input.1 => usize; ()];
+            msg![id, sel::set_output_width(), output.0 => usize; ()];
+            msg![id, sel::set_output_height(), output.1 => usize; ()];
+            msg![id, sel::set_auto_exposure_enabled(), true => bool; ()];
+            let scaler = msg![id, sel::new_temporal_scaler(), device.0.id() => Id; Id];
+            let scaler = Obj::from_owned(scaler)?;
+            msg![scaler.id(), sel::set_depth_reversed(), true => bool; ()];
+            Some(Self(scaler))
+        }
+    }
+
+    /// Records the upscaling. `output` must be [`Format::Rgba16Float`].
+    pub fn encode(&self, commands: &mut Commands, input: &UpscalerInput, output: &Texture) {
+        commands.end_dispatches();
+        let id = self.0.id();
+        unsafe {
+            msg![id, sel::set_color_texture(), input.color.0.id() => Id; ()];
+            msg![id, sel::set_depth_texture(), input.depth.0.id() => Id; ()];
+            msg![id, sel::set_motion_texture(), input.motion.0.id() => Id; ()];
+            msg![id, sel::set_output_texture(), output.0.id() => Id; ()];
+            // MetalFX wants the way back to the unshifted image.
+            msg![id, sel::set_jitter_offset_x(), -input.jitter[0] => f32; ()];
+            msg![id, sel::set_jitter_offset_y(), -input.jitter[1] => f32; ()];
+            msg![id, sel::set_reset(), input.reset => bool; ()];
+            msg![id, sel::encode_to_command_buffer(), commands.buffer.id() => Id; ()];
+        }
+        commands.measure("metalfx");
+    }
+}
+
+/// Commands the GPU has been given.
+pub struct Submission(Obj);
+
+impl Submission {
+    /// `None` while running, then the GPU time in milliseconds or Metal's error message.
+    pub fn poll(&self) -> Option<Result<f64, String>> {
+        let id = self.0.id();
+        unsafe {
+            match msg![id, sel::status(); usize] {
+                STATUS_COMPLETED => {
+                    let start = msg![id, sel::gpu_start_time(); f64];
+                    let end = msg![id, sel::gpu_end_time(); f64];
+                    Some(Ok((end - start) * 1000.0))
+                }
+                STATUS_ERROR => Some(Err(describe(msg![id, sel::error(); Id]))),
+                _ => None,
+            }
+        }
+    }
+
+    /// Blocks until the GPU is done.
+    pub fn wait(&self) -> Result<f64, String> {
+        unsafe { msg![self.0.id(), sel::wait_until_completed(); ()] };
+        self.poll()
+            .expect("command buffer still running after waiting for it")
+    }
+}
+
+/// A `CAMetalLayer`: the swapchain behind a window.
+pub struct Surface {
+    layer: Obj,
+    size: (u32, u32),
+    scale: f64,
+}
+
+impl Surface {
+    pub fn new(device: &Device, vsync: bool) -> Self {
+        unsafe {
+            let layer = Obj::from_owned(msg![class(c"CAMetalLayer"), sel::new(); Id])
+                .expect("CAMetalLayer creation failed");
+            msg![layer.id(), sel::set_device(), device.0.id() => Id; ()];
+            msg![layer.id(), sel::set_pixel_format(), Format::Bgra8 as usize => usize; ()];
+            // Compute shaders write straight to the drawable.
+            msg![layer.id(), sel::set_framebuffer_only(), false => bool; ()];
+            msg![layer.id(), sel::set_display_sync_enabled(), vsync => bool; ()];
+            Self {
+                layer,
+                size: (0, 0),
+                scale: 0.0,
+            }
+        }
+    }
+
+    pub fn set_vsync(&self, vsync: bool) {
+        unsafe { msg![self.layer.id(), sel::set_display_sync_enabled(), vsync => bool; ()] }
+    }
+
+    /// The layer, for attaching to a view.
+    pub fn layer(&self) -> &Obj {
+        &self.layer
+    }
+
+    /// Sets the size in pixels. Returns whether anything changed.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f64) -> bool {
+        if (width, height) == self.size && scale == self.scale || width == 0 || height == 0 {
+            return false;
+        }
+        (self.size, self.scale) = ((width, height), scale);
+        let size = Size {
+            width: width.into(),
+            height: height.into(),
+        };
+        unsafe {
+            msg![self.layer.id(), sel::set_contents_scale(), scale => f64; ()];
+            msg![self.layer.id(), sel::set_drawable_size(), size => Size; ()];
+        }
+        true
+    }
+
+    /// Waits for a free drawable. `None` means Metal timed out and the frame should be skipped.
+    pub fn next_drawable(&self) -> Option<Drawable> {
+        unsafe { Obj::retain(msg![self.layer.id(), sel::next_drawable(); Id]).map(Drawable) }
+    }
+}
+
+pub struct Drawable(Obj);
+
+impl Drawable {
+    pub fn texture(&self) -> Texture {
+        unsafe { Texture(Obj::retain(msg![self.0.id(), sel::texture(); Id]).expect("no texture")) }
+    }
+}

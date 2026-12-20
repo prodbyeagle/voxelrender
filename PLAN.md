@@ -10,8 +10,9 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 
 1. **Performance comes first.** Every change is measured before it is committed. See below.
 2. **Zero crates**, dev-dependencies included. Only `std` and the system frameworks of macOS.
-3. **Code that is not about the game stays out of the game.** It goes into its own crate, like `bs-ui`.
-4. Each step ends in something to see or to measure, with `scripts/check.sh` passing.
+3. **Code that is not about the game stays out of the game.** It goes into its own crate, like `brick-ui`.
+4. **Every crate has its own version,** which goes up with every commit that changes the crate: the last number for fixes, the middle one for anything new. `scripts/versions.sh` checks that, as part of `scripts/check.sh`.
+5. Each step ends in something to see or to measure, with `scripts/check.sh` passing.
 
 ## Performance
 
@@ -36,14 +37,14 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 **What we know**
 
 - What is behind the camera is not drawn. Rays start only at pixels. It stays in memory, for turning around and for the shadows it casts into view.
-- **Less detail in the distance does not help.** Cutting the reach of fine voxels to 30 % made no measurable difference. Cost follows the number of pixels, not the size of the world. Coarser distances are a matter of looks.
+- **Less detail in the distance does not help.** Finer detail that reaches 70 % further cost nothing either. Cutting the reach of fine voxels to 30 % made no measurable difference. Cost follows the number of pixels, not the size of the world. Coarser distances are a matter of looks.
 - **The M5's ray tracing units do not help.** A prototype that gave them our bricks as boxes drew the same image ten times slower than our own tracer, and took 4 to 13 ms to prepare each newly loaded ring. Triangles were not tried.
 - **MetalFX costs 2.3 ms** in a real frame, twice what it takes on its own, and smears voxels in motion. Our own upscaler takes 1 ms and is closer to the truth in motion. MetalFX remains as an option.
 - Storing cells in small tiles, and guessing pixels between two on the same surface, brought nothing.
 
 **The rule for every change**
 
-- `cargo run --release -p bs-bench` renders fixed views: several biomes, a cave, high up, and full flight. Commits older than the biomes cannot show these.
+- `cargo run --release -p brick-bench` renders fixed views: several biomes, a cave, high up, and full flight. Commits older than the biomes cannot show these.
 - It alternates between the old and the new version, because the GPU's clock drifts by up to 2×. Results of separate runs cannot be compared.
 - A change that makes any view more than 3 % slower is not committed, unless it has a budget below or wins the time back elsewhere.
 
@@ -59,6 +60,7 @@ Ideas that are left, for when a later step needs time back:
 
 | Idea | Expected gain |
 |---|---|
+| Draw plants as triangles | Up to 2 ms in meadows |
 | Start rays near what the last frame saw | Up to 1 ms high up, little elsewhere |
 | Trace sun shadows for half the pixels per frame | 0.3 ms |
 | Generate frames in between with MetalFX | Smoother, but with input delay, and MetalFX is slow and soft here |
@@ -67,7 +69,7 @@ Ideas that are left, for when a later step needs time back:
 
 Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because trees are only 4 to 5 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
 
-Single blades of grass and flowers do not block the way. Step 5 should replace this rule with plants that know they are plants.
+Plants do not block the way.
 
 ### 3. Biomes and terrain: done
 
@@ -78,7 +80,7 @@ Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running
 ### 4. A proper game around it: done
 
 - **Main menu,** pause on Escape or when switching to another app, and settings in three pages with four levels of quality. The debug menu with everything else stays on Tab.
-- **Loading screen,** until all rings around the player are there and the light has settled. Behind it, rings are built whole instead of growing, so the world is there after about 3 seconds instead of 10.
+- **Loading screen,** until all rings around the player are there and the light has settled. Behind it, rings are built whole instead of growing, so the world is there after about 3.5 seconds.
 - **Anti-aliasing:** off, FXAA, TAA (our own upscaler) or MetalFX. A resolution above 100 % is supersampling.
 - **Post-processing:** bloom, sharpening, dark corners, color fringes, film grain. All but bloom are off by default and then cost nothing. Bloom has a budget of 0.3 ms and costs about 0.25.
 - With shadows off, sides that face away from the sun are no longer darker.
@@ -89,27 +91,26 @@ In this order:
 
 1. **Sky in voxel style: done.** Square sun and moon with big pixels, square stars, and blocky clouds that the wind moves and one can fly above. They cost under 0.1 ms, because their pattern is worked out once.
 2. **Fog on the ground: done.** Thick at night and in some biomes, almost gone at noon. `fog` in `assets/biomes.cfg`, and a slider.
-3. **Plants you can recognize,** see below.
+3. **Plants: done,** but they cost more than planned. See below.
 4. **Water** with waves, transparent near the shore.
 5. **Weather:** rain, snow, thunderstorms.
-6. **Wind** that moves grass, leaves, clouds and rain. It has to be planned for when building plants: moving voxels in the world is too slow, so rays have to be bent instead.
+6. **Wind** moves clouds and plants. Leaves of trees and rain are left.
 
-#### Plants you can recognize
+#### Plants
 
-Roses, sunflowers, tulips, grasses, ferns, mushrooms.
+29 kinds, from grass over poppies and sunflowers to glowing mushrooms, drawn by `brick-plants` with voxels of 2.5 cm. `flora` in `assets/biomes.cfg` says what grows where.
 
-**The idea:** a 5 cm voxel is too coarse for a petal, and making the whole world finer would cost eight times the memory per halving. Instead, a voxel can hold a small model of 8³ voxels of 6 mm each. Each kind of plant is stored once and used everywhere, so a meadow costs hardly more memory than one flower. From about 20 m away, plants turn into plain voxels of the right color.
+- The world only stores which plant and which slice of it fills a voxel. Rays look up the rest in the models, which are stored once. The wind bends rays instead of moving voxels.
+- The land is divided into squares of about 40 cm with room for one plant each. It stands anywhere in its square, so no rows are visible. Roots reach down over a step, and plants that would hang in the air are left out.
+- Light treats plants as flat ground. They cast shadows on the ground, but not on each other.
 
-**To find out first:** a brick holds at most 16 different materials, and a tall plant needs many different parts. A small prototype has to settle how bricks refer to them.
-
-**Budget:** 0.5 ms on the ground, nothing elsewhere.
-**Done when** you can name five flowers by looking at them, and the change to plain voxels does not catch the eye.
+**Cost:** 2.9 ms in a meadow, at 2560×1440 and 60 %. The budget was 0.5 ms. Measurements showed what does not help: coarser models, fewer steps, and testing plants outside of the main loop. What is left is the work to set up each voxel with a plant. Drawing plants as triangles is the next thing to try.
 
 ### 6. Hand, inventory and building
 
 - A hand, and what it holds.
 - Nine slots at the bottom, and the inventory on E.
-- **Open question: how to build.** A voxel is 5 cm, far too small to place one by one, and a player who is small makes the world huge. One idea is to place and remove blocks of 8³ voxels, 40 cm wide. These are exactly our bricks, so they are cheap to change. To be decided before any work starts.
+- **Open question: how to build.** A voxel is 7.5 cm, far too small to place one by one, and a player who is small makes the world huge. One idea is to place and remove blocks of 8³ voxels, 60 cm wide. These are exactly our bricks, so they are cheap to change. To be decided before any work starts.
 
 ### 7. Animals, monsters and fighting
 
@@ -129,18 +130,19 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 | Crate | Responsibility |
 |---|---|
-| `bs-sys` | Bindings to macOS frameworks, written by hand |
-| `bs-core` | Math, settings, logging, statistics, PNG |
-| `bs-gpu` | Safe wrapper around Metal and MetalFX |
-| `bs-world` | Voxels, bricks, rings, CPU ray tracer for tests |
-| `bs-gen` | Terrain, biomes, trees, and loading them around the viewer |
-| `bs-render` | Ray tracing, light, sky, final image |
-| `bs-ui` | Interface toolkit, independent of the game |
-| `bs-app` | The game: window, input, camera, menu |
-| `bs-bench` | Compares the speed of the working tree with a commit |
+| `brick-sys` | Bindings to macOS frameworks, written by hand |
+| `brick-core` | Math, settings, logging, statistics, PNG |
+| `brick-gpu` | Safe wrapper around Metal and MetalFX |
+| `brick-world` | Voxels, bricks, rings, CPU ray tracer for tests |
+| `brick-plants` | Models of all plants, and how they are placed |
+| `brick-gen` | Terrain, biomes, trees, and loading them around the viewer |
+| `brick-render` | Ray tracing, light, sky, final image |
+| `brick-ui` | Interface toolkit, independent of the game |
+| `brick-app` | The game: window, input, camera, menu |
+| `brick-bench` | Compares the speed of the working tree with a commit |
 
-- **Voxels** are 5 cm wide. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
-- **Ten rings of detail** surround the viewer, each twice as wide and half as fine as the last, reaching 13 km. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
+- **Voxels** are 7.5 cm wide, or from 5 to 20 cm by a setting. The generator counts in steps of 5 cm, and `Scale` in `brick-world` turns those into voxels. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
+- **Up to ten rings of detail** surround the viewer, each twice as wide and half as fine as the last. Nine of them reach 14 km. The finest voxels are shown up to 47 m away. New versions are copied to the GPU over several frames, so that no frame is late. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
 - **Rays:** one per traced pixel finds what is visible. Every other pixel in each direction is traced in full, and those between start just in front of what their neighbors hit. Light is traced at half the resolution. All of this runs in compute shaders.
 - **Upscaling:** frames are traced at 60 % of the resolution, each shifted by part of a pixel, and collected into a sharp full image.
 - **Light cache:** bounced light is stored in the world, in patches of 4³ voxels, and refined by a fixed number of paths per frame. Caves are therefore smooth in motion.

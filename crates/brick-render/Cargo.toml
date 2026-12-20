@@ -1,0 +1,16 @@
+[package]
+name = "brick-render"
+version = "0.9.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+brick-plants.workspace = true
+brick-core.workspace = true
+brick-gpu.workspace = true
+brick-world.workspace = true
+
+[dev-dependencies]
+brick-gen.workspace = true
+brick-sys.workspace = true

@@ -1,0 +1,139 @@
+//! Named sets of settings, to try things out quickly. They come from `assets/presets.cfg`, and from
+//! a file of the player's own that the menu adds to.
+
+use crate::menu::SECTIONS;
+use brick_core::{Config, config::SETTINGS, error};
+use std::fmt::Write;
+use std::fs;
+use std::path::Path;
+
+pub const INCLUDED: &str = include_str!("../../../assets/presets.cfg");
+const OWN_PATH: &str = "presets.cfg";
+const OWN_GROUP: &str = "Eigene";
+/// The parts of the menu that presets of one's own keep.
+const SAVED_SECTIONS: [&str; 5] = ["Welt", "Himmel", "Licht", "Bild", "Grafik"];
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Preset {
+    pub group: String,
+    pub name: String,
+    /// `key = value` each.
+    values: Vec<String>,
+}
+
+impl Preset {
+    /// Every part of the menu that a preset touches starts from its defaults, so that the result
+    /// does not depend on what was chosen before.
+    pub fn apply(&self, config: &mut Config) {
+        let defaults = Config::default();
+        let touched = |keys: &[&str]| keys.iter().any(|key| self.keys().any(|k| k == *key));
+        for (_, keys) in SECTIONS.iter().filter(|(_, keys)| touched(keys)) {
+            for setting in SETTINGS.iter().filter(|s| keys.contains(&s.key)) {
+                setting.set(config, setting.get(&defaults));
+            }
+        }
+        for value in &self.values {
+            if let Err(e) = config.assign(value) {
+                error!("preset {}: {e}", self.name);
+            }
+        }
+    }
+
+    fn keys(&self) -> impl Iterator<Item = &str> {
+        let key = |line: &String| line.find('=').unwrap_or(line.len());
+        self.values.iter().map(move |v| v[..key(v)].trim())
+    }
+}
+
+/// Reads `[Group / Name]` headers, each followed by `key = value` lines. `#` starts a comment.
+pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
+    let mut presets: Vec<Preset> = Vec::new();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or("").trim();
+        let fail = |message: &str| format!("line {}: {message}", index + 1);
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(title) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            let (group, name) = title
+                .split_once('/')
+                .ok_or_else(|| fail("expected `[Group / Name]`"))?;
+            presets.push(Preset {
+                group: group.trim().into(),
+                name: name.trim().into(),
+                values: Vec::new(),
+            });
+            continue;
+        }
+        let preset = presets
+            .last_mut()
+            .ok_or_else(|| fail("expected `[Group / Name]` first"))?;
+        Config::default().assign(line).map_err(|e| fail(&e))?;
+        preset.values.push(line.into());
+    }
+    Ok(presets)
+}
+
+/// The presets that were saved from the menu.
+pub fn load_own() -> Vec<Preset> {
+    let text = fs::read_to_string(OWN_PATH).unwrap_or_default();
+    parse(&text).unwrap_or_else(|e| {
+        error!("{OWN_PATH} was not read: {e}");
+        Vec::new()
+    })
+}
+
+/// Adds the current settings to the player's own presets.
+pub fn save_own(config: &Config) -> Result<(), String> {
+    let path = Path::new(OWN_PATH);
+    let mut text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(_) if !path.exists() => "# Im Debug-Menü gespeicherte Presets. \
+             Namen lassen sich hier ändern.\n"
+            .into(),
+        Err(e) => return Err(format!("{OWN_PATH}: {e}")),
+    };
+    let number = text.lines().filter(|line| line.starts_with('[')).count() + 1;
+    let _ = writeln!(text, "\n[{OWN_GROUP} / Eigenes {number}]");
+    let saved = SECTIONS
+        .iter()
+        .filter(|(title, _)| SAVED_SECTIONS.contains(title));
+    for key in saved.flat_map(|(_, keys)| *keys) {
+        if let Some(setting) = SETTINGS.iter().find(|s| s.key == *key) {
+            let _ = writeln!(text, "{key} = {}", setting.get(config));
+        }
+    }
+    fs::write(path, text).map_err(|e| format!("{OWN_PATH}: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn included_presets_are_valid_and_do_not_depend_on_the_order() {
+        let presets = parse(INCLUDED).unwrap();
+        assert!(presets.len() > 20);
+        for preset in &presets {
+            let (mut fresh, mut used) = (Config::default(), Config::default());
+            presets.iter().for_each(|other| other.apply(&mut used));
+            // Other groups leave their mark. The sections of this one must not.
+            preset.apply(&mut fresh);
+            preset.apply(&mut used);
+            let touched = |keys: &&[&str]| keys.iter().any(|k| preset.keys().any(|p| p == *k));
+            for key in SECTIONS.iter().map(|(_, keys)| keys).filter(|k| touched(k)) {
+                for setting in SETTINGS.iter().filter(|s| key.contains(&s.key)) {
+                    let [a, b] = [&fresh, &used].map(|config| setting.get(config));
+                    assert_eq!(a, b, "{}: {}", preset.name, setting.key);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn mistakes_are_reported_with_their_line() {
+        assert!(parse("time = 3").unwrap_err().contains("line 1"));
+        assert!(parse("[A / B]\ntme = 3").unwrap_err().contains("line 2"));
+        assert!(parse("[A]").unwrap_err().contains("line 1"));
+    }
+}

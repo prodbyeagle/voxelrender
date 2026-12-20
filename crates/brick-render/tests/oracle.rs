@@ -1,0 +1,501 @@
+//! Checks the GPU tracer against the CPU, and the fast lighting against brute force.
+
+use brick_core::{Config, Mood, Pod, Vec3, math::vec3};
+use brick_gen::{Builder, Focus, Terrain};
+use brick_gpu::{Device, Math, Queue, Texture};
+use brick_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
+use brick_sys::AutoreleasePool;
+use brick_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
+use brick_world::{cell_index, materials, measure_empty_space};
+use std::sync::Arc;
+
+const RAYS: usize = 20_000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Ray {
+    origin: [f32; 3],
+    direction: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+struct ProbeHit {
+    t: f32,
+    material: u32,
+    face: u32,
+    level: u32,
+    voxel: [i32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct Probe {
+    rings: [RingView; RING_LEVELS],
+    coarsen: [f32; 4],
+}
+
+unsafe impl Pod for Ray {}
+unsafe impl Pod for ProbeHit {}
+unsafe impl Pod for Probe {}
+
+/// Xorshift, returning values in 0..1.
+fn random(state: &mut u32) -> f32 {
+    *state ^= *state << 13;
+    *state ^= *state >> 17;
+    *state ^= *state << 5;
+    (*state >> 8) as f32 / (1 << 24) as f32
+}
+
+#[test]
+fn gpu_and_cpu_tracers_agree() {
+    let _pool = AutoreleasePool::new();
+    let device = Device::system_default().expect("no Metal device");
+    let focus = [40, 120, -60];
+    let (mut world, mut rings) = (World::default(), Rings::new(&device));
+    let mut builder = Builder::new(Arc::new(Terrain::with_seed(1)), 8);
+    let viewer = Focus {
+        position: focus,
+        velocity: [0; 3],
+        at_once: false,
+        rings: RING_LEVELS,
+    };
+    while let Some(update) = builder.advance(viewer) {
+        world.apply(&update);
+        rings.apply(update);
+        builder.release(rings.retire_all());
+    }
+
+    let mut seed = 0x1234_5678;
+    let mut point = |size: f32, height: f32| {
+        let mut next = || random(&mut seed) * 2.0 - 1.0;
+        vec3(next() * size, next() * size * height, next() * size)
+    };
+    // Some rays start far from the center, in coarse rings.
+    let rays: Vec<Ray> = (0..RAYS)
+        .map(|i| Ray {
+            origin: point([100.0, 900.0, 20_000.0][i % 3], 0.4).to_array(),
+            direction: point(1.0, 1.0).normalized().to_array(),
+        })
+        .collect();
+    let library = compile_embedded(&device, Math::Safe).unwrap();
+    let pipeline = library.pipeline("probe").unwrap();
+    let ray_buffer = device.new_buffer(&rays);
+
+    for coarsen in [0.0, 50.0] {
+        let hits = device.new_zeroed_buffer(RAYS * size_of::<ProbeHit>());
+        let buffers = [&rings.cells, &rings.bricks, &ray_buffer, &hits];
+        let constants = Probe {
+            rings: rings.views(focus, RING_LEVELS),
+            coarsen: [coarsen; 4],
+        };
+        let mut commands = device.new_queue().new_commands();
+        commands.dispatch(&pipeline, (RAYS, 1), &buffers, &[], &constants);
+        commands.commit().wait().unwrap();
+
+        let (mut hit_count, mut different) = (0, 0);
+        for (ray, gpu) in rays.iter().zip(hits.read::<ProbeHit>()) {
+            let [origin, direction] = [ray.origin, ray.direction].map(|[x, y, z]| Vec3 { x, y, z });
+            let gpu = (gpu.material != 0).then_some(Hit {
+                t: gpu.t,
+                level: gpu.level,
+                voxel: gpu.voxel,
+                material: gpu.material as u16,
+                face: gpu.face,
+            });
+            let cpu = trace(&world, focus, origin, direction, coarsen);
+            hit_count += usize::from(cpu.is_some());
+            let same = match (cpu, gpu) {
+                (Some(cpu), Some(gpu)) => {
+                    let close = (cpu.t - gpu.t).abs() <= 1e-3 * cpu.t.max(1.0);
+                    close && Hit { t: 0.0, ..cpu } == Hit { t: 0.0, ..gpu }
+                }
+                _ => cpu == gpu,
+            };
+            different += usize::from(!same);
+        }
+        println!("coarsen {coarsen}: {hit_count} hits, {different} differ");
+        assert!(hit_count > RAYS / 4, "{hit_count} hits test little");
+        // The two skip empty space in different steps. Where a ray grazes an edge, rounding may
+        // then decide differently.
+        assert!(different <= RAYS / 2000, "{different} rays differ");
+    }
+}
+
+/// A world with a camera in it, and an image to render to.
+struct Scene {
+    device: Device,
+    queue: Queue,
+    rings: Vec<RingUpdate>,
+    camera: Camera,
+    output: Texture,
+}
+
+impl Scene {
+    fn new(rings: Vec<RingUpdate>, camera: Camera) -> Self {
+        let device = Device::system_default().expect("no Metal device");
+        Self {
+            rings,
+            queue: device.new_queue(),
+            camera,
+            output: device.new_readable_texture(640, 360),
+            device,
+        }
+    }
+
+    /// Renders one frame per camera and returns the last image.
+    fn render(
+        &self,
+        config: &Config,
+        lighting: Lighting,
+        cameras: impl Iterator<Item = Camera>,
+    ) -> Vec<[u8; 4]> {
+        let mut renderer = Renderer::new(&self.device).unwrap();
+        for ring in &self.rings {
+            renderer.apply_now(ring.clone());
+        }
+        for camera in cameras {
+            let _pool = AutoreleasePool::new();
+            let mut commands = self.queue.new_commands();
+            renderer.draw(
+                &mut commands,
+                (config, &Mood::default()),
+                lighting,
+                &camera,
+                &self.output,
+            );
+            commands.commit().wait().unwrap();
+        }
+        self.output.read()
+    }
+
+    fn render_resting(&self, lighting: Lighting, frames: usize) -> Vec<[u8; 4]> {
+        let cameras = std::iter::repeat_n(self.camera, frames);
+        self.render(&native(), lighting, cameras)
+    }
+}
+
+/// Settings that trace every pixel of the output, without upscaling.
+fn native() -> Config {
+    Config {
+        render_scale: 1.0,
+        antialiasing: 0.0,
+        bloom: 0.0,
+        ..Config::default()
+    }
+}
+
+/// Mean absolute difference per channel, out of 255.
+fn difference(a: &[[u8; 4]], b: &[[u8; 4]]) -> f64 {
+    let pairs = a.as_flattened().iter().zip(b.as_flattened());
+    pairs.map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / (a.len() * 3) as f64
+}
+
+fn meadow() -> Scene {
+    outdoors(20.0, -2.0, -0.25)
+}
+
+/// A forest, seen from some height above the ground. Angles are in radians.
+fn outdoors(above: f64, yaw: f32, pitch: f32) -> Scene {
+    let terrain = Arc::new(Terrain::with_seed(1));
+    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+    let height = f64::from(terrain.height(x, z)) + above;
+    let position = [f64::from(x), height, f64::from(z)];
+    let camera = Camera {
+        position,
+        yaw,
+        pitch,
+        fov: 1.2,
+    };
+    let focus = Focus {
+        position: camera.voxel(),
+        velocity: [0; 3],
+        at_once: false,
+        rings: RING_LEVELS,
+    };
+    let mut builder = Builder::new(terrain, 8);
+    // Only the last version of each ring matters.
+    let mut rings: Vec<Option<RingUpdate>> = vec![None; RING_LEVELS];
+    while let Some(mut update) = builder.advance(focus) {
+        let level = update.level;
+        if let Some(old) = rings[level].take() {
+            update.bricks.splice(0..0, old.bricks);
+        }
+        rings[level] = Some(update);
+    }
+    Scene::new(rings.into_iter().flatten().collect(), camera)
+}
+
+#[test]
+fn outdoor_light_matches_brute_force() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    let truth = scene.render_resting(Lighting::Reference, 400);
+    let error = difference(&scene.render_resting(Lighting::Path, 60), &truth);
+    let average = truth
+        .as_flattened()
+        .iter()
+        .map(|c| f64::from(*c))
+        .sum::<f64>()
+        / truth.as_flattened().len() as f64;
+    println!("outdoors: {error:.2}, average brightness {average:.0}");
+    // All black or all sky would be easy to match.
+    assert!((60.0..180.0).contains(&average));
+    assert!(error < 7.5, "the light is off by {error}");
+}
+
+/// A wrong sign in the motion or the shift of a frame would blur the image.
+#[test]
+fn upscaling_beats_stretching() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    let small = |antialiasing| Config {
+        render_scale: 0.6,
+        bloom: 0.0,
+        antialiasing,
+        ..Config::default()
+    };
+    for speed in [0.0, 0.4] {
+        let path = || {
+            (0..60).rev().map(|i| {
+                let mut camera = scene.camera;
+                camera.move_by(vec3(i as f32 * speed, 0.0, i as f32 * -speed));
+                camera.turn(i as f32 * speed * 0.004, 0.0);
+                camera
+            })
+        };
+        let truth = scene.render(&native(), Lighting::Path, path());
+        let [stretched, own, metalfx] = [0.0, 2.0, 3.0].map(|antialiasing| {
+            difference(
+                &scene.render(&small(antialiasing), Lighting::Path, path()),
+                &truth,
+            )
+        });
+        println!("speed {speed}: stretched {stretched:.2}, own {own:.2}, MetalFX {metalfx:.2}");
+        // In motion, calm edges matter more than sharp ones. See `images_do_not_flicker`.
+        let goal = if speed == 0.0 {
+            stretched * 0.9
+        } else {
+            metalfx * 1.12
+        };
+        assert!(own < goal, "{own} vs {goal}");
+    }
+}
+
+/// A closed room lit by one glowing brick: hard to render, as few paths find the light.
+fn dark_room() -> Scene {
+    const N: usize = RING_CELLS;
+    let mut cells = vec![Cell::EMPTY; N.pow(3)];
+    for (x, y, z) in (0..8).flat_map(|x| (0..6).flat_map(move |y| (0..8).map(move |z| (x, y, z)))) {
+        let wall = [x, z].iter().any(|c| [0, 7].contains(c)) || [0, 5].contains(&y);
+        let material = match (x, y, z) {
+            (5, 4, 2) => materials::CRYSTAL,
+            (3, 1, 2) => materials::WOOD,
+            _ if wall => materials::STONE,
+            _ => materials::AIR,
+        };
+        cells[cell_index([x + N / 2, y + N / 2, z + N / 2])] = Cell::uniform(material);
+    }
+    measure_empty_space(&mut cells);
+    let ring = RingUpdate {
+        level: 0,
+        origin: [-((N * BRICK_SIZE / 2) as i32); 3],
+        filled: [[0; 3], [N as i32; 3]],
+        cells,
+        bricks: Vec::new(),
+        freed: Vec::new(),
+    };
+    let camera = Camera {
+        position: [32.0, 26.0, 52.0],
+        yaw: 0.0,
+        pitch: -0.1,
+        fov: 1.2,
+    };
+    Scene::new(vec![ring], camera)
+}
+
+#[test]
+fn caves_are_smooth_in_motion() {
+    let _pool = AutoreleasePool::new();
+    let scene = dark_room();
+    let path = (0..60).rev().map(|i| {
+        let back = i as f32;
+        let mut camera = scene.camera;
+        camera.move_by(vec3(back * 0.2, back * 0.1, back * -0.3));
+        camera.turn(back * 0.012, 0.0);
+        camera
+    });
+    let truth = scene.render_resting(Lighting::Reference, 4000);
+    let brute_force = difference(&scene.render_resting(Lighting::Reference, 60), &truth);
+    let moving = difference(&scene.render(&native(), Lighting::Path, path), &truth);
+    println!("moving {moving:.2}, brute force with as many frames at rest {brute_force:.2}");
+    assert!(moving < 9.0, "the light is off by {moving}");
+    assert!(moving < brute_force, "the cache does not help");
+}
+
+/// Share of pixels that visibly change between images that should be the same, in percent. The
+/// camera steps back and forth by `sway`, and every image is compared with the last one from the
+/// same place.
+fn flicker(scene: &Scene, config: &Config, sway: Vec3) -> f64 {
+    const FRAMES: usize = 24;
+    let mut renderer = Renderer::new(&scene.device).unwrap();
+    for ring in &scene.rings {
+        renderer.apply_now(ring.clone());
+    }
+    let mut images = Vec::new();
+    for frame in 0..120 + FRAMES {
+        let _pool = AutoreleasePool::new();
+        let mut camera = scene.camera;
+        camera.move_by(sway * (frame % 2) as f32);
+        let mut commands = scene.queue.new_commands();
+        let lighting = Lighting::from_config(config);
+        renderer.draw(
+            &mut commands,
+            (config, &Mood::default()),
+            lighting,
+            &camera,
+            &scene.output,
+        );
+        commands.commit().wait().unwrap();
+        if frame >= 120 {
+            images.push(scene.output.read());
+        }
+    }
+    let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
+    let pairs = images.iter().zip(&images[2..]);
+    let changed = pairs.map(|(a, b)| {
+        let pixels = a.iter().zip(b);
+        pixels.filter(|(a, b)| change(a, b) > Some(6)).count()
+    });
+    let compared = (FRAMES - 2) * images[0].len();
+    changed.sum::<usize>() as f64 / compared as f64 * 100.0
+}
+
+#[test]
+fn images_do_not_flicker() {
+    let _pool = AutoreleasePool::new();
+    let near = meadow();
+    let far = outdoors(500.0, 0.3, -0.2);
+    for (name, scene, time) in [
+        ("near by day", &near, 9.2),
+        ("near at night", &near, 23.0),
+        ("far by day", &far, 9.2),
+        ("far at night", &far, 23.0),
+    ] {
+        let config = Config {
+            time,
+            ..Config::default()
+        };
+        let resting = flicker(scene, &config, Vec3::default());
+        let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15));
+        println!("{name}: resting {resting:.2} %, moving {moving:.2} %");
+        assert!(resting < 0.25, "{resting} % of pixels flicker at rest");
+        assert!(moving < 3.5, "{moving} % of pixels flicker in motion");
+    }
+}
+
+/// Switches to another view while the camera rests. Every pixel must follow.
+#[test]
+fn changed_settings_show_everywhere() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(20.0, -2.0, -0.25);
+    let show = |changes: &[(usize, f32, f32)]| {
+        let mut renderer = Renderer::new(&scene.device).unwrap();
+        for ring in &scene.rings {
+            renderer.apply_now(ring.clone());
+        }
+        for (frames, debug_view, time) in changes {
+            let config = Config {
+                debug_view: *debug_view,
+                time: *time,
+                ..Config::default()
+            };
+            let look = (&config, &Mood::default());
+            for _ in 0..*frames {
+                let _pool = AutoreleasePool::new();
+                let mut commands = scene.queue.new_commands();
+                renderer.draw(
+                    &mut commands,
+                    look,
+                    Lighting::Path,
+                    &scene.camera,
+                    &scene.output,
+                );
+                commands.commit().wait().unwrap();
+            }
+        }
+        scene.output.read()
+    };
+    // Through the light view to levels of detail, and from noon to evening.
+    for (name, before, after) in [
+        ("view", (100, 1.0, 9.2), (60, 2.0, 9.2)),
+        ("time", (100, 0.0, 12.0), (200, 0.0, 17.5)),
+    ] {
+        let switched = show(&[before, after]);
+        let direct = show(&[(160, after.1, after.2)]);
+        let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
+        let pairs = switched.iter().zip(&direct);
+        let stuck = pairs.filter(|(a, b)| change(a, b) > Some(24)).count();
+        let share = stuck as f64 / direct.len() as f64 * 100.0;
+        println!("{name}: {share:.2} % of pixels are stuck");
+        assert!(share < 0.6, "{share} % of pixels did not follow the {name}");
+    }
+}
+
+/// Trees that pass in front of the sky must not leave anything behind there.
+#[test]
+fn moving_past_trees_leaves_no_trails() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(20.0, -2.0, 0.15);
+    let path = |frames: usize| {
+        (0..frames).rev().map(|i| {
+            let back = i as f32;
+            let mut camera = scene.camera;
+            camera.move_by(vec3(back * 0.8, 0.0, back * -0.5));
+            camera.turn(back * 0.012, 0.0);
+            camera
+        })
+    };
+    let config = Config {
+        bloom: 0.0,
+        // Their edges look different at another resolution, which is not what this is about.
+        clouds: 0.0,
+        ..Config::default()
+    };
+    let moved = scene.render(&config, Lighting::Path, path(40));
+    let exact = Config {
+        clouds: 0.0,
+        ..native()
+    };
+    let truth = scene.render(&exact, Lighting::Path, path(40));
+    // Only look at pixels deep inside the sky, which is smooth and blue.
+    let width = scene.output.size().0;
+    let is_sky = |i: usize| {
+        let [r, g, b, _] = truth[i];
+        let next = truth[(i + 1).min(truth.len() - 1)];
+        b > g && g > r && (0..3).all(|c| truth[i][c].abs_diff(next[c]) < 4)
+    };
+    let (mut sky, mut sum, mut visible) = (0, 0, 0);
+    for i in width * 3..truth.len() - width * 3 {
+        let around = [0, 1, 2, 3]
+            .into_iter()
+            .flat_map(|d| [i - d, i + d, i - d * width, i + d * width]);
+        if around.into_iter().all(is_sky) {
+            let error = (0..3)
+                .map(|c| moved[i][c].abs_diff(truth[i][c]))
+                .max()
+                .unwrap_or(0);
+            sky += 1;
+            sum += usize::from(error);
+            visible += usize::from(error > 5);
+        }
+    }
+    assert!(sky > 10_000, "there is hardly any sky to look at: {sky}");
+    let share = visible as f64 / sky as f64 * 100.0;
+    println!(
+        "trails: {:.2} on average, {share:.2} % of the sky visibly",
+        sum as f64 / sky as f64
+    );
+    assert!(share < 0.3, "{share} % of the sky shows trails");
+}

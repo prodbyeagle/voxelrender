@@ -3,20 +3,20 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 publish = false
 
 # Local crates only. scripts/check.sh fails if anything else shows up.
 [workspace.dependencies]
-bs-sys = { path = "crates/bs-sys" }
-bs-core = { path = "crates/bs-core" }
-bs-gen = { path = "crates/bs-gen" }
-bs-gpu = { path = "crates/bs-gpu" }
-bs-render = { path = "crates/bs-render" }
-bs-ui = { path = "crates/bs-ui" }
-bs-world = { path = "crates/bs-world" }
+brick-sys = { path = "crates/brick-sys" }
+brick-core = { path = "crates/brick-core" }
+brick-gen = { path = "crates/brick-gen" }
+brick-gpu = { path = "crates/brick-gpu" }
+brick-plants = { path = "crates/brick-plants" }
+brick-render = { path = "crates/brick-render" }
+brick-ui = { path = "crates/brick-ui" }
+brick-world = { path = "crates/brick-world" }
 
 [profile.release]
 lto = "fat"

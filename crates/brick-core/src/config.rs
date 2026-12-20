@@ -1,0 +1,305 @@
+//! Settings: loaded from and saved to a `key = value` file, and shown in the in-game menu.
+
+use std::{fmt::Write, fs, io, path::Path};
+
+/// What a number means, which decides how it is shown.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Unit {
+    /// Without a unit, or with a name for every value.
+    None,
+    Percent,
+    /// Hours and minutes.
+    Clock,
+    HoursPerSecond,
+    MetersPerSecond,
+    Degrees,
+    Meters,
+    Centimeters,
+    /// The highest value means no limit.
+    FramesPerSecond,
+}
+
+/// How a setting is described, checked and displayed.
+pub struct Setting {
+    /// Name in the file.
+    pub key: &'static str,
+    /// Name in the menu. Empty for settings that are only read at startup.
+    pub label: &'static str,
+    pub min: f32,
+    pub max: f32,
+    pub step: f32,
+    pub unit: Unit,
+    /// Names for the values 0, 1, 2 and so on. Empty for plain numbers.
+    pub names: &'static [&'static str],
+    get: fn(&Config) -> f32,
+    get_mut: fn(&mut Config) -> &mut f32,
+}
+
+macro_rules! settings {
+    ($($(#[$doc:meta])* $key:ident = $default:literal, $label:literal,
+        $min:literal..$max:literal / $step:literal, $unit:ident $(, $names:expr)?;)*) => {
+        #[derive(Clone, Debug, PartialEq)]
+        pub struct Config {
+            $($(#[$doc])* pub $key: f32,)*
+        }
+
+        impl Default for Config {
+            fn default() -> Self {
+                Self { $($key: $default),* }
+            }
+        }
+
+        pub const SETTINGS: &[Setting] = &[$(Setting {
+            key: stringify!($key),
+            label: $label,
+            min: $min,
+            max: $max,
+            step: $step,
+            unit: Unit::$unit,
+            names: { #[allow(unused_mut, unused_assignments)] {
+                let mut names: &[&str] = &[];
+                $(names = $names;)?
+                names
+            } },
+            get: |config| config.$key,
+            get_mut: |config| &mut config.$key,
+        }),*];
+    };
+}
+
+/// The names of settings that are either on or off.
+pub const SWITCH: &[&str] = &["Aus", "An"];
+
+settings! {
+    /// Initial window size in points, not pixels.
+    width = 1280.0, "", 64.0..8192.0 / 1.0, None;
+    height = 720.0, "", 64.0..8192.0 / 1.0, None;
+    seed = 1.0, "", 0.0..16_000_000.0 / 1.0, None;
+    /// Hours, from 0 to 24.
+    time = 9.2, "Uhrzeit", 0.0..24.0 / 0.05, Clock;
+    /// Hours that pass per second.
+    time_speed = 0.0, "Zeit vergeht", 0.0..2.0 / 0.02, HoursPerSecond;
+    /// Where the sun rises, in degrees clockwise.
+    sun_angle = 0.0, "Sonnenrichtung", 0.0..360.0 / 5.0, Degrees;
+    /// Size of the sun in the sky, which is also how soft shadows are.
+    sun_size = 1.0, "Schattenweichheit", 0.0..8.0 / 0.1, Percent;
+    storm = 0.0, "Sturm", 0.0..1.0 / 0.02, Percent;
+    haze = 1.0, "Dunst", 0.0..6.0 / 0.1, Percent;
+    /// On the ground, above all at night.
+    fog = 1.0, "Bodennebel", 0.0..6.0 / 0.1, Percent;
+    /// Share of the sky that clouds cover. Storms bring more.
+    clouds = 0.45, "Wolken", 0.0..1.0 / 0.05, Percent;
+    wind = 3.0, "Wind", 0.0..30.0 / 0.5, MetersPerSecond;
+    sun = 1.0, "Sonne und Mond", 0.0..3.0 / 0.05, Percent;
+    sky = 1.0, "Himmelslicht", 0.0..3.0 / 0.05, Percent;
+    glow = 1.0, "Lava und Kristalle", 0.0..4.0 / 0.05, Percent;
+    exposure = 0.4, "Belichtung", 0.05..2.0 / 0.01, None;
+    /// How strongly biomes color the light and the image.
+    mood = 1.0, "Biom-Stimmung", 0.0..1.0 / 0.05, Percent;
+    /// What the world is made of. Changing any of these builds it anew.
+    /// Width of a voxel. Plants always have the finest one.
+    voxel_size = 7.5, "Voxelgröße", 5.0..20.0 / 2.5, Centimeters;
+    mountains = 1.0, "Berge", 0.0..3.0 / 0.05, Percent;
+    hills = 1.0, "Hügel", 0.0..3.0 / 0.05, Percent;
+    caves = 1.0, "Höhlen", 0.0..3.0 / 0.05, Percent;
+    trees = 1.0, "Bäume", 0.0..3.0 / 0.05, Percent;
+    plants = 1.0, "Pflanzen", 0.0..1.6 / 0.05, Percent;
+    biome_size = 1.0, "Biomgröße", 0.2..4.0 / 0.05, Percent;
+    /// Below 0 is bluish, above is yellowish.
+    warmth = 0.0, "Farbwärme", -1.0..1.0 / 0.05, Percent;
+    saturation = 1.0, "Sättigung", 0.0..2.0 / 0.05, Percent;
+    /// See `Lighting` in `brick-render`.
+    lighting = 0.0, "Beleuchtung", 0.0..2.0 / 1.0, None, &["Path Tracing", "Raytracing", "Einfach"];
+    shadows = 1.0, "Schatten", 0.0..1.0 / 1.0, None, SWITCH;
+    /// Traced pixels per screen pixel along each axis. Above 1, several share a screen pixel.
+    render_scale = 0.6, "Auflösung", 0.33..2.0 / 0.01, Percent;
+    /// How edges get smooth, and traced pixels become screen pixels. See `Antialiasing` in
+    /// `brick-render`.
+    antialiasing = 2.0, "Kantenglättung", 0.0..3.0 / 1.0, None, &["Aus", "FXAA", "TAA", "MetalFX"];
+    /// Light that spills over from bright spots, as in a camera.
+    bloom = 1.0, "Leuchten (Bloom)", 0.0..4.0 / 0.1, Percent;
+    sharpness = 0.0, "Schärfe", 0.0..1.0 / 0.05, Percent;
+    /// How dark the corners of the image are, on top of the mood.
+    vignette = 0.0, "Dunkle Ecken", 0.0..1.0 / 0.05, Percent;
+    /// Splits colors towards the corners, like a cheap lens.
+    fringes = 0.0, "Farbsäume", 0.0..1.0 / 0.05, Percent;
+    grain = 0.0, "Filmkorn", 0.0..1.0 / 0.05, Percent;
+    /// How far fine voxels reach.
+    lod = 1.0, "Detailreichweite", 0.3..1.0 / 0.05, Percent;
+    /// Number of rings of detail. Each one doubles the distance.
+    view = 10.0, "Sichtweite", 4.0..10.0 / 1.0, None, &[
+        "", "", "", "", "200 m", "400 m", "800 m", "1,6 km", "3,3 km", "6,5 km", "13 km",
+    ];
+    /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
+    debug_view = 0.0, "Ansicht", 0.0..3.0 / 1.0, None, &["Normal", "Licht", "LOD", "Flächen"];
+    vsync = 1.0, "VSync", 0.0..1.0 / 1.0, None, SWITCH;
+    max_fps = 260.0, "Maximale Bildrate", 30.0..260.0 / 10.0, FramesPerSecond;
+    mouse_speed = 1.0, "Mausempfindlichkeit", 0.1..3.0 / 0.05, Percent;
+    mouse_inverted = 0.0, "Maus umkehren", 0.0..1.0 / 1.0, None, SWITCH;
+    /// Vertical field of view in degrees.
+    fov = 69.0, "Sichtfeld", 40.0..110.0 / 1.0, Degrees;
+    speed = 5.0, "Flugtempo", 1.0..60.0 / 1.0, MetersPerSecond;
+    player_height = 0.5, "Größe", 0.2..2.0 / 0.05, Meters;
+    player_pace = 1.0, "Lauftempo", 0.3..4.0 / 0.05, Percent;
+    player_jump = 1.0, "Sprunghöhe", 0.2..8.0 / 0.1, Percent;
+    player_gravity = 1.0, "Schwerkraft", 0.1..3.0 / 0.05, Percent;
+    /// Size of the menu and the statistics.
+    ui_scale = 1.0, "Menügröße", 0.8..2.0 / 0.1, Percent;
+}
+
+impl Setting {
+    pub fn get(&self, config: &Config) -> f32 {
+        (self.get)(config)
+    }
+
+    /// Sets a value, rounded to the nearest step and limited to the allowed range.
+    pub fn set(&self, config: &mut Config, value: f32) {
+        let steps = ((value - self.min) / self.step).round();
+        *(self.get_mut)(config) = (self.min + steps * self.step).clamp(self.min, self.max);
+    }
+
+    pub fn display(&self, config: &Config) -> String {
+        let value = self.get(config);
+        if let Some(name) = self.names.get(value as usize) {
+            return (*name).into();
+        }
+        match self.unit {
+            Unit::None => format!("{value:.2}").replace('.', ","),
+            Unit::Percent => format!("{:.0} %", value * 100.0),
+            Unit::Clock => {
+                let minutes = (value * 60.0).round() as u32 % (24 * 60);
+                format!("{:02}:{:02}", minutes / 60, minutes % 60)
+            }
+            Unit::HoursPerSecond => format!("{value:.2} h/s").replace('.', ","),
+            Unit::MetersPerSecond => format!("{value:.0} m/s"),
+            Unit::Meters => format!("{value:.2} m").replace('.', ","),
+            Unit::Centimeters => format!("{value:.1} cm").replace('.', ","),
+            Unit::FramesPerSecond if value >= self.max => "Unbegrenzt".into(),
+            Unit::FramesPerSecond => format!("{value:.0} FPS"),
+            Unit::Degrees => format!("{value:.0}°"),
+        }
+    }
+}
+
+impl Config {
+    /// Loads a file. A missing file gives the defaults; anything else wrong is an error.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match fs::read_to_string(path) {
+            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("{}: {e}", path.display())),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), String> {
+        let mut text = String::from("# Written by the in-game menu. Every key is optional.\n");
+        for setting in SETTINGS {
+            let _ = writeln!(text, "{} = {}", setting.key, setting.get(self));
+        }
+        fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// Reads `key = value` lines. `#` starts a comment.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let mut config = Self::default();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let key = line.split('=').next().unwrap_or("").trim();
+            if line.contains('=') && !SETTINGS.iter().any(|s| s.key == key) {
+                // Settings come and go. An old file should still work.
+                crate::warn!("settings, line {}: skipped unknown key `{key}`", index + 1);
+            } else if !line.is_empty() {
+                config
+                    .assign(line)
+                    .map_err(|e| format!("line {}: {e}", index + 1))?;
+            }
+        }
+        Ok(config)
+    }
+
+    /// Applies a single `key = value`.
+    pub fn assign(&mut self, line: &str) -> Result<(), String> {
+        let (key, value) = line.split_once('=').ok_or("expected `key = value`")?;
+        let (key, value) = (key.trim(), value.trim());
+        let setting = SETTINGS
+            .iter()
+            .find(|s| s.key == key)
+            .ok_or_else(|| format!("unknown key `{key}`"))?;
+        let number = match value {
+            "true" => 1.0,
+            "false" => 0.0,
+            _ => value
+                .parse()
+                .map_err(|_| format!("invalid value `{value}` for `{key}`"))?,
+        };
+        let (min, max) = (setting.min, setting.max);
+        if !(min..=max).contains(&number) {
+            return Err(format!("`{key}` must be between {min} and {max}"));
+        }
+        *(setting.get_mut)(self) = number;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_values_comments_and_blanks() {
+        let config = Config::parse("# hi\n\nwidth = 800 # points\nvsync=false\n").unwrap();
+        let expected = Config {
+            width: 800.0,
+            vsync: 0.0,
+            ..Config::default()
+        };
+        assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn reports_the_offending_line() {
+        for (text, message) in [
+            (
+                "wdith = 1\nwidth = x",
+                "line 2: invalid value `x` for `width`",
+            ),
+            ("vsync = yes", "line 1: invalid value `yes` for `vsync`"),
+            ("height = 0", "line 1: `height` must be between 64 and 8192"),
+            ("time = nan", "line 1: `time` must be between 0 and 24"),
+            ("height", "line 1: expected `key = value`"),
+        ] {
+            assert_eq!(Config::parse(text).unwrap_err(), message);
+        }
+    }
+
+    #[test]
+    fn saving_and_loading_round_trips() {
+        let path = std::env::temp_dir().join(format!("brick-config-{}.cfg", std::process::id()));
+        let mut config = Config::default();
+        for setting in SETTINGS {
+            let default = setting.get(&config);
+            assert!(
+                (setting.min..=setting.max).contains(&default),
+                "{}",
+                setting.key
+            );
+            setting.set(&mut config, default + setting.step);
+        }
+        config.save(&path).unwrap();
+        assert_eq!(Config::load(&path), Ok(config));
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn values_stay_in_range() {
+        let mut config = Config::default();
+        let storm = SETTINGS.iter().find(|s| s.key == "storm").unwrap();
+        storm.set(&mut config, 7.0);
+        assert_eq!(config.storm, 1.0);
+        storm.set(&mut config, 0.031);
+        assert_eq!(storm.display(&config), "4 %");
+        config.time = 16.122_358;
+        let time = SETTINGS.iter().find(|s| s.key == "time").unwrap();
+        assert_eq!(time.display(&config), "16:07");
+    }
+}
