@@ -149,7 +149,7 @@ if [ -z "$(git status --porcelain -- crates)" ]; then
     if git rev-parse --verify origin/main >/dev/null 2>&1; then
         base=$(git merge-base HEAD origin/main)
         if [ "$base" != "$(git rev-parse HEAD)" ]; then
-            for commit in $(git rev-list --reverse "$base"..HEAD); do
+            for commit in $(git rev-list --reverse --no-merges "$base"..HEAD); do
                 check_commit "$commit"
             done
         elif git rev-parse --verify HEAD~1 >/dev/null 2>&1; then
