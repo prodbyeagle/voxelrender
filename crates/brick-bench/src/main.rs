@@ -23,7 +23,7 @@ const VIEWS: &[(&str, &[&str])] = &[
     ("magic", &["--biome", "zauber"]),
     ("cave", &["--camera", "100,-150,-248,90,0"]),
     ("high", &["--biome", "wald", "--above", "900"]),
-    ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
+    ("flight", &["--camera", "136,700,-1478,30,5", "--fly", "40"]),
 ];
 
 struct Args {
