@@ -279,13 +279,14 @@ pub struct Pipeline {
 }
 
 impl Pipeline {
-    /// Uses larger tiles than usual, for kernels whose threads share their work.
-    pub fn with_tiles(mut self, tile: usize) -> Result<Self, String> {
-        if tile * tile > self.threads {
-            return Err(format!("`{}` has too few threads for tiles", self.name));
+    /// Uses larger tiles than usual, for kernels whose threads share their work. Older GPUs allow
+    /// fewer threads for the same kernel, and get the largest tiles that fit, halving each time.
+    pub fn with_tiles(mut self, largest: usize) -> Self {
+        self.tile = largest;
+        while self.tile > 1 && self.tile * self.tile > self.threads {
+            self.tile /= 2;
         }
-        self.tile = tile;
-        Ok(self)
+        self
     }
 }
 

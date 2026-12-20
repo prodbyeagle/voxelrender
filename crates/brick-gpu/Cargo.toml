@@ -1,6 +1,6 @@
 [package]
 name = "brick-gpu"
-version = "26.12.3"
+version = "26.12.4"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true

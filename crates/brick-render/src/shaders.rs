@@ -54,13 +54,13 @@ impl Pipelines {
     pub fn new(library: &Library) -> Result<Self, String> {
         Ok(Self {
             trace_half: library.pipeline("trace_half")?,
-            // Same as `GROUP_PIXELS` in `shaders/trace.metal`.
-            trace_full: library.pipeline("trace_full")?.with_tiles(32)?,
+            // At most what `GROUP_PIXELS` holds in `shaders/trace.metal`.
+            trace_full: library.pipeline("trace_full")?.with_tiles(32),
             update_cache: library.pipeline("update_cache")?,
             resolve_cache: library.pipeline("resolve_cache")?,
             trace_light: library.pipeline("trace_light")?,
             accumulate: library.pipeline("accumulate")?,
-            blur: library.pipeline("blur")?.with_tiles(32)?,
+            blur: library.pipeline("blur")?.with_tiles(32),
             compose: library.pipeline("compose")?,
             upscale: library.pipeline("upscale")?,
             finish: library.pipeline("finish")?,
