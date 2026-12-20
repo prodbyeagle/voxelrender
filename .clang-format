@@ -1,0 +1,18 @@
+# Metal uses the same indent as rustfmt. Trailing comments are aligned in each
+# block; clang-format is not asked to reflow them, so shader comments stay put.
+BasedOnStyle: LLVM
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 100
+AllowShortFunctionsOnASingleLine: All
+AllowShortIfStatementsOnASingleLine: WithoutElse
+AllowShortLoopsOnASingleLine: true
+SortIncludes: Never
+BreakBeforeBraces: Attach
+PointerAlignment: Right
+ReferenceAlignment: Right
+DerivePointerAlignment: false
+ReflowComments: false
+AlignTrailingComments: true
+SpacesBeforeTrailingComments: 1

@@ -40,13 +40,13 @@ struct Light {
     float4 sunlight; // w: haze per voxel of distance.
     float4 zenith;   // w: brightness of the stars.
     float4 horizon;
-    float4 glow;     // Around the sun. w: scales everything that emits light.
+    float4 glow; // Around the sun. w: scales everything that emits light.
 };
 
 constant uint MODE_REFERENCE = 0; // Finds the light the slow way, without cache or blur.
 constant uint MODE_PATH = 1;
-constant uint MODE_RAY = 2;       // No fine shading in corners.
-constant uint MODE_SIMPLE = 3;    // No bounced light at all.
+constant uint MODE_RAY = 2;    // No fine shading in corners.
+constant uint MODE_SIMPLE = 3; // No bounced light at all.
 
 // What to show instead of the finished image.
 constant uint VIEW_LIGHT = 1;    // Light without the colors of surfaces.
@@ -57,23 +57,23 @@ struct Frame {
     Camera camera;
     Camera previous;
     Light light;
-    float4 jitter;       // Shift of this frame and the last one within a pixel.
-    uint2 size;          // Traced pixels.
+    float4 jitter; // Shift of this frame and the last one within a pixel.
+    uint2 size;    // Traced pixels.
     uint index;
-    uint history;        // Longest history to keep. 0 discards it.
+    uint history; // Longest history to keep. 0 discards it.
     uint mode;
     uint shadows;
-    float lod_distance;  // How far the finest voxels reach. Each further level reaches twice as far.
+    float lod_distance; // How far the finest voxels reach. Each further level reaches twice as far.
     float cache_history; // Samples that patches of the light cache average over.
     uint view;
-    uint is_still;       // 1 if nothing changed for a while: not the camera, the light or the world.
-    uint light_step;     // Light is found for every so many pixels along each axis.
-    uint guesses;        // 1 if most of the difficult pixels may be guessed. See `trace_full`.
-    float4 clouds;       // x: share of the sky they cover, yz: how far they moved, w: height of the base.
-    float4 wind;         // As in `World`.
-    int4 base;           // w: tiny voxels per voxel.
-    int4 squares;        // As in `World`, with both rests in z, 16 bits each.
-    float4 air;          // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon.
+    uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world.
+    uint light_step; // Light is found for every so many pixels along each axis.
+    uint guesses;    // 1 if most of the difficult pixels may be guessed. See `trace_full`.
+    float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
+    float4 wind;   // As in `World`.
+    int4 base;     // w: tiny voxels per voxel.
+    int4 squares;  // As in `World`, with both rests in z, 16 bits each.
+    float4 air;    // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon.
     Ring rings[RING_LEVELS];
 };
 
@@ -99,7 +99,7 @@ struct Hit {
     uint material; // 0 is a miss.
     uint face;     // axis * 2, plus 1 if the surface faces the negative direction.
     int level;
-    int3 voxel;    // Within the ring, in its voxels.
+    int3 voxel; // Within the ring, in its voxels.
     // Brightness of the color of plants, where 128 is normal. For rays that see plants but hit
     // something else: whether they came through a voxel with a plant.
     uint shade;
@@ -119,9 +119,7 @@ static uint pcg(thread uint &state) {
     return word >> 22 ^ word;
 }
 
-static float random(thread uint &state) {
-    return float(pcg(state) >> 8) * 0x1p-24;
-}
+static float random(thread uint &state) { return float(pcg(state) >> 8) * 0x1p-24; }
 
 static uint hash(int3 at) {
     uint state = uint(at.x) * 73856093u ^ uint(at.y) * 19349663u ^ uint(at.z) * 83492791u;
@@ -173,13 +171,13 @@ struct Surface {
 constant uint GUESSED = 1u << 23;
 
 static uint4 pack_surface(Hit hit) {
-    return uint4(as_type<uint>(hit.t), hit.face | uint(hit.level) << 4 | hit.material << 8
-                     | hit.shade << 24, 0, 0);
+    return uint4(as_type<uint>(hit.t),
+                 hit.face | uint(hit.level) << 4 | hit.material << 8 | hit.shade << 24, 0, 0);
 }
 
 static Surface unpack_surface(uint2 packed) {
-    return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15), packed.y >> 8 & 0x7FFF,
-            packed.y >> 24};
+    return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15),
+            packed.y >> 8 & 0x7FFF, packed.y >> 24};
 }
 
 // Where a point appears on the screen. The inverse of `view_ray`.
@@ -187,7 +185,8 @@ static float2 project(Camera camera, float3 position) {
     float3 offset = position - camera.position.xyz;
     float depth = dot(offset, camera.forward.xyz);
     float2 screen = float2(dot(offset, camera.right.xyz) / length_squared(camera.right.xyz),
-                           dot(offset, camera.up.xyz) / length_squared(camera.up.xyz)) / depth;
+                           dot(offset, camera.up.xyz) / length_squared(camera.up.xyz)) /
+                    depth;
     return depth > 0.0 ? float2(screen.x + 1.0, 1.0 - screen.y) * 0.5 : float2(-1.0);
 }
 
@@ -208,9 +207,7 @@ static float2 pixel_uv(uint2 at, constant Frame &frame) {
 
 // How far apart two voxel faces may be and still count as the same surface. Grows with distance,
 // where a pixel covers several voxels.
-static float plane_tolerance(float t) {
-    return 0.1 + t * 0.002;
-}
+static float plane_tolerance(float t) { return 0.1 + t * 0.002; }
 
 // Voxels that light may be shared across on plants, whose parts are all at different heights.
 constant float PLANT_TOLERANCE = 3.0;
@@ -221,17 +218,21 @@ static float surface_tolerance(Surface surface) {
 
 constant float PART_METERS = 0.0125; // As in `brick-world/src/scale.rs`.
 
-static float voxel_meters(constant Frame &frame) {
-    return float(frame.base.w) * PART_METERS;
-}
+static float voxel_meters(constant Frame &frame) { return float(frame.base.w) * PART_METERS; }
 
 static World world_of(const device uint *cells, const device Brick *bricks,
                       const device uint *plants, constant Frame &frame) {
-    return {cells, bricks, frame.rings, plants, frame.camera.position.xyz, frame.base.xyz,
-            frame.wind, frame.base.w, frame.squares,
-            int2(frame.squares.z & 0xFFFF, frame.squares.z >> 16), 1.0 / float(frame.squares.w)};
+    return {cells,
+            bricks,
+            frame.rings,
+            plants,
+            frame.camera.position.xyz,
+            frame.base.xyz,
+            frame.wind,
+            frame.base.w,
+            frame.squares,
+            int2(frame.squares.z & 0xFFFF, frame.squares.z >> 16),
+            1.0 / float(frame.squares.w)};
 }
 
-static float luminance(float3 c) {
-    return dot(c, float3(0.2126, 0.7152, 0.0722));
-}
+static float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

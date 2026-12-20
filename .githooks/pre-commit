@@ -1,0 +1,19 @@
+#!/bin/sh
+# Refuse commits on main, then run the fast checks when this tree has them.
+set -eu
+
+branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+if [ "$branch" = "main" ]; then
+    echo "error: do not commit on main; use a branch and a pull request" >&2
+    exit 1
+fi
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+if [ -x scripts/versions.sh ]; then
+    scripts/versions.sh
+fi
+if [ -x scripts/format.sh ]; then
+    scripts/format.sh --check
+fi

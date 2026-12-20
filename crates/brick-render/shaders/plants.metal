@@ -1,10 +1,10 @@
 // Plants are models made of tiny voxels, `World::parts` of which are as wide as a voxel of the world.
 // See `brick-plants`, which draws them and packs them for the buffer that `World::plants` points to.
 
-constant uint PLANT = 1u << 15;    // Set in materials that are plants.
-constant uint PLANT_FACE = 8;      // What plants have instead of one of the six sides of a voxel.
+constant uint PLANT = 1u << 15; // Set in materials that are plants.
+constant uint PLANT_FACE = 8;   // What plants have instead of one of the six sides of a voxel.
 constant uint UP_FACE = 2;
-constant uint PLANT_TINT = 0xFF;   // Stands for the color of the ground.
+constant uint PLANT_TINT = 0xFF; // Stands for the color of the ground.
 constant uint PLANT_TINTS = 8;
 constant uint PLANT_HEADER = 12;
 constant uint PLANT_MIPS = 4;
@@ -41,10 +41,14 @@ static float2 wind_at(int2 square, uint look, float4 wind) {
 
 static float3 turn_back(float3 v, uint turn) {
     switch (turn) {
-    case 0: return v;
-    case 1: return float3(v.z, v.y, -v.x);
-    case 2: return float3(-v.x, v.y, -v.z);
-    default: return float3(-v.z, v.y, v.x);
+    case 0:
+        return v;
+    case 1:
+        return float3(v.z, v.y, -v.x);
+    case 2:
+        return float3(-v.x, v.y, -v.z);
+    default:
+        return float3(-v.z, v.y, v.x);
     }
 }
 
@@ -59,13 +63,12 @@ static bool hit_plant(World world, uint id, int level, int3 corner, float3 from,
     // Integers are slow to divide. Counted from the base, numbers are small enough for floats.
     int spacing = world.squares.w;
     int2 local = corner.xz - world.base.xz;
-    int2 steps = int2(floor((float2(local + world.squares_rest) + 0.5) * world.squares_inverse))
-        - int2(id >> 4 & 1, id >> 5 & 1);
+    int2 steps = int2(floor((float2(local + world.squares_rest) + 0.5) * world.squares_inverse)) -
+                 int2(id >> 4 & 1, id >> 5 & 1);
     int2 square = world.squares.xy + steps;
     uint look = plant_hash(square);
     uint variant = (look >> 22) * 3 >> 10;
-    const device uint *header =
-        world.plants + PLANT_TINTS + (shape * 3 + variant) * PLANT_HEADER;
+    const device uint *header = world.plants + PLANT_TINTS + (shape * 3 + variant) * PLANT_HEADER;
     float height = float(header[2 * PLANT_MIPS]);
     float bend = as_type<float>(header[2 * PLANT_MIPS + 1]);
 
@@ -73,8 +76,8 @@ static bool hit_plant(World world, uint id, int level, int3 corner, float3 from,
     uint room = uint(spacing * parts / 2);
     int2 offset = int2(uint2(look >> 4 & 0xFFF, look >> 16 & 0xFFF) * room >> 12) * 2;
     int2 middle = (local + world.squares_rest - steps * spacing) * parts - offset - PLANT_WIDTH / 2;
-    float3 o = float3(from.x, from.y + section, from.z) * float(parts)
-        + float3(middle.x, 0.0, middle.y);
+    float3 o =
+        float3(from.x, from.y + section, from.z) * float(parts) + float3(middle.x, 0.0, middle.y);
     float3 ray = d * float(parts);
     float away = distance(from, world.eye - float3(corner - world.base)) * float(parts);
     world.wind.z *= saturate(2.0 - away / PLANT_CALM);
@@ -124,7 +127,9 @@ static bool hit_plant(World world, uint id, int level, int3 corner, float3 from,
     for (int i = 0; i < 40; i++) {
         if (any(cell >> 2 != block)) {
             block = cell >> 2;
-            mask = *(const device packed_uint2 *)(masks + 2 * (block.x + blocks * (block.z + blocks * block.y)));
+            mask =
+                *(const device packed_uint2 *)(masks + 2 * (block.x +
+                                                            blocks * (block.z + blocks * block.y)));
         }
         int3 in = cell & 3;
         uint bit = in.x + 4 * in.z + 16 * in.y;

@@ -71,8 +71,8 @@ static Hit trace(World world, float3 origin, float3 direction, float t, float t_
                 uint i = in.x + 8 * (in.y + 8 * in.z);
                 uint block = (in.y >> 2) + (in.z & 4) * 2;
                 uint near_x = 0x0F0F0F0Fu << (in.x & 4);
-                uint4 slabs = uint4(brick.mask[block], brick.mask[block + 2],
-                                    brick.mask[block + 4], brick.mask[block + 6]);
+                uint4 slabs = uint4(brick.mask[block], brick.mask[block + 2], brick.mask[block + 4],
+                                    brick.mask[block + 6]);
                 uint near = (slabs.x | slabs.y | slabs.z | slabs.w) & near_x;
                 bool solid = slabs[in.z & 3] >> (i & 31) & 1;
                 material = solid ? brick_material(brick, i) : 0;
@@ -90,8 +90,8 @@ static Hit trace(World world, float3 origin, float3 direction, float t, float t_
                         miss.shade = 1;
                         Hit hit = {t, 0, 0, level, voxel, 0};
                         if (hit_plant(world, material, level, ring.origin.xyz + (low << level),
-                                      origin - corner, direction, t,
-                                      min3(exit.x, exit.y, exit.z), hit)) {
+                                      origin - corner, direction, t, min3(exit.x, exit.y, exit.z),
+                                      hit)) {
                             return hit;
                         }
                     }

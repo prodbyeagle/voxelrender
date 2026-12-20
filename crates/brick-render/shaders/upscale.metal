@@ -20,13 +20,9 @@ constant float GUESS_REACH = 3.5;
 
 // Averages are taken with bright colors toned down. A single very bright sample would otherwise
 // outweigh all others and make edges flicker.
-static float3 tone_down(float3 c) {
-    return c / (1.0 + luminance(c));
-}
+static float3 tone_down(float3 c) { return c / (1.0 + luminance(c)); }
 
-static float3 tone_up(float3 c) {
-    return c / max(1.0 - luminance(c), 1e-3);
-}
+static float3 tone_up(float3 c) { return c / max(1.0 - luminance(c), 1e-3); }
 
 // Reads between pixels with a Catmull-Rom curve, which stays sharp where plain blending gets
 // softer with every frame. The corners weigh so little that they can be left out.
@@ -43,11 +39,11 @@ static float4 read_history(texture2d<float, access::sample> history, float2 at) 
     float2 before = (center - 1.0) / size;
     float2 middle = (center + w2 / w12) / size;
     float2 after = (center + 2.0) / size;
-    float4 sum = history.sample(linear, middle) * (w12.x * w12.y)
-        + history.sample(linear, float2(middle.x, before.y)) * (w12.x * w0.y)
-        + history.sample(linear, float2(middle.x, after.y)) * (w12.x * w3.y)
-        + history.sample(linear, float2(before.x, middle.y)) * (w0.x * w12.y)
-        + history.sample(linear, float2(after.x, middle.y)) * (w3.x * w12.y);
+    float4 sum = history.sample(linear, middle) * (w12.x * w12.y) +
+                 history.sample(linear, float2(middle.x, before.y)) * (w12.x * w0.y) +
+                 history.sample(linear, float2(middle.x, after.y)) * (w12.x * w3.y) +
+                 history.sample(linear, float2(before.x, middle.y)) * (w0.x * w12.y) +
+                 history.sample(linear, float2(after.x, middle.y)) * (w3.x * w12.y);
     float total = w12.x * w12.y + w12.x * (w0.y + w3.y) + w12.y * (w0.x + w3.x);
     // Such a curve overshoots at edges. Repeated every frame, that would build up to stripes, so
     // stay between the four pixels around.
@@ -129,8 +125,9 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
     float depth = 1.0 / max(depths.read(uint2(clamp(nearest, 0, last))).x, 1e-7);
     float2 spot = float2(here.x / traced.x, 1.0 - here.y / traced.y) * 2.0 - 1.0;
     Camera camera = frame.camera;
-    float3 position = camera.position.xyz + depth * (camera.forward.xyz
-        + camera.right.xyz * spot.x + camera.up.xyz * spot.y);
+    float3 position =
+        camera.position.xyz +
+        depth * (camera.forward.xyz + camera.right.xyz * spot.x + camera.up.xyz * spot.y);
     float2 uv = project(frame.previous, position);
     float old_depth = dot(position - frame.previous.position.xyz, frame.previous.forward.xyz);
     float2 before = uv * screen;
@@ -144,11 +141,13 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
         if (moves) seen = seen_before(old_depths, uv * traced - frame.jitter.zw, old_depth);
         // What was hidden until now must not keep the color of what hid it. Elsewhere, colors that
         // are far from anything around here are out of date, unless nothing can have changed.
-        bool is_still = frame.is_still && fmod(colors.read(uint2(clamp(nearest, 0, last))).a, 2.0) > 0.5;
+        bool is_still =
+            frame.is_still && fmod(colors.read(uint2(clamp(nearest, 0, last))).a, 2.0) > 0.5;
         // With few real samples around, their spread is uncertain.
         float unsure = 1.0 + GUESS_REACH * (1.0 - trusted / 9.0);
         float reach = is_still ? STILL_REACH * unsure : MOTION_REACH * unsure * seen;
-        old.rgb = clamp(old.rgb, mean - deviation * reach - 0.002, mean + deviation * reach + 0.002);
+        old.rgb =
+            clamp(old.rgb, mean - deviation * reach - 0.002, mean + deviation * reach + 0.002);
         old.w = min(old.w, is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen));
     }
     output.write(float4((old.rgb * old.w + sum) / (old.w + weights), old.w + weights), at);
