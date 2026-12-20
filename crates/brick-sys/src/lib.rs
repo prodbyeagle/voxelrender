@@ -3,6 +3,7 @@
 #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
 compile_error!("Brickstorm supports macOS on Apple silicon only");
 
+pub mod audio;
 pub mod ffi;
 pub mod objc;
 pub mod sel;

@@ -1,0 +1,12 @@
+[package]
+name = "brick-audio"
+version = "26.12.1"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+brick-sys.workspace = true
+
+[lints]
+workspace = true

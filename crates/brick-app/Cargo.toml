@@ -1,11 +1,12 @@
 [package]
 name = "brick-app"
-version = "26.12.1"
+version = "26.12.2"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+brick-audio.workspace = true
 brick-core.workspace = true
 brick-gen.workspace = true
 brick-gpu.workspace = true

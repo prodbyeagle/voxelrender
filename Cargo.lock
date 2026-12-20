@@ -4,8 +4,9 @@ version = 4
 
 [[package]]
 name = "brick-app"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
+ "brick-audio",
  "brick-core",
  "brick-gen",
  "brick-gpu",
@@ -13,6 +14,13 @@ dependencies = [
  "brick-sys",
  "brick-ui",
  "brick-world",
+]
+
+[[package]]
+name = "brick-audio"
+version = "26.12.1"
+dependencies = [
+ "brick-sys",
 ]
 
 [[package]]
@@ -24,11 +32,11 @@ dependencies = [
 
 [[package]]
 name = "brick-core"
-version = "26.12.1"
+version = "26.12.2"
 
 [[package]]
 name = "brick-gen"
-version = "26.12.3"
+version = "26.12.4"
 dependencies = [
  "brick-core",
  "brick-plants",
@@ -64,11 +72,11 @@ dependencies = [
 
 [[package]]
 name = "brick-sys"
-version = "26.12.1"
+version = "26.12.2"
 
 [[package]]
 name = "brick-ui"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "brick-core",
  "brick-gpu",

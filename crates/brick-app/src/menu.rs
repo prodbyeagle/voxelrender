@@ -1,6 +1,7 @@
 //! The debug menu, with every setting: which settings there are to see, and in what order.
 
 use crate::presets::Preset;
+use crate::sound;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::Biome;
 use brick_ui::{Rect, Slider, Ui};
@@ -76,6 +77,17 @@ pub const SECTIONS: &[(&str, &[&str])] = &[
             "max_fps",
         ],
     ),
+    (
+        "Ton",
+        &[
+            "volume",
+            "volume_world",
+            "volume_water",
+            "volume_body",
+            "volume_menu",
+            "sound_in_background",
+        ],
+    ),
     ("Steuerung", &["mouse_speed", "mouse_inverted"]),
     ("Anzeige", &["debug_view", "ui_scale"]),
 ];
@@ -97,7 +109,7 @@ pub enum Action {
 pub fn show(
     ui: &mut Ui,
     config: &mut Config,
-    flying: &mut bool,
+    (flying, sound): (&mut bool, &mut sound::Debug),
     (biomes, presets): (&[Biome], [&[Preset]; 2]),
     (width, height): (f32, f32),
 ) -> Option<Action> {
@@ -146,6 +158,8 @@ pub fn show(
                 control(ui, setting, config, setting.get(&defaults));
             }
         }
+        ui.heading("Ton testen");
+        sound::show_controls(ui, sound);
     });
     action
 }

@@ -6,6 +6,6 @@ mod stream;
 mod terrain;
 mod trees;
 
-pub use biome::{Biome, DEFAULT_BIOMES, parse_biomes};
+pub use biome::{Biome, DEFAULT_BIOMES, TreeKind, parse_biomes};
 pub use stream::{BuildTimings, Builder, Focus, Streamer};
-pub use terrain::{Terrain, WorldSettings};
+pub use terrain::{Site, Terrain, WaterKind, WorldSettings};

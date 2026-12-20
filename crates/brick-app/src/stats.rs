@@ -5,7 +5,7 @@ use brick_ui::{Align, Fill, Rect, Style, Ui, theme};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-const AREA: Rect = Rect::new(14.0, 14.0, 244.0, 128.0);
+pub const AREA: Rect = Rect::new(14.0, 14.0, 244.0, 128.0);
 const INTERVAL: Duration = Duration::from_millis(400);
 /// Frames in the graph, one point wide each, and the frame time at its top edge.
 const GRAPH_FRAMES: usize = 212;
