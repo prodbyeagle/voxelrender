@@ -18,4 +18,4 @@ mod widgets;
 
 pub use painter::{Align, Color, Fill, Painter, Rect, Vec2};
 pub use text::Style;
-pub use widgets::{Input, Slider, Ui};
+pub use widgets::{Feedback, Input, Slider, Ui};

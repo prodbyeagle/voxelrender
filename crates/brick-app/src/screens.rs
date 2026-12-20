@@ -29,7 +29,7 @@ pub enum Choice {
 }
 
 /// A page of settings, by key.
-const PAGES: [(&str, &[&str]); 3] = [
+const PAGES: [(&str, &[&str]); 4] = [
     (
         "Grafik",
         &[
@@ -58,6 +58,17 @@ const PAGES: [(&str, &[&str]); 3] = [
             "vignette",
             "fringes",
             "grain",
+        ],
+    ),
+    (
+        "Ton",
+        &[
+            "volume",
+            "volume_world",
+            "volume_water",
+            "volume_body",
+            "volume_menu",
+            "sound_in_background",
         ],
     ),
     (
@@ -220,7 +231,7 @@ fn settings(
                     choice = Some(Choice::ToggleFullScreen);
                 }
             }
-            2 => {
+            3 => {
                 ui.heading("Tasten");
                 for (key, action) in KEYS {
                     ui.line(action, key);

@@ -138,6 +138,13 @@ settings! {
     mouse_inverted = 0.0, "Maus umkehren", 0.0..1.0 / 1.0, None, SWITCH;
     /// Vertical field of view in degrees.
     fov = 69.0, "Sichtfeld", 40.0..110.0 / 1.0, Degrees;
+    /// Volumes, as the player sees them. See `brick-app/src/sound`.
+    volume = 0.8, "Gesamt", 0.0..1.0 / 0.05, Percent;
+    volume_world = 1.0, "Umgebung", 0.0..1.0 / 0.05, Percent;
+    volume_water = 1.0, "Wasser", 0.0..1.0 / 0.05, Percent;
+    volume_body = 1.0, "Schritte und Körper", 0.0..1.0 / 0.05, Percent;
+    volume_menu = 0.7, "Menü", 0.0..1.0 / 0.05, Percent;
+    sound_in_background = 0.0, "Ton im Hintergrund", 0.0..1.0 / 1.0, None, SWITCH;
     speed = 5.0, "Flugtempo", 1.0..60.0 / 1.0, MetersPerSecond;
     player_height = 0.5, "Größe", 0.2..2.0 / 0.05, Meters;
     player_pace = 1.0, "Lauftempo", 0.3..4.0 / 0.05, Percent;

@@ -5,6 +5,7 @@ mod menu;
 mod player;
 mod presets;
 mod screens;
+mod sound;
 mod stats;
 mod window;
 
@@ -22,6 +23,7 @@ use menu::Action;
 use player::{Body, Controls, Player};
 use presets::Preset;
 use screens::{Choice, Screen};
+use sound::{Moment, Sounds};
 use stats::Stats;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -53,6 +55,11 @@ const WARM_UP_FRAMES: u32 = 45;
 const COVER_FADE: f32 = 0.5;
 /// The highest setting for the frame rate means no limit.
 const UNLIMITED_FPS: f32 = 260.0;
+/// Time between looks at whether the window can be seen again.
+const HIDDEN_FRAME: Duration = Duration::from_millis(16);
+/// How loud the world is behind the main menu, and behind the pause menu.
+const TITLE_VOLUME: f32 = 0.7;
+const PAUSE_VOLUME: f32 = 0.3;
 /// Behind the main menu, the camera is this many voxels higher, and turns, in radians per second.
 const TITLE_HEIGHT: i32 = 60;
 const TITLE_TURN: f32 = 0.03;
@@ -115,7 +122,7 @@ fn run(args: &Args) -> Result<(), String> {
     let streamer = Streamer::new(terrain.clone(), focus);
     match &args.screenshot {
         Some(path) => {
-            let scene = (&mut renderer, &streamer, &*terrain, camera);
+            let scene = (&mut renderer, &streamer, &terrain, camera);
             render_to_file(args, &device, &config, scene, path)
         }
         None => {
@@ -183,7 +190,7 @@ fn render_to_file(
     args: &Args,
     device: &Device,
     config: &Config,
-    (renderer, streamer, terrain, mut camera): (&mut Renderer, &Streamer, &Terrain, Camera),
+    (renderer, streamer, terrain, mut camera): (&mut Renderer, &Streamer, &Arc<Terrain>, Camera),
     path: &Path,
 ) -> Result<(), String> {
     let start = Instant::now();
@@ -205,6 +212,7 @@ fn render_to_file(
         None
     };
     let presets = presets::parse(presets::INCLUDED)?;
+    let mut sounds = (args.screen.as_deref() == Some("hearing")).then(Sounds::silent);
     let mut stats = Stats::default();
     let mut gpu = FrameStats::default();
     let mut passes: Vec<(String, FrameStats)> = Vec::new();
@@ -244,7 +252,24 @@ fn render_to_file(
             let size = (args.size.0 as f32, args.size.1 as f32);
             ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
             let size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
+            if let Some(sounds) = &mut sounds {
+                let world = |at| renderer.voxel(at);
+                sounds.update(&Moment {
+                    seconds: 1.0 / 60.0,
+                    config,
+                    terrain,
+                    camera: &camera,
+                    world: &world,
+                    footing: None,
+                    speed: args.fly,
+                    running: true,
+                    volume: 1.0,
+                    active: true,
+                });
+                sound::show_panel(ui, sounds, [14.0, 14.0]);
+            }
             match &args.screen {
+                Some(_) if sounds.is_some() => {}
                 Some(name) => show_screen(ui, name, config, size)?,
                 None => {
                     let (width, height) = (args.size.0 as u32, args.size.1 as u32);
@@ -253,7 +278,7 @@ fn render_to_file(
                     menu::show(
                         ui,
                         &mut config.clone(),
-                        &mut false,
+                        (&mut false, &mut sound::Debug::default()),
                         (terrain.biomes(), [&presets, &[]]),
                         size,
                     );
@@ -310,7 +335,8 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, size: (f32, f32)) -> Re
         "pause" => Screen::Pause,
         "graphics" => settings(0),
         "image" => settings(1),
-        "controls" => settings(2),
+        "sound" => settings(2),
+        "controls" => settings(3),
         "loading" => {
             screens::show_loading(ui, size, Some(0.6), 1.0);
             return Ok(());
@@ -393,6 +419,8 @@ struct Session {
     was_captured: bool,
     arrow_repeat: Repeat,
     stats: Stats,
+    /// `None` when the game runs by itself, as for measurements.
+    sounds: Option<Sounds>,
     /// Seconds that the keys will still be explained for.
     hint_left: f32,
 }
@@ -436,6 +464,7 @@ impl Session {
             was_captured: false,
             arrow_repeat: Repeat::default(),
             stats: Stats::default(),
+            sounds: None,
             hint_left: HINT_SECONDS,
             device: device.clone(),
         })
@@ -457,6 +486,8 @@ impl Session {
         if is_automatic {
             self.loading = None;
             self.cover = 0.0;
+        } else {
+            self.sounds = Some(Sounds::new());
         }
         // Kept only for --frames runs.
         let (mut frames, mut gpu) = (FrameStats::default(), FrameStats::default());
@@ -520,6 +551,9 @@ impl Session {
                     self.steer(seconds, args.fly);
                 }
             }
+            // Also while the window is hidden, or the last sounds would go on forever.
+            let seconds = elapsed.unwrap_or(HIDDEN_FRAME).as_secs_f32();
+            self.update_sounds(seconds);
             if self.draw(elapsed.unwrap_or_default().as_secs_f32())? {
                 rendered += u64::from(counts);
                 if let Some(elapsed) = elapsed {
@@ -532,7 +566,7 @@ impl Session {
             } else {
                 skipped += 1;
                 last_frame = None;
-                std::thread::sleep(Duration::from_millis(16));
+                std::thread::sleep(HIDDEN_FRAME);
             }
         }
 
@@ -573,6 +607,39 @@ impl Session {
         while Instant::now() < due {
             std::hint::spin_loop();
         }
+    }
+
+    /// Lets the sound follow what happens.
+    fn update_sounds(&mut self, seconds: f32) {
+        let view = self.view();
+        let is_at_title = self.is_at_title();
+        let is_playing = self.is_playing();
+        let Some(sounds) = &mut self.sounds else {
+            return;
+        };
+        if let Some(feedback) = self.ui.take_feedback() {
+            sounds.answer(feedback);
+        }
+        let volume = match self.screen {
+            Screen::Game => 1.0,
+            _ if is_at_title => TITLE_VOLUME,
+            _ => PAUSE_VOLUME,
+        };
+        let scale = self.terrain.settings().scale;
+        let world = |at| self.renderer.voxel(at);
+        let player = self.player.as_ref().filter(|_| is_playing);
+        sounds.update(&Moment {
+            seconds,
+            config: &self.config,
+            terrain: &self.terrain,
+            camera: &view,
+            world: &world,
+            footing: player.map(|player| player.footing(&world, scale)),
+            speed: self.velocity.length() * scale.meters(),
+            running: is_playing || is_at_title,
+            volume: volume * (1.0 - self.cover),
+            active: self.window.is_active(),
+        });
     }
 
     /// Covers the world until everything around the camera is there.
@@ -785,6 +852,14 @@ impl Session {
             let position = describe_position(&self.terrain, &self.camera);
             self.stats.show(&mut self.ui, [&resolution, &position]);
         }
+        if let Some(sounds) = &mut self.sounds {
+            let top = if self.stats.visible {
+                stats::AREA.y + stats::AREA.height + 12.0
+            } else {
+                stats::AREA.y
+            };
+            sound::show_panel(&mut self.ui, sounds, [stats::AREA.x, top]);
+        }
         // Whoever opens the menu has understood.
         if self.menu_open {
             self.hint_left = self.hint_left.min(HINT_FADE);
@@ -796,10 +871,12 @@ impl Session {
         }
         if self.menu_open {
             let mut flying = self.player.is_none();
+            let mut silent = sound::Debug::default();
+            let sound = self.sounds.as_mut().map_or(&mut silent, |s| &mut s.debug);
             let action = menu::show(
                 &mut self.ui,
                 &mut self.config,
-                &mut flying,
+                (&mut flying, sound),
                 (self.terrain.biomes(), [&self.presets, &self.own_presets]),
                 size,
             );

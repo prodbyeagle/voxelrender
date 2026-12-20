@@ -56,6 +56,9 @@ pub struct Biome {
     pub clarity: f32,
     /// How brightly foam on it glows, from 0 to 1.
     pub water_glow: f32,
+    /// What can be heard now and then, by name, and how many times per minute. The game knows the
+    /// names.
+    pub sounds: Vec<(String, f32)>,
     pub mood: Mood,
 }
 
@@ -78,6 +81,7 @@ impl Biome {
             water: [0.03, 0.14, 0.22],
             clarity: 1.5,
             water_glow: 0.0,
+            sounds: Vec::new(),
             mood: Mood::default(),
         }
     }
@@ -114,6 +118,7 @@ impl Biome {
             "water" => self.water = parse_color(value)?,
             "clarity" => self.clarity = number(0.1, 8.0)?,
             "water_glow" => self.water_glow = number(0.0, 1.0)?,
+            "sounds" => self.sounds = list().map(parse_sound).collect::<Result<_, _>>()?,
             "sky" => self.mood.sky = color()?,
             "horizon" => self.mood.horizon = color()?,
             "light" => self.mood.light = color()?,
@@ -136,6 +141,15 @@ fn parse_plant(text: &str) -> Result<(usize, f32), String> {
     let share = share.filter(|share| (0.0..=1.0).contains(share));
     let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
     Ok((plant, share))
+}
+
+/// Reads the name of a sound and how often it is heard, like `owl 2`.
+fn parse_sound(text: &str) -> Result<(String, f32), String> {
+    let (name, rate) = text.split_once(' ').unwrap_or((text, ""));
+    let rate = rate.trim().parse().ok();
+    let rate = rate.filter(|rate| (0.0..=120.0).contains(rate));
+    let rate = rate.ok_or_else(|| format!("`{name}` needs a number per minute, up to 120"))?;
+    Ok((name.into(), rate))
 }
 
 fn parse_kind(name: &str) -> Result<TreeKind, String> {
@@ -215,6 +229,10 @@ mod tests {
             (
                 "[A]\nflora = rose",
                 "line 2: `rose` needs a share from 0 to 1",
+            ),
+            (
+                "[A]\nsounds = owl 2, bird",
+                "line 2: `bird` needs a number per minute, up to 120",
             ),
             ("[A]\ncolour = 1", "line 2: unknown key `colour`"),
             ("", "there are no biomes"),
