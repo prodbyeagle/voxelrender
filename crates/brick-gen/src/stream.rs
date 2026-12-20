@@ -62,7 +62,7 @@ impl Focus {
 struct Ring {
     origin: [i32; 3],
     filled: CellBox,
-    cells: Vec<Cell>,
+    cells: Arc<[Cell]>,
 }
 
 const FULL: CellBox = [[0; 3], [CELLS; 3]];
@@ -264,10 +264,11 @@ impl Builder {
                 .map(|(_, slot)| slot as u32)
                 .collect()
         });
+        let cells: Arc<[Cell]> = cells.into();
         self.rings[level] = Some(Ring {
             origin,
             filled,
-            cells: cells.clone(),
+            cells: Arc::clone(&cells),
         });
         RingUpdate {
             level,
