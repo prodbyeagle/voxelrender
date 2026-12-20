@@ -27,7 +27,7 @@ The look of the world is in these files, which the running game picks up as you 
 | File | Contents |
 |---|---|
 | `assets/materials.cfg` | Color, glow and reflection of every material |
-| `assets/biomes.cfg` | Climate, ground, trees, plants, sky and mood of every biome |
+| `assets/biomes.cfg` | Climate, ground, trees, plants, water, sky and mood of every biome |
 | `assets/presets.cfg` | Presets in the debug menu |
 
 Work on a branch, not on `main`. Each thread uses its own worktree. Run `scripts/install-hooks.sh` once, then `scripts/check.sh` before committing. Pull requests run the same check on GitHub.

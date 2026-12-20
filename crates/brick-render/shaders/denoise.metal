@@ -15,8 +15,7 @@ static float2 old_light_uv(int2 at, constant Frame &frame) {
 
 // Blends this frame's light with the history of the same point on the same surface.
 // `history` holds light and sample count. `moments` holds the mean and mean square of luminance.
-kernel void accumulate(const device Material *materials [[buffer(0)]],
-                       constant Frame &frame [[buffer(1)]],
+kernel void accumulate(constant Frame &frame [[buffer(0)]],
                        texture2d<float, access::read> light [[texture(0)]],
                        texture2d<uint, access::read> surfaces [[texture(1)]],
                        texture2d<uint, access::read> old_surfaces [[texture(2)]],
@@ -84,9 +83,7 @@ kernel void accumulate(const device Material *materials [[buffer(0)]],
     float3 sample = arriving.rgb;
     bool sways = arriving.w > 0.0;
     float l = luminance(sample);
-    // Reflections slide across the surface as the camera moves, so old ones are soon wrong.
-    bool sliding = materials[surface.material].reflectance > 0.0 && frame.history <= 64;
-    float memory = sliding ? 6.0 : float(frame.history);
+    float memory = float(frame.history);
     // The shadows of plants move. Averaged over a long time, they would smear.
     if (sways) memory = min(memory, SWAYING_HISTORY);
     float count = min(old.w, memory) + 1.0;

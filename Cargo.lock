@@ -28,7 +28,7 @@ version = "26.12.1"
 
 [[package]]
 name = "brick-gen"
-version = "26.12.1"
+version = "26.12.3"
 dependencies = [
  "brick-core",
  "brick-plants",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "brick-gpu"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "brick-core",
  "brick-sys",
@@ -52,7 +52,7 @@ dependencies = [
 
 [[package]]
 name = "brick-render"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "brick-core",
  "brick-gen",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "brick-world"
-version = "26.12.1"
+version = "26.12.3"
 dependencies = [
  "brick-core",
 ]

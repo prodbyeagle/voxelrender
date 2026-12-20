@@ -6,12 +6,13 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io};
 
 /// In the order they are joined: later files use what earlier ones define.
-const FILES: [(&str, &str); 10] = [
+const FILES: [(&str, &str); 11] = [
     ("common.metal", include_str!("../shaders/common.metal")),
     ("plants.metal", include_str!("../shaders/plants.metal")),
     ("tracer.metal", include_str!("../shaders/tracer.metal")),
     ("sky.metal", include_str!("../shaders/sky.metal")),
     ("cache.metal", include_str!("../shaders/cache.metal")),
+    ("water.metal", include_str!("../shaders/water.metal")),
     ("trace.metal", include_str!("../shaders/trace.metal")),
     ("denoise.metal", include_str!("../shaders/denoise.metal")),
     ("upscale.metal", include_str!("../shaders/upscale.metal")),

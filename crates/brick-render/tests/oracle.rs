@@ -6,7 +6,7 @@ use brick_gpu::{Device, Math, Queue, Texture};
 use brick_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
 use brick_sys::AutoreleasePool;
 use brick_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
-use brick_world::{cell_index, materials, measure_empty_space};
+use brick_world::{WATER_SIDE, WaterTexel, cell_index, materials, measure_empty_space};
 use std::sync::Arc;
 
 const RAYS: usize = 20_000;
@@ -208,6 +208,21 @@ fn outdoors(above: f64, yaw: f32, pitch: f32) -> Scene {
         pitch,
         fov: 1.2,
     };
+    scene_at(terrain, camera)
+}
+
+/// A lake in a cherry grove, with the camera this many voxels above its surface.
+fn lake(above: f64, pitch: f32) -> Scene {
+    let camera = Camera {
+        position: [5345.0, above, 4230.0],
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch,
+        fov: 1.2,
+    };
+    scene_at(Arc::new(Terrain::with_seed(1)), camera)
+}
+
+fn scene_at(terrain: Arc<Terrain>, camera: Camera) -> Scene {
     let focus = Focus {
         position: camera.voxel(),
         velocity: [0; 3],
@@ -303,6 +318,7 @@ fn dark_room() -> Scene {
         origin: [-((N * BRICK_SIZE / 2) as i32); 3],
         filled: [[0; 3], [N as i32; 3]],
         cells: cells.into(),
+        water: vec![WaterTexel::default(); WATER_SIDE * WATER_SIDE],
         bricks: Vec::new(),
         freed: Vec::new(),
     };
@@ -377,9 +393,11 @@ fn images_do_not_flicker() {
     let _pool = AutoreleasePool::new();
     let near = meadow();
     let far = outdoors(500.0, 0.3, -0.2);
+    let lake = lake(15.0, -0.2);
     for (name, scene, time) in [
         ("near by day", &near, 9.2),
         ("near at night", &near, 23.0),
+        ("lake by day", &lake, 9.2),
         ("far by day", &far, 9.2),
         ("far at night", &far, 23.0),
     ] {
@@ -498,4 +516,38 @@ fn moving_past_trees_leaves_no_trails() {
         sum as f64 / sky as f64
     );
     assert!(share < 0.3, "{share} % of the sky shows trails");
+}
+
+/// Water stands still until the wind blows, and then moves with it.
+#[test]
+fn wind_moves_water() {
+    let _pool = AutoreleasePool::new();
+    let scene = lake(15.0, -0.5);
+    // Mean difference between images that are half a second apart.
+    let movement = |wind: f32| {
+        let config = Config { wind, ..native() };
+        let mut renderer = Renderer::new(&scene.device).unwrap();
+        for ring in &scene.rings {
+            renderer.apply_now(ring.clone());
+        }
+        let images = [60, 30].map(|frames| {
+            for _ in 0..frames {
+                let _pool = AutoreleasePool::new();
+                renderer.blow(1.0 / 60.0, &config);
+                let mut commands = scene.queue.new_commands();
+                let look = (&config, &Mood::default());
+                let lighting = Lighting::Path;
+                renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
+                commands.commit().wait().unwrap();
+            }
+            scene.output.read()
+        });
+        difference(&images[0], &images[1])
+    };
+    let [calm, breeze, storm] = [0.0, 3.0, 20.0].map(movement);
+    println!("water moves by {calm:.2}, {breeze:.2} and {storm:.2}");
+    // Light that still settles makes a small difference, too.
+    assert!(calm < 2.0, "water moves by {calm} without wind");
+    assert!(breeze > calm * 3.0, "a breeze moves it only by {breeze}");
+    assert!(storm > breeze, "a storm moves it less than a breeze");
 }

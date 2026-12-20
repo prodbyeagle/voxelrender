@@ -17,14 +17,13 @@ static float3 srgb(float3 c) {
 }
 
 // Light is known for some of the pixels. Blends the closest ones that lie on the same surface.
-static float3 spread_light(Cache cache, World world, const device Material *materials,
-                           constant Frame &frame, texture2d<float, access::read> light,
+static float3 spread_light(Cache cache, World world, constant Frame &frame,
+                           texture2d<float, access::read> light,
                            texture2d<uint, access::read> surfaces, uint2 pixel, Surface surface,
                            float3 position) {
     float3 n = face_normal(surface.face);
     float tolerance = surface_tolerance(surface);
     bool is_plant = surface.face == PLANT_FACE;
-    bool mirrors = materials[surface.material].reflectance > 0.0;
     int2 size = int2(light.get_width(), light.get_height());
     int2 corner = int2(pixel / frame.light_step);
     float2 f = float2(pixel % frame.light_step) / float(frame.light_step);
@@ -43,7 +42,6 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
                 // Plants also take the light of the ground around them.
                 bool matches = other.face == surface.face || (is_plant && other.face == UP_FACE);
                 if (other.material == 0 || !matches) continue;
-                if ((materials[other.material].reflectance > 0.0) != mirrors) continue;
                 float3 place = surface_position(
                     frame.camera, pixel_uv(uint2(tap) * frame.light_step, frame), other.t);
                 if (abs(dot(place - position, n)) > tolerance) continue;
@@ -77,14 +75,6 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
     return total > 0.0 ? sum / total * 0.7 : ambient(n, frame.light) * 0.5;
 }
 
-// The color that distant things fade to.
-static float3 air_color(float3 d, constant Light &light) {
-    // The glow around the sun is mostly behind everything, not in front of it.
-    float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);
-    return mix(light.horizon.rgb, light.zenith.rgb, near_horizon) +
-           light.glow.rgb * (0.12 * pow(saturate(dot(d, light.sun.xyz)), 4.0));
-}
-
 // Writes the finished color of every traced pixel, with the depth and motion that the upscaler
 // needs to match it with past frames.
 // The color of a surface for the views that explain the image.
@@ -98,19 +88,22 @@ static float3 view_color(uint view, float3 color, float3 light, float3 n, int le
     return color;
 }
 
-kernel void compose(const device Material *materials [[buffer(0)]],
-                    device atomic_uint *keys [[buffer(1)]], device Patch *patches [[buffer(2)]],
-                    const device uchar *cloud_pattern [[buffer(3)]],
-                    constant Frame &frame [[buffer(4)]],
-                    texture2d<float, access::read> light [[texture(0)]],
-                    texture2d<uint, access::read> surfaces [[texture(1)]],
-                    texture2d<uint, access::read> half_surfaces [[texture(2)]],
-                    texture2d<float, access::write> colors [[texture(3)]],
-                    texture2d<float, access::write> depths [[texture(4)]],
-                    texture2d<float, access::write> motions [[texture(5)]],
-                    texture2d<float, access::write> reactive [[texture(6)]],
-                    uint2 at [[thread_position_in_grid]]) {
-    World world = world_of(nullptr, nullptr, nullptr, frame);
+kernel void
+compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
+        const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
+        device Patch *patches [[buffer(4)]], const device uchar *cloud_pattern [[buffer(5)]],
+        const device packed_uint2 *water_map [[buffer(6)]], constant Frame &frame [[buffer(7)]],
+        texture2d<float, access::read> light [[texture(0)]],
+        texture2d<uint, access::read> surfaces [[texture(1)]],
+        texture2d<uint, access::read> half_surfaces [[texture(2)]],
+        texture2d<float, access::read> images [[texture(3)]],
+        texture2d<float, access::write> colors [[texture(4)]],
+        texture2d<float, access::write> depths [[texture(5)]],
+        texture2d<float, access::write> motions [[texture(6)]],
+        texture2d<float, access::write> reactive [[texture(7)]],
+        texture2d<float, access::sample> wave_picture [[texture(8)]],
+        uint2 at [[thread_position_in_grid]]) {
+    World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
     constant Light &sky_light = frame.light;
     float3 d = view_ray(frame.camera, pixel_uv(at, frame));
@@ -125,30 +118,48 @@ kernel void compose(const device Material *materials [[buffer(0)]],
                     clear_air(frame.camera.position.xyz, d, far, frame, true));
     } else {
         t = surface.t;
+        bool is_water = surface.material == WATER && surface.face == UP_FACE;
+        if (is_water) {
+            // Its surface is flat, so even a guess can be made exact.
+            float flat = -(frame.camera.position.y + float(frame.base.y)) / d.y;
+            if (abs(flat - t) < 0.25 * t) t = flat;
+        }
         float3 position = frame.camera.position.xyz + d * t;
         float3 n = face_normal(surface.face);
-        color = spread_light(cache, world, materials, frame, light, half_surfaces, at, surface,
-                             position);
-        if (materials[surface.material].reflectance == 0.0) {
+        color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
+        float3 arriving = color;
+        float mirrors = materials[surface.material].reflectance;
+        if (is_water) {
+            color = water_surface(world, materials, water_map, frame, images, wave_picture,
+                                  position, d, t, surface.level, pixel_uv(at, frame), arriving);
+        } else {
             int3 voxel = int3(floor(voxel_position(world, surface.level, position, n)));
             float3 albedo = voxel_albedo(materials, surface.material, world, surface.level, voxel);
             if (surface.face == PLANT_FACE) {
                 albedo =
                     float3(materials[surface.material].albedo) * (float(surface.shade) / 128.0);
             }
-            float3 arriving = color;
             color = albedo * (color + materials[surface.material].emission * sky_light.glow.w);
-            color = view_color(frame.view, color, arriving, n, surface.level);
+            if (mirrors > 0.0) {
+                // Schlick's approximation: mirrors more the flatter the viewing angle.
+                float share = mirrors + (1.0 - mirrors) * pow(saturate(1.0 + dot(d, n)), 5.0);
+                float4 image = read_mirror(images, pixel_uv(at, frame), frame);
+                if (image.w >= 0.0) color = mix(color, image.rgb, share);
+            }
         }
+        if (frame.view != 0) color = view_color(frame.view, color, arriving, n, surface.level);
         color =
             mix(air_color(d, sky_light), color, clear_air(frame.camera.position.xyz, d, t, frame));
     }
     float4 cloud = clouds(frame.camera.position.xyz, d, t, frame, cloud_pattern);
     color = mix(color, cloud.rgb, cloud.a);
+    if (frame.water.x > 0.0) color = under_water(water_map, frame, color, wave_picture, d, t, at);
     // Tells the upscaler where things move on their own.
-    bool moves = cloud.a > 0.0 || surface.material == 0 ||
-                 (surface.face == PLANT_FACE && frame.wind.z > 0.0) ||
-                 light.read(at / frame.light_step).w < 0.0;
+    bool moves =
+        cloud.a > 0.0 || surface.material == 0 ||
+        ((surface.face == PLANT_FACE || surface.material == WATER || frame.water.x > 0.0) &&
+         frame.wind.z > 0.0) ||
+        light.read(at / frame.light_step).w < 0.0;
     // The same for MetalFX, which trusts the past less there.
     reactive.write(float4(moves && surface.material != 0 ? 0.4 : 0.0), at);
     bool is_guess = surfaces.read(at).y & GUESSED;

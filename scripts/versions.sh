@@ -105,6 +105,10 @@ today_year=$(date +%y)
 today_month=$(date +%-m)
 
 # Uncommitted work, then the last commit, then every commit on this branch since main.
+merging=0
+if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
+    merging=1
+fi
 for crate in crates/*/; do
     manifest="${crate}Cargo.toml"
     version=$(version_of "$manifest")
@@ -116,7 +120,7 @@ for crate in crates/*/; do
         fi
     fi
 
-    if [ -n "$(git status --porcelain -- "$crate")" ]; then
+    if [ "$merging" -eq 0 ] && [ -n "$(git status --porcelain -- "$crate")" ]; then
         old=$(git show "HEAD:$manifest" 2>/dev/null | sed -n 's/^version = "\(.*\)"/\1/p' || true)
         expect_bump "$crate" "$version" "$old" "$today_year" "$today_month"
     fi

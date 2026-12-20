@@ -135,3 +135,11 @@ static float clear_air(float3 from, float3 d, float t, constant Frame &frame,
     }
     return exp(-min(thickness, 80.0));
 }
+
+// The color that distant things fade to.
+static float3 air_color(float3 d, constant Light &light) {
+    // The glow around the sun is mostly behind everything, not in front of it.
+    float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);
+    return mix(light.horizon.rgb, light.zenith.rgb, near_horizon) +
+           light.glow.rgb * (0.12 * pow(saturate(dot(d, light.sun.xyz)), 4.0));
+}
