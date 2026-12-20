@@ -390,7 +390,7 @@ fn images_do_not_flicker() {
         let resting = flicker(scene, &config, Vec3::default());
         let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15));
         println!("{name}: resting {resting:.2} %, moving {moving:.2} %");
-        assert!(resting < 0.25, "{resting} % of pixels flicker at rest");
+        assert!(resting < 0.2, "{resting} % of pixels flicker at rest");
         assert!(moving < 3.5, "{moving} % of pixels flicker in motion");
     }
 }

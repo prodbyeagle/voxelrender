@@ -16,7 +16,7 @@ static float3 srgb(float3 c) {
     return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);
 }
 
-// Light is known at every other pixel. Blends the closest ones that lie on the same surface.
+// Light is known for some of the pixels. Blends the closest ones that lie on the same surface.
 static float3 spread_light(Cache cache, World world, const device Material *materials,
                            constant Frame &frame, texture2d<float, access::read> light,
                            texture2d<uint, access::read> surfaces, uint2 pixel, Surface surface,
@@ -26,8 +26,8 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
     bool is_plant = surface.face == PLANT_FACE;
     bool mirrors = materials[surface.material].reflectance > 0.0;
     int2 size = int2(light.get_width(), light.get_height());
-    int2 corner = int2(pixel / 2);
-    float2 f = float2(pixel % 2) * 0.5;
+    int2 corner = int2(pixel / frame.light_step);
+    float2 f = float2(pixel % frame.light_step) / float(frame.light_step);
     float3 sum = 0.0;
     float total = 0.0;
     // The four around the pixel usually do. Otherwise look one further.
@@ -46,7 +46,7 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
                 if (other.material == 0 || !matches) continue;
                 if ((materials[other.material].reflectance > 0.0) != mirrors) continue;
                 float3 place =
-                    surface_position(frame.camera, pixel_uv(uint2(tap) * 2, frame), other.t);
+                    surface_position(frame.camera, pixel_uv(uint2(tap) * frame.light_step, frame), other.t);
                 if (abs(dot(place - position, n)) > tolerance) continue;
                 sum += light.read(uint2(tap)).rgb * weight;
                 total += weight;
@@ -69,7 +69,7 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
     }
     for (int i = 0; i < 4; i++) {
         uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
-        float3 place = surface_position(frame.camera, pixel_uv(tap * 2, frame),
+        float3 place = surface_position(frame.camera, pixel_uv(tap * frame.light_step, frame),
                                         unpack_surface(surfaces.read(tap).xy).t);
         if (distance(place, position) > 4.0 * float(1 << surface.level)) continue;
         sum += light.read(tap).rgb;
@@ -110,6 +110,7 @@ kernel void compose(const device Material *materials [[buffer(0)]],
                     texture2d<float, access::write> colors [[texture(3)]],
                     texture2d<float, access::write> depths [[texture(4)]],
                     texture2d<float, access::write> motions [[texture(5)]],
+                    texture2d<float, access::write> reactive [[texture(6)]],
                     uint2 at [[thread_position_in_grid]]) {
     World world = world_of(nullptr, nullptr, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
@@ -147,8 +148,11 @@ kernel void compose(const device Material *materials [[buffer(0)]],
     color = mix(color, cloud.rgb, cloud.a);
     // Tells the upscaler where things move on their own.
     bool moves = cloud.a > 0.0 || surface.material == 0
-        || (surface.face == PLANT_FACE && frame.wind.z > 0.0) || light.read(at / 2).w < 0.0;
-    colors.write(float4(min(color, 100.0), moves ? 0.0 : 1.0), at);
+        || (surface.face == PLANT_FACE && frame.wind.z > 0.0) || light.read(at / frame.light_step).w < 0.0;
+    // The same for MetalFX, which trusts the past less there.
+    reactive.write(float4(moves && surface.material != 0 ? 0.4 : 0.0), at);
+    bool is_guess = surfaces.read(at).y & GUESSED;
+    colors.write(float4(min(color, 100.0), (moves ? 0.0 : 1.0) + (is_guess ? 2.0 : 0.0)), at);
     depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);
     float2 here = float2(at) + 0.5 + frame.jitter.xy;
     float2 before = project(frame.previous, frame.camera.position.xyz + d * t) * float2(frame.size);

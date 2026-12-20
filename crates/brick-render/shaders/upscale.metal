@@ -13,6 +13,10 @@ constant float SHARPNESS = 2.5;
 constant float DEPTH_TOLERANCE = 0.05;
 // How far to trust the past where only the neighbors of a pixel saw a surface.
 constant float SEEN_NEARBY = 0.7;
+// How much pixels count that `trace_full` only guessed.
+constant float GUESS_WEIGHT = 0.06;
+// How much further colors may be off where all pixels are guessed.
+constant float GUESS_REACH = 3.5;
 
 // Averages are taken with bright colors toned down. A single very bright sample would otherwise
 // outweigh all others and make edges flicker.
@@ -101,21 +105,25 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
     float weights = 0.0;
     float3 mean = 0.0;
     float3 square = 0.0;
+    float trusted = 0.0;
     for (int y = -1; y <= 1; y++) {
         for (int x = -1; x <= 1; x++) {
             int2 tap = clamp(nearest + int2(x, y), 0, last);
-            float3 color = tone_down(colors.read(uint2(tap)).rgb);
+            float4 traced_color = colors.read(uint2(tap));
+            float3 color = tone_down(traced_color.rgb);
+            float trust = traced_color.a > 1.5 ? GUESS_WEIGHT : 1.0;
             // Samples count by how close they are to the middle of this pixel.
             float2 gap = (float2(nearest + int2(x, y)) + 0.5 + jitter - here) * ratio;
-            float weight = exp(-SHARPNESS * dot(gap, gap)) + 1e-5;
+            float weight = (exp(-SHARPNESS * dot(gap, gap)) + 1e-5) * trust;
             sum += color * weight;
             weights += weight;
-            mean += color;
-            square += color * color;
+            mean += color * trust;
+            square += color * color * trust;
+            trusted += trust;
         }
     }
-    mean /= 9.0;
-    float3 deviation = sqrt(max(square / 9.0 - mean * mean, 0.0));
+    mean /= trusted;
+    float3 deviation = sqrt(max(square / trusted - mean * mean, 0.0));
 
     // Where this pixel was in the last frame.
     float depth = 1.0 / max(depths.read(uint2(clamp(nearest, 0, last))).x, 1e-7);
@@ -136,8 +144,10 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
         if (moves) seen = seen_before(old_depths, uv * traced - frame.jitter.zw, old_depth);
         // What was hidden until now must not keep the color of what hid it. Elsewhere, colors that
         // are far from anything around here are out of date, unless nothing can have changed.
-        bool is_still = frame.is_still && colors.read(uint2(clamp(nearest, 0, last))).a > 0.0;
-        float reach = is_still ? STILL_REACH : MOTION_REACH * seen;
+        bool is_still = frame.is_still && fmod(colors.read(uint2(clamp(nearest, 0, last))).a, 2.0) > 0.5;
+        // With few real samples around, their spread is uncertain.
+        float unsure = 1.0 + GUESS_REACH * (1.0 - trusted / 9.0);
+        float reach = is_still ? STILL_REACH * unsure : MOTION_REACH * unsure * seen;
         old.rgb = clamp(old.rgb, mean - deviation * reach - 0.002, mean + deviation * reach + 0.002);
         old.w = min(old.w, is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen));
     }

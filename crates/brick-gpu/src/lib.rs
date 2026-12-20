@@ -500,6 +500,8 @@ pub struct UpscalerInput<'a> {
     pub depth: &'a Texture,
     /// [`Format::Rg16Float`]: where each pixel was in the last frame, relative to where it is.
     pub motion: &'a Texture,
+    /// [`Format::R8`]: 1 where the past says nothing about a pixel, as something moves there.
+    pub reactive: &'a Texture,
     /// How far this frame is shifted, in pixels.
     pub jitter: [f32; 2],
     /// Whether to forget all past frames.
@@ -520,6 +522,8 @@ impl Upscaler {
             msg![id, sel::set_depth_texture_format(), Format::R32Float as usize => usize; ()];
             msg![id, sel::set_motion_texture_format(), Format::Rg16Float as usize => usize; ()];
             msg![id, sel::set_output_texture_format(), Format::Rgba16Float as usize => usize; ()];
+            msg![id, sel::set_reactive_mask_texture_enabled(), true => bool; ()];
+            msg![id, sel::set_reactive_mask_texture_format(), Format::R8 as usize => usize; ()];
             msg![id, sel::set_input_width(), input.0 => usize; ()];
             msg![id, sel::set_input_height(), input.1 => usize; ()];
             msg![id, sel::set_output_width(), output.0 => usize; ()];
@@ -540,6 +544,7 @@ impl Upscaler {
             msg![id, sel::set_color_texture(), input.color.0.id() => Id; ()];
             msg![id, sel::set_depth_texture(), input.depth.0.id() => Id; ()];
             msg![id, sel::set_motion_texture(), input.motion.0.id() => Id; ()];
+            msg![id, sel::set_reactive_mask_texture(), input.reactive.0.id() => Id; ()];
             msg![id, sel::set_output_texture(), output.0.id() => Id; ()];
             // MetalFX wants the way back to the unshifted image.
             msg![id, sel::set_jitter_offset_x(), -input.jitter[0] => f32; ()];

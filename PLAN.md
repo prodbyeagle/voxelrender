@@ -25,6 +25,11 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 | High up over forest | 10.5 | 6.9 | 5.6 | 9.6 |
 | Full flight | 8.9 | 6.1 | | |
 
+**At the full resolution,** which is the default now, 2560×1311 takes 8.7 ms in a meadow, 9.8 in a forest and 8.0 in the magic forest, all with plants and in motion. Two shortcuts save a third:
+
+- Light, and the first rays of each frame, use every third pixel instead of every second. Pixels between on the same flat surface need no ray at all.
+- Of the pixels that do, three out of four are guessed in each frame, and the upscaler hardly counts them. Over four frames, all get their turn. When the camera rests, nothing is guessed.
+
 **What costs time** at 60 %, in ms:
 
 | Part | Ground | High up |
@@ -143,8 +148,8 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 - **Voxels** are 7.5 cm wide, or from 5 to 20 cm by a setting. The generator counts in steps of 5 cm, and `Scale` in `brick-world` turns those into voxels. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
 - **Up to ten rings of detail** surround the viewer, each twice as wide and half as fine as the last. Nine of them reach 14 km. The finest voxels are shown up to 47 m away. New versions are copied to the GPU over several frames, so that no frame is late. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
-- **Rays:** one per traced pixel finds what is visible. Every other pixel in each direction is traced in full, and those between start just in front of what their neighbors hit. Light is traced at half the resolution. All of this runs in compute shaders.
-- **Upscaling:** frames are traced at 60 % of the resolution, each shifted by part of a pixel, and collected into a sharp full image.
+- **Rays:** one per traced pixel finds what is visible. Every second or third pixel in each direction is traced in full, and those between start just in front of what their neighbors hit. Light is traced at half the resolution. All of this runs in compute shaders.
+- **Upscaling:** frames can be traced at less than the full resolution, each shifted by part of a pixel, and collected into a sharp image.
 - **Light cache:** bounced light is stored in the world, in patches of 4³ voxels, and refined by a fixed number of paths per frame. Caves are therefore smooth in motion.
 - **Tests** compare the GPU tracer with one on the CPU, the fast light with brute force, and upscaling with plain stretching.
 

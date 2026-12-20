@@ -164,6 +164,9 @@ selectors! {
     set_jitter_offset_y = "setJitterOffsetY:";
     set_motion_texture = "setMotionTexture:";
     set_motion_texture_format = "setMotionTextureFormat:";
+    set_reactive_mask_texture = "setReactiveMaskTexture:";
+    set_reactive_mask_texture_enabled = "setReactiveMaskTextureEnabled:";
+    set_reactive_mask_texture_format = "setReactiveMaskTextureFormat:";
     set_output_height = "setOutputHeight:";
     set_output_texture = "setOutputTexture:";
     set_output_texture_format = "setOutputTextureFormat:";

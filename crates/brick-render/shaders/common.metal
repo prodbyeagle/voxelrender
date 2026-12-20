@@ -67,7 +67,8 @@ struct Frame {
     float cache_history; // Samples that patches of the light cache average over.
     uint view;
     uint is_still;       // 1 if nothing changed for a while: not the camera, the light or the world.
-    uint padding[2];
+    uint light_step;     // Light is found for every so many pixels along each axis.
+    uint guesses;        // 1 if most of the difficult pixels may be guessed. See `trace_full`.
     float4 clouds;       // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;         // As in `World`.
     int4 base;           // w: tiny voxels per voxel.
@@ -168,13 +169,16 @@ struct Surface {
     uint shade;
 };
 
+// Marks pixels whose surface is only a guess.
+constant uint GUESSED = 1u << 23;
+
 static uint4 pack_surface(Hit hit) {
     return uint4(as_type<uint>(hit.t), hit.face | uint(hit.level) << 4 | hit.material << 8
                      | hit.shade << 24, 0, 0);
 }
 
 static Surface unpack_surface(uint2 packed) {
-    return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15), packed.y >> 8 & 0xFFFF,
+    return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15), packed.y >> 8 & 0x7FFF,
             packed.y >> 24};
 }
 
@@ -196,7 +200,8 @@ static float3 voxel_position(World world, int level, float3 position, float3 nor
     return (position - world.rings[level].low.xyz) / float(1 << level) - normal * 0.5;
 }
 
-// Lighting is traced at half the resolution. Its pixel (x, y) belongs to the full one at 2(x, y).
+// Lighting is traced at a lower resolution. Its pixel (x, y) belongs to the full one at
+// `light_step` times (x, y).
 static float2 pixel_uv(uint2 at, constant Frame &frame) {
     return (float2(at) + 0.5 + frame.jitter.xy) / float2(frame.size);
 }

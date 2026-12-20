@@ -83,7 +83,7 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
     (
         "Niedrig",
         &[
-            ("render_scale", 0.45),
+            ("render_scale", 0.5),
             ("antialiasing", 2.0),
             ("lighting", 2.0),
             ("shadows", 1.0),
@@ -95,7 +95,7 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
     (
         "Mittel",
         &[
-            ("render_scale", 0.5),
+            ("render_scale", 0.75),
             ("antialiasing", 2.0),
             ("lighting", 1.0),
             ("shadows", 1.0),
@@ -107,7 +107,7 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
     (
         "Hoch",
         &[
-            ("render_scale", 0.6),
+            ("render_scale", 1.0),
             ("antialiasing", 2.0),
             ("lighting", 0.0),
             ("shadows", 1.0),
@@ -119,7 +119,7 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
     (
         "Ultra",
         &[
-            ("render_scale", 1.0),
+            ("render_scale", 1.4),
             ("antialiasing", 2.0),
             ("lighting", 0.0),
             ("shadows", 1.0),

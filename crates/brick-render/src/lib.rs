@@ -40,6 +40,10 @@ const BASE_STEP: i32 = 256;
 const LOD_DISTANCE: f32 = 630.0;
 /// Voxels per pixel of the screen, up to which the finest ones are shown.
 const FINEST_VOXELS: f32 = 0.95;
+/// Most of the difficult pixels are guessed from this resolution on. See `trace_full`.
+const GUESS_SCALE: f32 = 0.7;
+/// Light is found for every other pixel along each axis, or for fewer above this many rows per step.
+const LIGHT_ROWS: usize = 430;
 /// Samples that the light cache averages over: normally, and while the light changes.
 const CACHE_HISTORY: f32 = 160.0;
 const CACHE_HISTORY_CHANGING: f32 = 24.0;
@@ -90,7 +94,8 @@ struct Frame {
     cache_history: f32,
     view: u32,
     is_still: u32,
-    padding: [u32; 2],
+    light_step: u32,
+    guesses: u32,
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -151,12 +156,14 @@ struct Targets {
     screen: (usize, usize),
     size: (usize, usize),
     half: (usize, usize),
+    light_step: usize,
     upscaling: Antialiasing,
     metalfx: Option<Upscaler>,
     color: Texture,
     /// The upscaler compares this frame's with the last one's.
     depth: [Texture; 2],
     motion: Texture,
+    reactive: Texture,
     /// As big as the screen. Our own upscaler needs the last one for the next.
     upscaled: [Texture; 2],
     surfaces: Texture,
@@ -178,13 +185,16 @@ impl Targets {
         size: (usize, usize),
         upscaling: Antialiasing,
     ) -> Self {
-        let half = (size.0.div_ceil(2), size.1.div_ceil(2));
+        // Light changes slowly across the image, so it does not need more than about 500 rows.
+        let light_step = (size.1 / LIGHT_ROWS).max(2);
+        let half = (size.0.div_ceil(light_step), size.1.div_ceil(light_step));
         let texture = |format, size: (usize, usize)| device.new_texture(format, size.0, size.1);
         let pair = |format| [texture(format, half), texture(format, half)];
         Self {
             screen,
             size,
             half,
+            light_step,
             upscaling,
             metalfx: (upscaling == Antialiasing::MetalFx)
                 .then(|| Upscaler::new(device, size, screen))
@@ -192,6 +202,7 @@ impl Targets {
             color: texture(Format::Rgba16Float, size),
             depth: [(); 2].map(|_| texture(Format::R32Float, size)),
             motion: texture(Format::Rg16Float, size),
+            reactive: texture(Format::R8, size),
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
             light: texture(Format::Rgba16Float, half),
@@ -406,6 +417,12 @@ impl Renderer {
         let old_jitter = jitter_at(self.index.wrapping_sub(1));
         // Voxels much smaller than a pixel only flicker.
         let finest = screen.1 as f32 / (2.0 * (camera.fov * 0.5).tan()) * FINEST_VOXELS;
+        let is_still = rests && self.unchanged >= SETTLE_FRAMES;
+        // Only our own upscaler knows how to deal with guesses, and with fewer pixels they show.
+        let guesses = upscaling == Antialiasing::Temporal
+            && self.previous.is_some()
+            && !is_still
+            && scale >= GUESS_SCALE;
         let frame = Frame {
             camera: camera.view(base, aspect),
             previous: self.previous.unwrap_or(*camera).view(base, aspect),
@@ -428,8 +445,9 @@ impl Renderer {
                 CACHE_HISTORY
             },
             view: config.debug_view as u32,
-            is_still: u32::from(rests && self.unchanged >= SETTLE_FRAMES),
-            padding: [0; 2],
+            is_still: u32::from(is_still),
+            light_step: targets.light_step as u32,
+            guesses: u32::from(guesses),
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -561,6 +579,7 @@ impl Renderer {
                 &targets.color,
                 &targets.depth[new],
                 &targets.motion,
+                &targets.reactive,
             ],
             &frame,
         );
@@ -586,6 +605,7 @@ impl Renderer {
                     color: &targets.color,
                     depth: &targets.depth[new],
                     motion: &targets.motion,
+                    reactive: &targets.reactive,
                     jitter,
                     reset: self.previous.is_none(),
                 };

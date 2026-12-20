@@ -3,14 +3,14 @@
 // Frames to average where the wind moves something.
 constant float SWAYING_HISTORY = 12.0;
 
-// Works at the half resolution of the light. See `pixel_uv`.
+// Works at the low resolution of the light. See `pixel_uv`.
 static float2 light_uv(int2 at, constant Frame &frame) {
-    return pixel_uv(uint2(at) * 2, frame);
+    return pixel_uv(uint2(at) * frame.light_step, frame);
 }
 
 // The same for the last frame.
 static float2 old_light_uv(int2 at, constant Frame &frame) {
-    return (float2(at) * 2.0 + 0.5 + frame.jitter.zw) / float2(frame.size);
+    return (float2(at) * float(frame.light_step) + 0.5 + frame.jitter.zw) / float2(frame.size);
 }
 
 // Blends this frame's light with the history of the same point on the same surface.
@@ -38,7 +38,7 @@ kernel void accumulate(const device Material *materials [[buffer(0)]],
     int2 size = int2(history.get_width(), history.get_height());
 
     float2 old_uv = project(frame.previous, position);
-    float2 pixel = (old_uv * float2(frame.size) - 0.5 - frame.jitter.zw) * 0.5;
+    float2 pixel = (old_uv * float2(frame.size) - 0.5 - frame.jitter.zw) / float(frame.light_step);
 
     // Take the closest match among the four nearest pixels. Blending them instead would blur
     // details the size of a voxel a little more every frame the camera moves.
@@ -50,7 +50,7 @@ kernel void accumulate(const device Material *materials [[buffer(0)]],
         int2 best = -1;
         // Where voxels are bigger than pixels, history must come from the same voxel, or light
         // would creep into the small shadows that voxels cast on each other.
-        float pixel_size = surface.t * 2.0 * length(frame.camera.up.xyz) / float(frame.size.y);
+        float pixel_size = surface.t * float(frame.light_step) * length(frame.camera.up.xyz) / float(frame.size.y);
         float voxel_size = float(1 << surface.level);
         bool is_plant = surface.face == PLANT_FACE;
         bool voxels_visible = pixel_size < 0.35 * voxel_size && !is_plant;

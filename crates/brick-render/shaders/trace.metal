@@ -8,7 +8,7 @@ static float lod_distance(uint2 at, constant Frame &frame) {
     return frame.lod_distance * (0.75 + 0.25 * noise);
 }
 
-// Finds what every other pixel sees, in both directions. Lighting is only traced for these.
+// Finds what some of the pixels see, on a grid. Lighting is only traced for these.
 kernel void trace_half(const device uint *cells [[buffer(0)]],
                        const device Brick *bricks [[buffer(1)]],
                        const device uint *plants [[buffer(2)]],
@@ -16,7 +16,7 @@ kernel void trace_half(const device uint *cells [[buffer(0)]],
                        texture2d<uint, access::write> half_surfaces [[texture(0)]],
                        uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, plants, frame);
-    float3 d = view_ray(frame.camera, pixel_uv(at * 2, frame));
+    float3 d = view_ray(frame.camera, pixel_uv(at * frame.light_step, frame));
     Hit hit = trace(world, frame.camera.position.xyz, d, 0.0, INFINITY, 0, 0.0,
                     lod_distance(at, frame), true);
     half_surfaces.write(pack_surface(hit), at);
@@ -27,22 +27,23 @@ constant uint GROUP_PIXELS = 256;
 
 // Whether a pixel between `count` neighbors sees the same as they do. Then `t` becomes its distance.
 static bool lies_between(constant Frame &frame, uint2 at, thread const uint2 *pixels,
-                         thread const uint2 *packed, int count, thread float &t) {
+                         thread const uint2 *packed, thread const float *shares, int count,
+                         thread float &t) {
     Surface first = unpack_surface(packed[0]);
     if (first.material == 0) return false;
     float nearest = first.t;
     float furthest = first.t;
-    float inverse = 1.0 / first.t;
+    float inverse = shares[0] / first.t;
     for (int i = 1; i < count; i++) {
         // Face, level, material and shade.
         if (packed[i].y != packed[0].y) return false;
         float other = as_type<float>(packed[i].x);
         nearest = min(nearest, other);
         furthest = max(furthest, other);
-        inverse += 1.0 / other;
+        inverse += shares[i] / other;
     }
     if (first.face == PLANT_FACE) {
-        t = float(count) / inverse;
+        t = 1.0 / inverse;
         return furthest < nearest * 1.03;
     }
     if (furthest > nearest * 1.1) return false;
@@ -59,7 +60,7 @@ static bool lies_between(constant Frame &frame, uint2 at, thread const uint2 *pi
 
 // Fills in the pixels between. Where their neighbors lie on the same flat surface, so do they. For
 // the rest, rays can start just in front of what the neighbors hit. Only details thinner than two
-// pixels can slip through.
+// grid steps can slip through.
 //
 // Threads of a group run in step, so one that has nothing to do would wait for the others. The
 // group collects the pixels that need a ray first, and then shares them out.
@@ -76,14 +77,16 @@ kernel void trace_full(const device uint *cells [[buffer(0)]],
     if (thread_index == 0) atomic_store_explicit(&work_count, 0, memory_order_relaxed);
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
-    uint2 corner = at / 2;
-    uint2 odd = at % 2;
+    uint2 corner = at / frame.light_step;
+    uint2 odd = at % frame.light_step;
     if (all(odd == 0)) {
         surfaces.write(half_surfaces.read(corner), at);
     } else {
         uint2 last = uint2(half_surfaces.get_width(), half_surfaces.get_height()) - 1;
         uint2 pixels[4];
         uint2 packed[4];
+        float shares[4];
+        float2 along = float2(odd) / float(frame.light_step);
         int count = 0;
         float start = INFINITY;
         for (uint i = 0; i < 4; i++) {
@@ -91,7 +94,8 @@ kernel void trace_full(const device uint *cells [[buffer(0)]],
             uint2 side = uint2(i & 1, i >> 1);
             if (any(side > odd)) continue;
             uint2 tap = min(corner + side, last);
-            pixels[count] = tap * 2;
+            pixels[count] = tap * frame.light_step;
+            shares[count] = (side.x ? along.x : 1.0 - along.x) * (side.y ? along.y : 1.0 - along.y);
             packed[count] = half_surfaces.read(tap).xy;
             start = min(start, as_type<float>(packed[count].x));
             count++;
@@ -99,8 +103,14 @@ kernel void trace_full(const device uint *cells [[buffer(0)]],
         float t;
         if (start == INFINITY) {
             surfaces.write(uint4(as_type<uint>(INFINITY), 0, 0, 0), at);
-        } else if (lies_between(frame, at, pixels, packed, count, t)) {
+        } else if (lies_between(frame, at, pixels, packed, shares, count, t)) {
             surfaces.write(uint4(as_type<uint>(t), packed[0].y, 0, 0), at);
+        } else if (frame.guesses && (at.x & 1) + 2 * (at.y & 1) != (frame.index + (frame.index >> 2)) % 4) {
+            // Only look at a quarter of them per frame. The upscaler remembers the rest, and hardly
+            // counts these.
+            int closest = 0;
+            for (int i = 1; i < count; i++) closest = shares[i] > shares[closest] ? i : closest;
+            surfaces.write(uint4(packed[closest].x, packed[closest].y | GUESSED, 0, 0), at);
         } else {
             uint slot = atomic_fetch_add_explicit(&work_count, 1, memory_order_relaxed);
             work[slot] = uint2(at.x | at.y << 16, as_type<uint>(start));
@@ -170,7 +180,7 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
     }
     uint seed = at.x + at.y * 8192u + frame.index * 0x9E3779B9u;
     pcg(seed);
-    float2 uv = pixel_uv(at * 2, frame);
+    float2 uv = pixel_uv(at * frame.light_step, frame);
     float3 n = face_normal(surface.face);
     float3 position = surface_position(frame.camera, uv, surface.t);
     float3 from = leave(position, n, surface.level);
@@ -189,7 +199,7 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
         sum = ambient(frame.shadows ? n : float3(0.0, 1.0, 0.0), sky_light);
     } else {
         sum = cached_light(cache, world, surface.level, position, surface.face, open, seed).rgb;
-        float pixel_size = surface.t * 4.0 * length(frame.camera.up.xyz) / float(frame.size.y);
+        float pixel_size = surface.t * 2.0 * float(frame.light_step) * length(frame.camera.up.xyz) / float(frame.size.y);
         bool too_small = pixel_size > float(1 << surface.level);
         if (mode == MODE_RAY || too_small || mirrors) {
             sum *= mix(NEAR_SHADE, 1.0, open);

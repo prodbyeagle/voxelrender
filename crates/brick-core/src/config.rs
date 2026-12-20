@@ -112,7 +112,7 @@ settings! {
     lighting = 0.0, "Beleuchtung", 0.0..2.0 / 1.0, None, &["Path Tracing", "Raytracing", "Einfach"];
     shadows = 1.0, "Schatten", 0.0..1.0 / 1.0, None, SWITCH;
     /// Traced pixels per screen pixel along each axis. Above 1, several share a screen pixel.
-    render_scale = 0.6, "Auflösung", 0.33..2.0 / 0.01, Percent;
+    render_scale = 1.0, "Auflösung", 0.33..2.0 / 0.01, Percent;
     /// How edges get smooth, and traced pixels become screen pixels. See `Antialiasing` in
     /// `brick-render`.
     antialiasing = 2.0, "Kantenglättung", 0.0..3.0 / 1.0, None, &["Aus", "FXAA", "TAA", "MetalFX"];
