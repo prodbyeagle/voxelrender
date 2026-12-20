@@ -20,6 +20,10 @@ const PRIMITIVE_TRIANGLE_STRIP: usize = 4;
 const TILE: usize = 8;
 const MATH_MODE_SAFE: isize = 0;
 const MATH_MODE_FAST: isize = 2;
+/// Dispatches of an encoder run at the same time unless there is a barrier between them.
+const DISPATCH_CONCURRENT: usize = 1;
+/// Makes what earlier dispatches wrote to buffers and textures visible to later ones.
+const BARRIER_ALL: usize = 3;
 const STATUS_COMPLETED: usize = 4;
 const STATUS_ERROR: usize = 5;
 
@@ -403,8 +407,24 @@ impl Commands {
     /// Runs a pipeline once per pixel of a `size` grid. Buffers, then `constants`, are bound at
     /// consecutive buffer indices from 0; textures at texture indices from 0.
     ///
-    /// Dispatches run in order: Metal tracks what each one reads and writes.
+    /// Starts after everything recorded before it has finished.
     pub fn dispatch<T: Pod>(
+        &mut self,
+        pipeline: &Pipeline,
+        size: (usize, usize),
+        buffers: &[&Buffer],
+        textures: &[&Texture],
+        constants: &T,
+    ) {
+        if let Some(encoder) = &self.encoder {
+            unsafe { msg![encoder.id(), sel::memory_barrier(), BARRIER_ALL => usize; ()] };
+        }
+        self.dispatch_alongside(pipeline, size, buffers, textures, constants);
+    }
+
+    /// Like [`Commands::dispatch`], but runs at the same time as the dispatch before it, which keeps
+    /// the GPU busier. Neither may write what the other one uses.
+    pub fn dispatch_alongside<T: Pod>(
         &mut self,
         pipeline: &Pipeline,
         size: (usize, usize),
@@ -424,7 +444,8 @@ impl Commands {
         };
         unsafe {
             let encoder = self.encoder.get_or_insert_with(|| {
-                let encoder = msg![self.buffer.id(), sel::compute_command_encoder(); Id];
+                let encoder = msg![self.buffer.id(), sel::compute_command_encoder(),
+                    DISPATCH_CONCURRENT => usize; Id];
                 Obj::retain(encoder).expect("no compute encoder")
             });
             let encoder = encoder.id();

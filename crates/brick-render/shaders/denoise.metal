@@ -106,7 +106,8 @@ struct FilterStep {
 };
 
 // One pass of an edge-avoiding à-trous blur (Dammertz et al. 2010). Alpha carries the variance,
-// which limits the blur where the image is already clean.
+// which limits the blur where the image is already clean. Two taps further out on each side took twice
+// the time and made no difference.
 kernel void blur(constant FilterStep &constants [[buffer(0)]],
                  texture2d<float, access::read> input [[texture(0)]],
                  texture2d<uint, access::read> surfaces [[texture(1)]],
@@ -120,8 +121,8 @@ kernel void blur(constant FilterStep &constants [[buffer(0)]],
         output.write(center, at);
         return;
     }
-    float3 position = surface_position(frame.camera, light_uv(int2(at), frame), surface.t);
-    float3 normal = face_normal(surface.face);
+    Planes planes = planes_around(frame, int2(at), surface.face);
+    float own_plane = planes.at(0.0, surface.t);
     int2 size = int2(output.get_width(), output.get_height());
     float tolerance = surface_tolerance(surface);
     float center_luminance = luminance(center.rgb);
@@ -129,18 +130,18 @@ kernel void blur(constant FilterStep &constants [[buffer(0)]],
     center.w = abs(center.w);
     float deviation = 2.0 * sqrt(center.w) + 1e-3;
 
-    const float kernel_weights[3] = {0.375, 0.25, 0.0625};
+    const float kernel_weights[2] = {0.375, 0.25};
     float4 sum = center * float2(0.140625, 0.019775390625).xxxy;
     float total = 0.140625;
     float total_squared = 0.019775390625;
-    for (int y = -2; y <= 2; y++) {
-        for (int x = -2; x <= 2; x++) {
+    for (int y = -1; y <= 1; y++) {
+        for (int x = -1; x <= 1; x++) {
             int2 tap = int2(at) + int2(x, y) * spacing;
             if ((x == 0 && y == 0) || any(tap < 0) || any(tap >= size)) continue;
             Surface other = unpack_surface(surfaces.read(uint2(tap)).xy);
             if (other.material == 0 || other.face != surface.face) continue;
-            float3 q = surface_position(frame.camera, light_uv(tap, frame), other.t);
-            float distance = abs(dot(q - position, normal)) / tolerance;
+            float distance =
+                abs(planes.at(float2(x, y) * float(spacing), other.t) - own_plane) / tolerance;
             float4 value = input.read(uint2(tap));
             value.w = abs(value.w);
             float contrast = abs(luminance(value.rgb) - center_luminance) / deviation;

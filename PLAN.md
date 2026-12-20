@@ -39,6 +39,19 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 | Upscaling | 1.0 | 1.0 |
 | Everything else | 0.7 | 0.9 |
 
+**Sprinting** through the magic forest at 100 % and 2560×1440, looking around, is the hardest everyday case: `sprint` in `brick-bench`, or `--walk 10`. It went from 8.0 to 6.7 ms, and standing still there from 9.0 to 6.3. What helped:
+
+- At rest, difficult pixels take turns as well. Those that are only guessed keep what they have, so the image still gets exact.
+- The upscaler, the spreading of light and the blur do less for each neighbor, and the blur looks at 3×3 of them instead of 5×5.
+- The light cache takes as many samples per second as before, not per frame.
+- Steps that do not need each other run at the same time.
+
+What did not: ending rays above the treetops, starting them where the last frame saw something, choosing pixels by whether the last frame saw them, and a single look into distant plants. All cost more than they saved, or showed.
+
+**Heat matters.** After a few minutes, a MacBook Air takes about 15 % longer for the same frame. Leave room for that.
+
+**In full screen**, `brickstorm --fullscreen --frames 2500 --biome zauber --walk 10` measures what the player gets. At 2560×1440 on a 240 Hz display the sprint takes 6.8 ms per frame, 8.6 for the slowest percent. Over five minutes 2.3 % of the frames missed 120 FPS.
+
 **What we know**
 
 - What is behind the camera is not drawn. Rays start only at pixels. It stays in memory, for turning around and for the shadows it casts into view.

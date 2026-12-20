@@ -31,8 +31,11 @@ const STOPPING_HISTORY: u32 = 4;
 const RESTING_HISTORY: u32 = 1024;
 /// Pixels between taps in each blur pass.
 const BLUR_SPACINGS: [u32; 2] = [1, 3];
-/// Paths per frame that refine the light cache.
+/// Paths per frame that refine the light cache, at 60 frames per second or fewer. Faster ones share
+/// the work, so that light settles in the same time.
 const CACHE_PATHS: (usize, usize) = (320, 180);
+/// Fewest paths, as a share of those.
+const FEWEST_PATHS: f32 = 0.45;
 /// Same as `CACHE_SLOTS` in `shaders/cache.metal`, and the sizes of the structures there.
 const CACHE_SLOTS: usize = 1 << 20;
 const PATCH_BYTES: usize = 32;
@@ -54,6 +57,8 @@ const CACHE_HISTORY_CHANGING: f32 = 24.0;
 const BLOOM_LEVELS: usize = 5;
 /// Share of light that spills over, at 100 %.
 const BLOOM_SHARE: f32 = 0.1;
+/// Frames without any change after which the image only gets more exact.
+const STILL_FRAMES: u32 = 16;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
 
@@ -276,6 +281,8 @@ pub struct Renderer {
     index: u32,
     wind: Wind,
     scale: Scale,
+    /// Seconds between frames, smoothed.
+    pace: f32,
 }
 
 impl Renderer {
@@ -301,6 +308,7 @@ impl Renderer {
             index: 0,
             wind: Wind::default(),
             scale: Scale::default(),
+            pace: 1.0 / 60.0,
             device: device.clone(),
         })
     }
@@ -315,6 +323,7 @@ impl Renderer {
 
     /// Lets the wind blow for some seconds.
     pub fn blow(&mut self, seconds: f32, config: &Config) {
+        self.pace += (seconds - self.pace) * 0.1;
         self.wind.seconds += f64::from(seconds);
         self.wind.blown += f64::from(seconds * config.wind);
         let pace = waves::pace(self.wind.over_water(config));
@@ -437,12 +446,10 @@ impl Renderer {
         let old_jitter = jitter_at(self.index.wrapping_sub(1));
         // Voxels much smaller than a pixel only flicker.
         let finest = screen.1 as f32 / (2.0 * (camera.fov * 0.5).tan()) * FINEST_VOXELS;
-        let is_still = rests && self.unchanged >= SETTLE_FRAMES;
+        let is_still = rests && self.unchanged >= STILL_FRAMES;
         // Only our own upscaler knows how to deal with guesses, and with fewer pixels they show.
-        let guesses = upscaling == Antialiasing::Temporal
-            && self.previous.is_some()
-            && !is_still
-            && scale >= GUESS_SCALE;
+        let guesses =
+            upscaling == Antialiasing::Temporal && self.previous.is_some() && scale >= GUESS_SCALE;
         let submerged = self.rings.find(camera.voxel()) == Some(materials::WATER);
         let wind = self.wind.of(config);
         let waves = Waves::new(
@@ -501,7 +508,16 @@ impl Renderer {
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
-            air: [air.fog, f32::from(air.is_night), 0.0, 0.0],
+            air: [
+                air.fog,
+                f32::from(air.is_night),
+                match upscaling {
+                    Antialiasing::Temporal => 1.0,
+                    Antialiasing::MetalFx => 2.0,
+                    _ => 0.0,
+                },
+                0.0,
+            ],
             rings: self.rings.views(base, rings_for(config, self.scale)),
         };
         let new = self.index as usize % 2;
@@ -524,6 +540,10 @@ impl Renderer {
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
 
+        let share = (self.pace * 60.0).clamp(FEWEST_PATHS, 1.0).sqrt();
+        let paths = |count: usize| (count as f32 * share).round() as usize;
+        let cache_paths = (paths(CACHE_PATHS.0), paths(CACHE_PATHS.1));
+
         commands.dispatch(
             &pipelines.trace_half,
             targets.half,
@@ -538,30 +558,8 @@ impl Renderer {
             &[half_surfaces, &targets.surfaces],
             &frame,
         );
-        if matches!(lighting, Lighting::Path | Lighting::Ray) {
-            commands.dispatch(
-                &pipelines.update_cache,
-                CACHE_PATHS,
-                &[
-                    cells,
-                    bricks,
-                    materials,
-                    &cache.keys,
-                    &cache.sums,
-                    &cache.patches,
-                ],
-                &[&targets.surfaces],
-                &frame,
-            );
-            commands.dispatch(
-                &pipelines.resolve_cache,
-                (CACHE_SLOTS, 1),
-                &[&cache.keys, &cache.sums, &cache.patches],
-                &[],
-                &[f32::from_bits(self.index), frame.cache_history],
-            );
-        }
-        commands.dispatch(
+        // Light only needs what was found first, not every pixel.
+        commands.dispatch_alongside(
             &pipelines.trace_light,
             targets.half,
             &[
@@ -639,9 +637,35 @@ impl Renderer {
             ],
             &frame,
         );
+        // Refines the light for the next frame.
+        if matches!(lighting, Lighting::Path | Lighting::Ray) {
+            commands.dispatch(
+                &pipelines.update_cache,
+                cache_paths,
+                &[
+                    cells,
+                    bricks,
+                    materials,
+                    &cache.keys,
+                    &cache.sums,
+                    &cache.patches,
+                ],
+                &[&targets.surfaces],
+                &frame,
+            );
+        }
+        if matches!(lighting, Lighting::Path | Lighting::Ray) {
+            commands.dispatch(
+                &pipelines.resolve_cache,
+                (CACHE_SLOTS, 1),
+                &[&cache.keys, &cache.sums, &cache.patches],
+                &[],
+                &[f32::from_bits(self.index), frame.cache_history],
+            );
+        }
         let image = match (upscaling, &targets.metalfx) {
             (Antialiasing::Temporal, _) => {
-                commands.dispatch(
+                commands.dispatch_alongside(
                     &pipelines.upscale,
                     screen,
                     &[],

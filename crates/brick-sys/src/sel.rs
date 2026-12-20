@@ -103,7 +103,8 @@ selectors! {
     // MTLCommandQueue, MTLCommandBuffer, MTLComputeCommandEncoder
     command_buffer = "commandBuffer";
     commit = "commit";
-    compute_command_encoder = "computeCommandEncoder";
+    compute_command_encoder = "computeCommandEncoderWithDispatchType:";
+    memory_barrier = "memoryBarrierWithScope:";
     dispatch_threads = "dispatchThreads:threadsPerThreadgroup:";
     draw_primitives = "drawPrimitives:vertexStart:vertexCount:instanceCount:";
     end_encoding = "endEncoding";

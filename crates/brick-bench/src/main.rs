@@ -21,6 +21,7 @@ const VIEWS: &[(&str, &[&str])] = &[
     ("forest", &["--biome", "wald"]),
     ("taiga", &["--biome", "taiga"]),
     ("magic", &["--biome", "zauber"]),
+    ("sprint", &["--biome", "zauber", "--walk", "10"]),
     ("lake", &["--camera", "5310,15,4230,90,-12"]),
     ("sea", &["--camera", "9000,20,-1600,90,-10"]),
     ("cave", &["--camera", "100,-150,-248,90,0"]),

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: brickstorm [options]
   --frames N               quit after N frames and print timings
+  --fullscreen             open in full screen, with --frames count once the world is there
   --soak                   resize the window constantly, to shake out leaks
   --screenshot FILE        render --frames frames (default 64) without a window, save a PNG
   --size WxH               screenshot size (default 1280x720)
@@ -10,6 +11,7 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --biome NAME             start in a biome, by the start of its name
   --above N                start this many voxels higher
   --fly SPEED              fly forward at this many meters per second
+  --walk SPEED             walk over the ground and look around by itself, in meters per second
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting from brickstorm.cfg
   --menu                   draw the debug menu into the screenshot
@@ -19,6 +21,7 @@ pub const USAGE: &str = "usage: brickstorm [options]
 #[derive(Debug)]
 pub struct Args {
     pub frames: Option<u64>,
+    pub fullscreen: bool,
     pub soak: bool,
     pub screenshot: Option<PathBuf>,
     pub size: (usize, usize),
@@ -26,6 +29,7 @@ pub struct Args {
     pub biome: Option<String>,
     pub above: f32,
     pub fly: f32,
+    pub walk: f32,
     pub profile: bool,
     pub menu: bool,
     pub screen: Option<String>,
@@ -37,6 +41,7 @@ impl Args {
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut parsed = Self {
             frames: None,
+            fullscreen: false,
             soak: false,
             screenshot: None,
             size: (1280, 720),
@@ -44,6 +49,7 @@ impl Args {
             biome: None,
             above: 0.0,
             fly: 0.0,
+            walk: 0.0,
             profile: false,
             menu: false,
             screen: None,
@@ -53,6 +59,7 @@ impl Args {
         while let Some(arg) = args.next() {
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
+                "--fullscreen" => parsed.fullscreen = true,
                 "--soak" => parsed.soak = true,
                 "--set" => parsed.settings.push(value()?),
                 "--reference" => parsed.reference = true,
@@ -64,6 +71,9 @@ impl Args {
                     parsed.above = value()?.parse().map_err(|_| "--above needs a number")?
                 }
                 "--fly" => parsed.fly = value()?.parse().map_err(|_| "--fly needs a number")?,
+                "--walk" => {
+                    parsed.walk = value()?.parse().map_err(|_| "--walk needs a number")?;
+                }
                 "--screenshot" => parsed.screenshot = Some(value()?.into()),
                 "--frames" => {
                     let frames = value()?.parse().map_err(|_| "--frames needs a number")?;

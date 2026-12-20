@@ -22,7 +22,7 @@ kernel void trace_half(const device uint *cells [[buffer(0)]],
 }
 
 // Pixels in a group that share their work, as in `trace_full`. Must fit what `Pipelines` asks for.
-constant uint GROUP_PIXELS = 256;
+constant uint GROUP_PIXELS = 1024;
 
 // Whether a pixel between `count` neighbors sees the same as they do. Then `t` becomes its distance.
 static bool lies_between(constant Frame &frame, uint2 at, thread const uint2 *pixels,
@@ -104,9 +104,11 @@ kernel void trace_full(const device uint *cells [[buffer(0)]],
         } else if (lies_between(frame, at, pixels, packed, shares, count, t)) {
             surfaces.write(uint4(as_type<uint>(t), packed[0].y, 0, 0), at);
         } else if (frame.guesses &&
-                   (at.x & 1) + 2 * (at.y & 1) != (frame.index + (frame.index >> 2)) % 4) {
+                   (at.x & 1) + 2 * (at.y & 1) !=
+                       (frame.index + (frame.index >> 2) + (frame.index >> 5)) % 4) {
             // Only look at a quarter of them per frame. The upscaler remembers the rest, and hardly
-            // counts these.
+            // counts these. The order changes whenever `Camera::jitter` starts over, so that every
+            // pixel gets to see all of what it covers.
             int closest = 0;
             for (int i = 1; i < count; i++) closest = shares[i] > shares[closest] ? i : closest;
             surfaces.write(uint4(packed[closest].x, packed[closest].y | GUESSED, 0, 0), at);
