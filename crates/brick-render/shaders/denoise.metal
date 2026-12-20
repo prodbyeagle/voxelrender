@@ -50,7 +50,8 @@ kernel void accumulate(const device Material *materials [[buffer(0)]],
         int2 best = -1;
         // Where voxels are bigger than pixels, history must come from the same voxel, or light
         // would creep into the small shadows that voxels cast on each other.
-        float pixel_size = surface.t * float(frame.light_step) * length(frame.camera.up.xyz) / float(frame.size.y);
+        float pixel_size =
+            surface.t * float(frame.light_step) * length(frame.camera.up.xyz) / float(frame.size.y);
         float voxel_size = float(1 << surface.level);
         bool is_plant = surface.face == PLANT_FACE;
         bool voxels_visible = pixel_size < 0.35 * voxel_size && !is_plant;
@@ -60,10 +61,12 @@ kernel void accumulate(const device Material *materials [[buffer(0)]],
             int2 tap = corner + int2(i & 1, i >> 1);
             if (any(tap < 0) || any(tap >= size)) continue;
             Surface other = unpack_surface(old_surfaces.read(uint2(tap)).xy);
-            if ((other.material != surface.material && !is_plant) || other.face != surface.face
-                || other.level != surface.level) continue;
+            if ((other.material != surface.material && !is_plant) || other.face != surface.face ||
+                other.level != surface.level)
+                continue;
             float3 place = surface_position(frame.previous, old_light_uv(tap, frame), other.t);
-            if (voxels_visible && any(floor((place - low) / voxel_size - normal * 0.5) != voxel)) continue;
+            if (voxels_visible && any(floor((place - low) / voxel_size - normal * 0.5) != voxel))
+                continue;
             float3 gap = place - position;
             if (abs(dot(gap, normal)) > surface_tolerance(surface)) continue;
             if (length_squared(gap) < closest) {
@@ -144,8 +147,8 @@ kernel void blur(constant FilterStep &constants [[buffer(0)]],
             float4 value = input.read(uint2(tap));
             value.w = abs(value.w);
             float contrast = abs(luminance(value.rgb) - center_luminance) / deviation;
-            float weight = kernel_weights[abs(x)] * kernel_weights[abs(y)]
-                * exp(-distance * 0.5 - contrast);
+            float weight =
+                kernel_weights[abs(x)] * kernel_weights[abs(y)] * exp(-distance * 0.5 - contrast);
             sum += value * float2(weight, weight * weight).xxxy;
             total += weight;
             total_squared += weight * weight;

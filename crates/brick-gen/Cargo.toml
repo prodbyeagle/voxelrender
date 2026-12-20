@@ -1,6 +1,6 @@
 [package]
 name = "brick-gen"
-version = "0.7.3"
+version = "26.12.1"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -9,3 +9,6 @@ publish.workspace = true
 brick-plants.workspace = true
 brick-core.workspace = true
 brick-world.workspace = true
+
+[lints]
+workspace = true

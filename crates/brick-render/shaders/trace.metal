@@ -11,8 +11,7 @@ static float lod_distance(uint2 at, constant Frame &frame) {
 // Finds what some of the pixels see, on a grid. Lighting is only traced for these.
 kernel void trace_half(const device uint *cells [[buffer(0)]],
                        const device Brick *bricks [[buffer(1)]],
-                       const device uint *plants [[buffer(2)]],
-                       constant Frame &frame [[buffer(3)]],
+                       const device uint *plants [[buffer(2)]], constant Frame &frame [[buffer(3)]],
                        texture2d<uint, access::write> half_surfaces [[texture(0)]],
                        uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, plants, frame);
@@ -50,8 +49,8 @@ static bool lies_between(constant Frame &frame, uint2 at, thread const uint2 *pi
     int axis = int(first.face >> 1);
     float plane = view_ray(frame.camera, pixel_uv(pixels[0], frame))[axis] * first.t;
     for (int i = 1; i < count; i++) {
-        float other = view_ray(frame.camera, pixel_uv(pixels[i], frame))[axis]
-            * as_type<float>(packed[i].x);
+        float other =
+            view_ray(frame.camera, pixel_uv(pixels[i], frame))[axis] * as_type<float>(packed[i].x);
         if (abs(other - plane) > 0.05) return false;
     }
     t = plane / view_ray(frame.camera, pixel_uv(at, frame))[axis];
@@ -66,8 +65,7 @@ static bool lies_between(constant Frame &frame, uint2 at, thread const uint2 *pi
 // group collects the pixels that need a ray first, and then shares them out.
 kernel void trace_full(const device uint *cells [[buffer(0)]],
                        const device Brick *bricks [[buffer(1)]],
-                       const device uint *plants [[buffer(2)]],
-                       constant Frame &frame [[buffer(3)]],
+                       const device uint *plants [[buffer(2)]], constant Frame &frame [[buffer(3)]],
                        texture2d<uint, access::read> half_surfaces [[texture(0)]],
                        texture2d<uint, access::write> surfaces [[texture(1)]],
                        uint thread_index [[thread_index_in_threadgroup]],
@@ -105,7 +103,8 @@ kernel void trace_full(const device uint *cells [[buffer(0)]],
             surfaces.write(uint4(as_type<uint>(INFINITY), 0, 0, 0), at);
         } else if (lies_between(frame, at, pixels, packed, shares, count, t)) {
             surfaces.write(uint4(as_type<uint>(t), packed[0].y, 0, 0), at);
-        } else if (frame.guesses && (at.x & 1) + 2 * (at.y & 1) != (frame.index + (frame.index >> 2)) % 4) {
+        } else if (frame.guesses &&
+                   (at.x & 1) + 2 * (at.y & 1) != (frame.index + (frame.index >> 2)) % 4) {
             // Only look at a quarter of them per frame. The upscaler remembers the rest, and hardly
             // counts these.
             int closest = 0;
@@ -135,8 +134,7 @@ kernel void trace_full(const device uint *cells [[buffer(0)]],
 
 // The light arriving at a point, found the slow and simple way. The truth to compare with.
 static float3 reference_light(World world, const device Material *materials, float3 position,
-                              float3 n, int level, constant Light &light,
-                              thread uint &seed) {
+                              float3 n, int level, constant Light &light, thread uint &seed) {
     float3 sum = 0.0;
     float3 throughput = 1.0;
     for (int bounce = 0; bounce < 12; bounce++) {
@@ -160,17 +158,14 @@ static float3 reference_light(World world, const device Material *materials, flo
 // Writes the light arriving at each visible surface, not yet multiplied by its color. The
 // denoiser can then smooth lighting without smearing voxel colors. Reflective surfaces have no
 // single color to factor out, so for them this is the final radiance.
-kernel void trace_light(const device uint *cells [[buffer(0)]],
-                        const device Brick *bricks [[buffer(1)]],
-                        const device Material *materials [[buffer(2)]],
-                        device atomic_uint *keys [[buffer(3)]],
-                        device Patch *patches [[buffer(4)]],
-                        const device uchar *cloud_pattern [[buffer(5)]],
-                        const device uint *plants [[buffer(6)]],
-                        constant Frame &frame [[buffer(7)]],
-                        texture2d<uint, access::read> surfaces [[texture(0)]],
-                        texture2d<float, access::write> light [[texture(1)]],
-                        uint2 at [[thread_position_in_grid]]) {
+kernel void
+trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
+            const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
+            device Patch *patches [[buffer(4)]], const device uchar *cloud_pattern [[buffer(5)]],
+            const device uint *plants [[buffer(6)]], constant Frame &frame [[buffer(7)]],
+            texture2d<uint, access::read> surfaces [[texture(0)]],
+            texture2d<float, access::write> light [[texture(1)]],
+            uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, plants, frame);
     Cache cache = {keys, nullptr, patches};
     Surface surface = unpack_surface(surfaces.read(at).xy);
@@ -199,7 +194,8 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
         sum = ambient(frame.shadows ? n : float3(0.0, 1.0, 0.0), sky_light);
     } else {
         sum = cached_light(cache, world, surface.level, position, surface.face, open, seed).rgb;
-        float pixel_size = surface.t * 2.0 * float(frame.light_step) * length(frame.camera.up.xyz) / float(frame.size.y);
+        float pixel_size = surface.t * 2.0 * float(frame.light_step) * length(frame.camera.up.xyz) /
+                           float(frame.size.y);
         bool too_small = pixel_size > float(1 << surface.level);
         if (mode == MODE_RAY || too_small || mirrors) {
             sum *= mix(NEAR_SHADE, 1.0, open);
@@ -214,8 +210,8 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
                     sum = nearby;
                 } else {
                     // Never seen before. Assume it gets as much light as this surface.
-                    sum = nearby + sum
-                        * voxel_albedo(materials, hit.material, world, hit.level, hit.voxel);
+                    sum = nearby +
+                          sum * voxel_albedo(materials, hit.material, world, hit.level, hit.voxel);
                 }
                 sum *= min(1.0, MAX_SAMPLE / max(luminance(sum), 1e-6));
             }
@@ -232,9 +228,10 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
         bool lit = !frame.shadows;
         if (frame.shadows) {
             bool uses_cache = mode == MODE_PATH || mode == MODE_RAY;
-            lit = !(uses_cache && always_shaded(cache, world, surface.level, position, surface.face))
-                && sees_sun(world, from, n, surface.level, sky_light,
-                            mode == MODE_REFERENCE ? 0.0 : COARSEN, seed, sways, !is_plant);
+            lit = !(uses_cache &&
+                    always_shaded(cache, world, surface.level, position, surface.face)) &&
+                  sees_sun(world, from, n, surface.level, sky_light,
+                           mode == MODE_REFERENCE ? 0.0 : COARSEN, seed, sways, !is_plant);
         }
         if (lit) sum += sky_light.sunlight.rgb * facing;
     }
@@ -242,8 +239,8 @@ kernel void trace_light(const device uint *cells [[buffer(0)]],
     if (mirrors) {
         float3 d = view_ray(frame.camera, uv);
         // Schlick's approximation: mirrors more the flatter the viewing angle.
-        float mirrored = material.reflectance
-            + (1.0 - material.reflectance) * pow(saturate(1.0 + dot(d, n)), 5.0);
+        float mirrored = material.reflectance +
+                         (1.0 - material.reflectance) * pow(saturate(1.0 + dot(d, n)), 5.0);
         d = reflect(d, n);
         float3 image = visible_sky(d, frame);
         float far = INFINITY;
@@ -280,13 +277,11 @@ struct Probe {
 };
 
 // Traces a list of rays, for comparing the tracer with its CPU twin.
-kernel void probe(const device uint *cells [[buffer(0)]],
-                  const device Brick *bricks [[buffer(1)]],
-                  const device Ray *rays [[buffer(2)]],
-                  device ProbeHit *hits [[buffer(3)]],
-                  constant Probe &constants [[buffer(4)]],
-                  uint i [[thread_position_in_grid]]) {
-    World world = {cells, bricks, constants.rings, nullptr, float3(0), int3(0), float4(0), 1, int4(1), int2(0), 1.0};
+kernel void probe(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
+                  const device Ray *rays [[buffer(2)]], device ProbeHit *hits [[buffer(3)]],
+                  constant Probe &constants [[buffer(4)]], uint i [[thread_position_in_grid]]) {
+    World world = {cells,     bricks, constants.rings, nullptr, float3(0), int3(0),
+                   float4(0), 1,      int4(1),         int2(0), 1.0};
     Hit hit = trace(world, float3(rays[i].origin), float3(rays[i].direction), 0.0, INFINITY, 0,
                     constants.coarsen.x);
     hits[i] = {hit.t, hit.material, hit.face, hit.level, packed_int3(hit.voxel)};

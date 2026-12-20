@@ -68,8 +68,10 @@ static float2 find_edge_shift(texture2d<float, access::sample> image, float2 uv,
     float standout = smoothstep(0.0, 1.0, saturate(abs(around - m) / contrast));
     standout *= standout * 0.75;
 
-    float across_rows = abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
-    float across_columns = abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
+    float across_rows =
+        abs(nw + sw - 2.0 * w) + 2.0 * abs(n + s - 2.0 * m) + abs(ne + se - 2.0 * e);
+    float across_columns =
+        abs(nw + ne - 2.0 * n) + 2.0 * abs(w + e - 2.0 * m) + abs(sw + se - 2.0 * s);
     bool horizontal = across_rows >= across_columns;
     float before = horizontal ? n : w;
     float after = horizontal ? s : e;

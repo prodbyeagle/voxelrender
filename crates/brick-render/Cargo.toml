@@ -1,6 +1,6 @@
 [package]
 name = "brick-render"
-version = "0.10.1"
+version = "26.12.1"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
@@ -14,3 +14,6 @@ brick-world.workspace = true
 [dev-dependencies]
 brick-gen.workspace = true
 brick-sys.workspace = true
+
+[lints]
+workspace = true

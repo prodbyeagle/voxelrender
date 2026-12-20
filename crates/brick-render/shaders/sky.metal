@@ -3,13 +3,13 @@
 
 constant float CLOUD_BOTTOM = 180.0; // In meters above the sea.
 constant float CLOUD_TOP = 185.6;
-constant float CLOUD_CELL = 11.2;     // Width of one block of a cloud, in meters.
+constant float CLOUD_CELL = 11.2; // Width of one block of a cloud, in meters.
 constant float CLOUD_DISTANCE = 4500.0;
-constant uint CLOUD_PERIOD = 512;     // Blocks after which the pattern repeats.
+constant uint CLOUD_PERIOD = 512; // Blocks after which the pattern repeats.
 constant int CLOUD_STEPS = 40;
-constant float SUN_SIZE = 0.075;      // Tangents of the angles from the middle to the edge.
+constant float SUN_SIZE = 0.075; // Tangents of the angles from the middle to the edge.
 constant float MOON_SIZE = 0.055;
-constant float SKY_CELLS = 48.0;      // Squares along the edge of each side of the sky's cube.
+constant float SKY_CELLS = 48.0; // Squares along the edge of each side of the sky's cube.
 constant float STAR_CELLS = 260.0;
 // Fog gets thinner by a factor of e over this many meters of height.
 constant float FOG_HEIGHT = 8.5;
@@ -28,7 +28,8 @@ static float3 stars(float3 d) {
     uint h = hash(sky_cell(d, STAR_CELLS));
     if (h % 420 != 0 || d.y < 0.0) return 0.0;
     float brightness = 0.25 + 1.2 * float(h >> 24) / 255.0;
-    float3 color = mix(float3(1.0, 0.85, 0.7), float3(0.75, 0.87, 1.0), float(h >> 12 & 255) / 255.0);
+    float3 color =
+        mix(float3(1.0, 0.85, 0.7), float3(0.75, 0.87, 1.0), float(h >> 12 & 255) / 255.0);
     return color * brightness * smoothstep(0.0, 0.15, d.y);
 }
 
@@ -83,12 +84,14 @@ static float4 clouds(float3 from, float3 d, thread float &t, constant Frame &fra
         uint2 place = uint2(cell) % CLOUD_PERIOD;
         if (pattern[place.x + place.y * CLOUD_PERIOD] > limit) {
             constant Light &light = frame.light;
-            float3 n = side == 1 ? float3(0, -sign(d.y), 0)
-                : side == 0 ? float3(-step.x, 0, 0) : side == 2 ? float3(0, 0, -step.y) : -d;
+            float3 n = side == 1   ? float3(0, -sign(d.y), 0)
+                       : side == 0 ? float3(-step.x, 0, 0)
+                       : side == 2 ? float3(0, 0, -step.y)
+                                   : -d;
             // Light gets into clouds, so that no side is ever dark.
             float lit = 0.55 + 0.45 * dot(n, light.sun.xyz);
-            float3 color = mix(light.horizon.rgb, light.zenith.rgb, 0.35) * (0.8 + 0.2 * n.y)
-                + light.sunlight.rgb * 0.2 * lit;
+            float3 color = mix(light.horizon.rgb, light.zenith.rgb, 0.35) * (0.8 + 0.2 * n.y) +
+                           light.sunlight.rgb * 0.2 * lit;
             t = at / meters;
             return float4(color, 0.88 * (1.0 - smoothstep(0.45, 1.0, at / CLOUD_DISTANCE)));
         }
@@ -109,15 +112,17 @@ static float3 visible_sky(float3 d, constant Frame &frame) {
     float2 middle = (float2(cell.xy) + 0.5) / SKY_CELLS;
     float side = cell.z & 1 ? -1.0 : 1.0;
     int axis = cell.z >> 1;
-    float3 blocky = axis == 0 ? float3(side, middle) : axis == 1 ? float3(middle.x, side, middle.y)
-                                                                  : float3(middle, side);
+    float3 blocky = axis == 0   ? float3(side, middle)
+                    : axis == 1 ? float3(middle.x, side, middle.y)
+                                : float3(middle, side);
     float shade = 0.985 + 0.03 * float(hash(cell) & 255) / 255.0;
     return sky(normalize(blocky), light) * shade + stars(d) * light.zenith.w;
 }
 
 // How much light gets through the air over a distance: thin haze everywhere, and fog that lies on
 // the ground.
-static float clear_air(float3 from, float3 d, float t, constant Frame &frame, bool only_fog = false) {
+static float clear_air(float3 from, float3 d, float t, constant Frame &frame,
+                       bool only_fog = false) {
     t *= voxel_meters(frame);
     float thickness = only_fog ? 0.0 : t * frame.light.sunlight.w;
     if (frame.air.x > 0.0) {

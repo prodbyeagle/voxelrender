@@ -2,8 +2,8 @@
 // range.
 
 struct Finish {
-    float4 grade; // x: exposure, y: saturation, z: 1 if the image went through `upscale`.
-    float4 tint;  // Multiplies the image. w: how dark the corners are.
+    float4 grade;   // x: exposure, y: saturation, z: 1 if the image went through `upscale`.
+    float4 tint;    // Multiplies the image. w: how dark the corners are.
     float4 effects; // x: bloom, y: color fringes, z: grain, w: a number that changes every frame.
 };
 
@@ -41,12 +41,11 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
                 if (weight <= 0.0 || any(tap < 0) || any(tap >= size)) continue;
                 Surface other = unpack_surface(surfaces.read(uint2(tap)).xy);
                 // Plants also take the light of the ground around them.
-                bool matches = other.face == surface.face
-                    || (is_plant && other.face == UP_FACE);
+                bool matches = other.face == surface.face || (is_plant && other.face == UP_FACE);
                 if (other.material == 0 || !matches) continue;
                 if ((materials[other.material].reflectance > 0.0) != mirrors) continue;
-                float3 place =
-                    surface_position(frame.camera, pixel_uv(uint2(tap) * frame.light_step, frame), other.t);
+                float3 place = surface_position(
+                    frame.camera, pixel_uv(uint2(tap) * frame.light_step, frame), other.t);
                 if (abs(dot(place - position, n)) > tolerance) continue;
                 sum += light.read(uint2(tap)).rgb * weight;
                 total += weight;
@@ -64,8 +63,8 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
     }
     float facing = sunlight_share(n, frame);
     if (any(cached.rgb > 0.0)) {
-        return cached.rgb * mix(NEAR_SHADE, 1.0, open)
-            + frame.light.sunlight.rgb * facing * (frame.shadows ? cached.w : 1.0);
+        return cached.rgb * mix(NEAR_SHADE, 1.0, open) +
+               frame.light.sunlight.rgb * facing * (frame.shadows ? cached.w : 1.0);
     }
     for (int i = 0; i < 4; i++) {
         uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
@@ -82,8 +81,8 @@ static float3 spread_light(Cache cache, World world, const device Material *mate
 static float3 air_color(float3 d, constant Light &light) {
     // The glow around the sun is mostly behind everything, not in front of it.
     float near_horizon = 1.0 - pow(1.0 - saturate(d.y + 0.02), 3.0);
-    return mix(light.horizon.rgb, light.zenith.rgb, near_horizon)
-        + light.glow.rgb * (0.12 * pow(saturate(dot(d, light.sun.xyz)), 4.0));
+    return mix(light.horizon.rgb, light.zenith.rgb, near_horizon) +
+           light.glow.rgb * (0.12 * pow(saturate(dot(d, light.sun.xyz)), 4.0));
 }
 
 // Writes the finished color of every traced pixel, with the depth and motion that the upscaler
@@ -100,8 +99,7 @@ static float3 view_color(uint view, float3 color, float3 light, float3 n, int le
 }
 
 kernel void compose(const device Material *materials [[buffer(0)]],
-                    device atomic_uint *keys [[buffer(1)]],
-                    device Patch *patches [[buffer(2)]],
+                    device atomic_uint *keys [[buffer(1)]], device Patch *patches [[buffer(2)]],
                     const device uchar *cloud_pattern [[buffer(3)]],
                     constant Frame &frame [[buffer(4)]],
                     texture2d<float, access::read> light [[texture(0)]],
@@ -135,20 +133,22 @@ kernel void compose(const device Material *materials [[buffer(0)]],
             int3 voxel = int3(floor(voxel_position(world, surface.level, position, n)));
             float3 albedo = voxel_albedo(materials, surface.material, world, surface.level, voxel);
             if (surface.face == PLANT_FACE) {
-                albedo = float3(materials[surface.material].albedo) * (float(surface.shade) / 128.0);
+                albedo =
+                    float3(materials[surface.material].albedo) * (float(surface.shade) / 128.0);
             }
             float3 arriving = color;
             color = albedo * (color + materials[surface.material].emission * sky_light.glow.w);
             color = view_color(frame.view, color, arriving, n, surface.level);
         }
-        color = mix(air_color(d, sky_light), color,
-                    clear_air(frame.camera.position.xyz, d, t, frame));
+        color =
+            mix(air_color(d, sky_light), color, clear_air(frame.camera.position.xyz, d, t, frame));
     }
     float4 cloud = clouds(frame.camera.position.xyz, d, t, frame, cloud_pattern);
     color = mix(color, cloud.rgb, cloud.a);
     // Tells the upscaler where things move on their own.
-    bool moves = cloud.a > 0.0 || surface.material == 0
-        || (surface.face == PLANT_FACE && frame.wind.z > 0.0) || light.read(at / frame.light_step).w < 0.0;
+    bool moves = cloud.a > 0.0 || surface.material == 0 ||
+                 (surface.face == PLANT_FACE && frame.wind.z > 0.0) ||
+                 light.read(at / frame.light_step).w < 0.0;
     // The same for MetalFX, which trusts the past less there.
     reactive.write(float4(moves && surface.material != 0 ? 0.4 : 0.0), at);
     bool is_guess = surfaces.read(at).y & GUESSED;
