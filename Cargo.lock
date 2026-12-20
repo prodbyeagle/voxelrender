@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "brick-app"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "brick-core",
  "brick-gen",
@@ -17,18 +17,18 @@ dependencies = [
 
 [[package]]
 name = "brick-bench"
-version = "26.12.3"
+version = "26.12.4"
 dependencies = [
  "brick-gen",
 ]
 
 [[package]]
 name = "brick-core"
-version = "26.12.1"
+version = "26.12.2"
 
 [[package]]
 name = "brick-gen"
-version = "26.12.3"
+version = "26.12.4"
 dependencies = [
  "brick-core",
  "brick-plants",
@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "brick-gpu"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "brick-core",
  "brick-sys",
@@ -45,14 +45,14 @@ dependencies = [
 
 [[package]]
 name = "brick-plants"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "brick-world",
 ]
 
 [[package]]
 name = "brick-render"
-version = "26.12.3"
+version = "26.12.4"
 dependencies = [
  "brick-core",
  "brick-gen",
@@ -64,11 +64,11 @@ dependencies = [
 
 [[package]]
 name = "brick-sys"
-version = "26.12.1"
+version = "26.12.2"
 
 [[package]]
 name = "brick-ui"
-version = "26.12.1"
+version = "26.12.2"
 dependencies = [
  "brick-core",
  "brick-gpu",
@@ -77,7 +77,7 @@ dependencies = [
 
 [[package]]
 name = "brick-world"
-version = "26.12.3"
+version = "26.12.4"
 dependencies = [
  "brick-core",
 ]
