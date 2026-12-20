@@ -62,7 +62,8 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
     float3 n = face_normal(surface.face);
     float open = 1.0;
     if (frame.mode != MODE_SIMPLE) {
-        uint seed = hash(int3(position * 64.0)) + frame.index;
+        // The same one in every frame, or the light would flicker.
+        uint seed = hash(int3(position * 64.0));
         cached = cached_light(cache, world, surface.level, position, surface.face, open, seed);
     }
     if (any(cached.rgb > 0.0)) {
@@ -96,7 +97,8 @@ kernel void
 compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
         const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
         device Patch *patches [[buffer(4)]], const device uchar *cloud_pattern [[buffer(5)]],
-        const device packed_uint2 *water_map [[buffer(6)]], constant Frame &frame [[buffer(7)]],
+        const device packed_uint2 *water_map [[buffer(6)]],
+        const device SunField *sun_fields [[buffer(7)]], constant Frame &frame [[buffer(8)]],
         texture2d<half, access::read> light [[texture(0)]],
         texture2d<uint, access::read> surfaces [[texture(1)]],
         texture2d<uint, access::read> half_surfaces [[texture(2)]],
@@ -106,7 +108,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         texture2d<float, access::write> motions [[texture(6)]],
         texture2d<float, access::write> reactive [[texture(7)]],
         texture2d<float, access::sample> wave_picture [[texture(8)]],
-        texture2d<float, access::read> sun [[texture(9)]], uint2 at [[thread_position_in_grid]]) {
+        texture2d<uint, access::read> sun [[texture(9)]], uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
     constant Light &sky_light = frame.light;
@@ -114,7 +116,6 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     Surface surface = unpack_surface(surfaces.read(at).xy);
     float3 color;
     float t = 1e7;
-    bool shadow_sways = false;
     if (surface.material == 0) {
         color = visible_sky(d, frame) + sun_disk(d, frame);
         // Looking up, fog ends soon. Towards the horizon, it hides the sky.
@@ -127,13 +128,11 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         float3 position = frame.camera.position.xyz + d * t;
         float3 n = face_normal(surface.face);
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
-        float2 shone = sun.read(at).xy;
-        shadow_sways = shone.y >= SWAYS;
         if (frame.mode != MODE_REFERENCE) {
             float facing = sunlight_share(n, frame);
             // The sides of blades catch light from a low sun, too.
             if (surface.face == PLANT_FACE && frame.shadows) facing = mix(facing, 1.0, 0.2);
-            color += sky_light.sunlight.rgb * (facing * shone.x);
+            color += sky_light.sunlight.rgb * (facing * sun_share(sun_fields, sun.read(at).x));
         }
         float3 arriving = color;
         float mirrors = materials[surface.material].reflectance;
@@ -166,8 +165,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     bool moves =
         cloud.a > 0.0 || surface.material == 0 ||
         ((surface.face == PLANT_FACE || surface.material == WATER || frame.water.x > 0.0) &&
-         frame.wind.z > 0.0) ||
-        (shadow_sways && frame.wind.z > 0.0);
+         frame.wind.z > 0.0);
     color = min(color, 100.0);
     if (frame.air.z == 1.0) color = tone_down(color);
     colors.write(float4(color, moves ? 0.0 : 1.0), at);

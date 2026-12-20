@@ -619,3 +619,71 @@ fn wind_moves_water() {
     assert!(breeze > calm * 3.0, "a breeze moves it only by {breeze}");
     assert!(storm > breeze, "a storm moves it less than a breeze");
 }
+
+/// Share of pixels that clearly differ, in percent.
+fn clearly_different(a: &[[u8; 4]], b: &[[u8; 4]], by: u8) -> f64 {
+    let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
+    let pairs = a.iter().zip(b);
+    let count = pairs.filter(|(a, b)| change(a, b) > Some(by)).count();
+    count as f64 / a.len() as f64 * 100.0
+}
+
+/// Flying sideways, by less than a pixel per frame, must not drag shadows along.
+#[test]
+fn shadows_stay_on_the_ground() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(470.0, 0.6, -0.6);
+    let config = Config {
+        clouds: 0.0,
+        ..native()
+    };
+    let path = |frames: usize| {
+        (0..frames).rev().map(|i| {
+            let mut camera = scene.camera;
+            camera.move_by(camera.right() * (i as f32 * -0.5));
+            camera
+        })
+    };
+    let moved = scene.render(&config, Lighting::Simple, path(160));
+    let fresh = scene.render(&config, Lighting::Simple, path(1).cycle().take(60));
+    let share = clearly_different(&moved, &fresh, 24);
+    println!("{share:.2} % of pixels are lit in another way after moving");
+    assert!(share < 1.0, "{share} % of pixels are lit in another way");
+}
+
+/// Shadows only move with the sun, also where the wind moves plants.
+#[test]
+fn shadows_do_not_crawl() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    // Shows light without colors, so that swaying plants look like the ground behind them.
+    let config = Config {
+        debug_view: 1.0,
+        clouds: 0.0,
+        wind: 5.0,
+        ..native()
+    };
+    let mut renderer = Renderer::new(&scene.device).unwrap();
+    for ring in &scene.rings {
+        renderer.apply_now(ring.clone());
+    }
+    let mut images = Vec::new();
+    for frame in 0..220 {
+        let _pool = AutoreleasePool::new();
+        renderer.blow(1.0 / 120.0, &config);
+        let mut commands = scene.queue.new_commands();
+        let look = (&config, &Mood::default());
+        let lighting = Lighting::Path;
+        renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
+        commands.commit().wait().unwrap();
+        if frame >= 200 {
+            images.push(scene.output.read());
+        }
+    }
+    let shares = images
+        .windows(2)
+        .map(|w| clearly_different(&w[0], &w[1], 8));
+    let share = shares.sum::<f64>() / (images.len() - 1) as f64;
+    println!("{share:.3} % of pixels are lit in another way in every frame");
+    assert!(share < 0.2, "{share} % of pixels crawl");
+}

@@ -22,7 +22,7 @@
 **Was neu ist**
 
 - Blöcke und Pflanzen werden als Rechtecke gezeichnet. Verdecktes wird vorher aussortiert.
-- Sonnenlicht hat volle Auflösung und klebt in 2,5-cm-Feldern an den Flächen.
+- Sonnenlicht hat volle Auflösung und klebt in 2,5-cm-Feldern an den Flächen. Was darüber bekannt ist, wird in der Welt gespeichert, nicht am Bildschirm. Deshalb stehen Schatten still, solange die Sonne still steht.
 - Raten, verrauschte Übergänge und das Strahlenraster sind weg. Das TAA ist neu eingestellt.
 - `brick-bench` schlägt fehl, wenn eine Ansicht über 7,2 ms liegt, und misst auch in Bewegung.
 - Das FPS-Limit hält seinen Takt. Vorher wurden aus 120 teils nur 111.

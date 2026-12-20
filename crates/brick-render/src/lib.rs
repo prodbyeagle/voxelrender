@@ -40,8 +40,9 @@ const CACHE_PATHS: (usize, usize) = (320, 180);
 const FEWEST_PATHS: f32 = 0.45;
 /// Same as `CACHE_SLOTS` in `shaders/cache.metal`, and the sizes of the structures there.
 const CACHE_SLOTS: usize = 1 << 20;
-/// Same as in `shaders/sun.metal`.
-const SUN_MEETINGS: usize = 1 << 18;
+/// Same as in `shaders/sun.metal`, and the size of a field there.
+const SUN_SLOTS: usize = 1 << 22;
+const SUN_FIELD_BYTES: usize = 16;
 const PATCH_BYTES: usize = 32;
 const PATCH_SUM_BYTES: usize = 24;
 /// Shaders count positions from a point that moves in steps of this many voxels.
@@ -182,11 +183,11 @@ struct Targets {
     reactive: Texture,
     /// As big as the screen. Our own upscaler needs the last one for the next.
     upscaled: [Texture; 2],
-    surfaces: [Texture; 2],
-    /// The share of sunlight for every pixel, and how well it is known.
-    sun: [Texture; 2],
-    /// Pixels that need a ray towards the sun, and those that share the result of another one.
-    sun_work: [Buffer; 2],
+    surfaces: Texture,
+    /// Where `Renderer::sun_fields` has what every pixel shows.
+    sun: Texture,
+    /// Pixels that need a ray towards the sun.
+    sun_work: Buffer,
     /// Of the closest rectangles.
     mesh_depth: Texture,
     light: Texture,
@@ -227,9 +228,9 @@ impl Targets {
             motion: texture(Format::Rg16Float, size),
             reactive: texture(Format::R8, size),
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
-            surfaces: [(); 2].map(|_| texture(Format::Rg32Uint, size)),
-            sun_work: [(); 2].map(|_| device.new_zeroed_buffer(20 + size.0 * size.1 * 4)),
-            sun: [(); 2].map(|_| texture(Format::Rg16Float, size)),
+            surfaces: texture(Format::Rg32Uint, size),
+            sun_work: device.new_zeroed_buffer(20 + size.0 * size.1 * 4),
+            sun: texture(Format::R32Uint, size),
             mesh_depth: texture(Format::Depth32Float, size),
             light: texture(Format::Rgba16Float, half),
             images: texture(Format::Rgba16Float, half),
@@ -271,8 +272,8 @@ pub struct Renderer {
     rings: Rings,
     meshes: Meshes,
     cache: Cache,
-    /// See `SunMeeting` in `shaders/sun.metal`.
-    sun_meetings: Buffer,
+    /// What is known about sunlight in the world. See `shaders/sun.metal`.
+    sun_fields: Buffer,
     materials: Buffer,
     cloud_pattern: Buffer,
     /// See [`waves::picture`].
@@ -310,7 +311,7 @@ impl Renderer {
             rings: Rings::new(device),
             meshes: Meshes::new(device, RING_LEVELS + rings::SPARE_SLOTS),
             cache: Cache::new(device),
-            sun_meetings: device.new_zeroed_buffer(SUN_MEETINGS * 8),
+            sun_fields: device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES),
             materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
             plants: device.new_buffer(&brick_plants::library().shader_data()),
             cloud_pattern: device.new_buffer(&clouds::pattern()),
@@ -356,6 +357,7 @@ impl Renderer {
         self.rings = Rings::new(&self.device);
         self.meshes = Meshes::new(&self.device, RING_LEVELS + rings::SPARE_SLOTS);
         self.cache = Cache::new(&self.device);
+        self.sun_fields = self.device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES);
         self.previous = None;
     }
 
@@ -577,7 +579,7 @@ impl Renderer {
                     ..
                 },
             cache,
-            sun_meetings,
+            sun_fields,
             materials,
             cloud_pattern,
             wave_picture,
@@ -585,7 +587,7 @@ impl Renderer {
             ..
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
-        let surfaces = &targets.surfaces[new];
+        let surfaces = &targets.surfaces;
         for slot in fresh {
             self.meshes.clear(slot);
         }
@@ -615,41 +617,23 @@ impl Renderer {
             &[surfaces, half_surfaces],
             &frame.light_step,
         );
-        let [sun_work, sun_others] = &targets.sun_work;
-        for work in [sun_work, sun_others] {
-            commands.dispatch_alongside(&pipelines.prepare_sun, (1, 1), &[work], &[], &0u32);
-        }
+        let (sun, sun_work) = (&targets.sun, &targets.sun_work);
+        commands.dispatch_alongside(&pipelines.prepare_sun, (1, 1), &[sun_work], &[], &0u32);
         commands.dispatch(
-            &pipelines.recall_sun,
+            &pipelines.find_sun,
             size,
-            &[sun_work, sun_others, sun_meetings],
-            &[
-                surfaces,
-                &targets.surfaces[old],
-                &targets.sun[old],
-                &targets.sun[new],
-            ],
+            &[sun_fields, sun_work],
+            &[surfaces, sun],
             &frame,
         );
-        commands.barrier();
-        for work in [sun_work, sun_others] {
-            commands.dispatch_alongside(&pipelines.prepare_sun, (1, 1), &[work], &[], &1u32);
-        }
+        commands.dispatch(&pipelines.prepare_sun, (1, 1), &[sun_work], &[], &1u32);
         commands.barrier();
         commands.dispatch_indirect(
             &pipelines.trace_sun,
             (sun_work, 0),
             64,
-            &[
-                cells,
-                bricks,
-                plants,
-                &cache.keys,
-                &cache.patches,
-                sun_work,
-                sun_meetings,
-            ],
-            &[surfaces, &targets.sun[new]],
+            &[cells, bricks, plants, sun_fields, sun_work],
+            &[surfaces, sun],
             &frame,
         );
         // Light only needs what was found first, not every pixel.
@@ -682,14 +666,6 @@ impl Renderer {
                 &targets.moments[new],
                 &targets.blur[0],
             ],
-            &frame,
-        );
-        commands.dispatch_indirect(
-            &pipelines.share_sun,
-            (sun_others, 0),
-            64,
-            &[sun_others, sun_meetings],
-            &[surfaces, &targets.sun[new]],
             &frame,
         );
         let blurs = match lighting {
@@ -725,6 +701,7 @@ impl Renderer {
                 &cache.patches,
                 cloud_pattern,
                 water,
+                sun_fields,
             ],
             &[
                 &targets.blur[blurs % 2],
@@ -736,7 +713,7 @@ impl Renderer {
                 &targets.motion,
                 &targets.reactive,
                 wave_picture,
-                &targets.sun[new],
+                sun,
             ],
             &frame,
         );

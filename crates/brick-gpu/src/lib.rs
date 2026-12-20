@@ -38,6 +38,7 @@ const STATUS_ERROR: usize = 5;
 #[repr(usize)]
 pub enum Format {
     R8 = 10,
+    R32Uint = 53,
     R32Float = 55,
     Rg16Float = 65,
     Rgba8 = 70,
