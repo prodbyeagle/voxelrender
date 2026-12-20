@@ -5,9 +5,10 @@ use brick_gpu::{Buffer, Device};
 use brick_world::{
     BRICK_SIZE, Brick, Cell, CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RingUpdate,
 };
-use brick_world::{Voxel, locate};
+use brick_world::{Voxel, WATER_SIDE, WaterTexel, locate};
 
 const CELLS: usize = RING_CELLS.pow(3);
+const WATER_TEXELS: usize = WATER_SIDE * WATER_SIDE;
 /// Room for new versions of rings while the GPU still reads the old ones.
 const SPARE_SLOTS: usize = 3;
 /// Frames until the GPU is certainly done with something. At most three are in flight.
@@ -30,6 +31,8 @@ unsafe impl Pod for RingView {}
 pub struct Rings {
     pub cells: Buffer,
     pub bricks: Buffer,
+    /// A map of the water for every slot. See `shaders/water.metal`.
+    pub water: Buffer,
     loaded: [Option<Loaded>; RING_LEVELS],
     free_slots: Vec<usize>,
     retired: Vec<Retired>,
@@ -67,6 +70,7 @@ impl Rings {
             cells: device.new_zeroed_buffer(slots * CELLS * size_of::<Cell>()),
             // Memory that is never touched costs nothing.
             bricks: device.new_zeroed_buffer(MAX_BRICKS * size_of::<Brick>()),
+            water: device.new_zeroed_buffer(slots * WATER_TEXELS * size_of::<WaterTexel>()),
             loaded: Default::default(),
             free_slots: (0..slots).collect(),
             retired: Vec::new(),
@@ -114,6 +118,7 @@ impl Rings {
             return false;
         }
         let Incoming { update, slot, .. } = self.incoming.take().expect("it was just there");
+        self.water.write(slot * WATER_TEXELS, &update.water);
         let new = Loaded {
             origin: update.origin,
             filled: update.filled,
@@ -194,7 +199,7 @@ impl Rings {
                     origin: extend(ring.origin, 0),
                     low: [low(0), low(1), low(2), state],
                     first: extend(first, (ring.slot * CELLS) as i32),
-                    end: extend(end, 0),
+                    end: extend(end, ring.slot as i32),
                 }
             }
             _ => RingView::default(),

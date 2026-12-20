@@ -5,6 +5,7 @@ mod material;
 mod ring;
 mod scale;
 mod trace;
+mod water;
 
 pub use brick::{BRICK_SIZE, BRICK_VOXELS, Brick, Cell, PaletteOverflow, Voxels, voxel_index};
 pub use material::{DEFAULT_MATERIALS, Material, PLANT, Voxel, is_plant, materials};
@@ -15,3 +16,4 @@ pub use ring::{
 };
 pub use scale::Scale;
 pub use trace::{Hit, trace};
+pub use water::{WATER_SIDE, Water, WaterTexel};

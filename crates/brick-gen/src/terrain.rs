@@ -13,7 +13,10 @@ use crate::noise::{fbm, hash, perlin};
 use crate::trees::Tree;
 use brick_core::Mood;
 use brick_plants::{Footprints, Habitat, Look, Shape};
-use brick_world::{BRICK_SIZE, Scale, Voxel, Voxels, materials::*, voxel_index};
+use brick_world::{
+    BRICK_SIZE, RING_VOXELS, Scale, Voxel, Voxels, WATER_SIDE, Water, WaterTexel, materials::*,
+    voxel_index,
+};
 use std::sync::OnceLock;
 
 const SIZE: i32 = BRICK_SIZE as i32;
@@ -22,6 +25,9 @@ const SEA_LEVEL: i32 = 0;
 /// Caves reach down to this height, and are filled with lava up to another.
 const CAVE_BOTTOM: i32 = -320;
 const LAVA_LEVEL: i32 = -256;
+/// The open sea: its color, and how far one can see in it, in meters.
+const SEA_COLOR: [f32; 3] = [0.008, 0.075, 0.165];
+const SEA_CLARITY: f32 = 2.0;
 /// Caves stay this far below the ground, except where there are entrances.
 const CAVE_COVER: i32 = 30;
 /// Cave walls are where the cave field crosses this value.
@@ -477,6 +483,47 @@ impl Terrain {
         mood
     }
 
+    /// The map of the water in a ring whose lowest corner is at `origin`.
+    pub fn water_map(&self, level: usize, origin: [i32; 3]) -> Vec<WaterTexel> {
+        let step = (RING_VOXELS << level) / (WATER_SIDE as i32 - 1);
+        (0..WATER_SIDE * WATER_SIDE)
+            .map(|i| {
+                let [x, z] = [i % WATER_SIDE, i / WATER_SIDE].map(|c| c as i32 * step);
+                self.water(origin[0] + x, origin[2] + z, f64::from(step))
+                    .into()
+            })
+            .collect()
+    }
+
+    /// The water at a place, leaving out features of the ground smaller than `detail`.
+    fn water(&self, x: i32, z: i32, detail: f64) -> Water {
+        let slow = self.slow(x, z);
+        let height = self.surface(&slow, x, z, detail);
+        let climate = slow.climate(0.0);
+        let mut water = Water::default();
+        let mut total = 0.0;
+        for biome in &self.biomes {
+            // Water mixes, so that its color changes over a longer distance than the ground.
+            let weight = (-climate.distance(&biome.climate) * 12.0).exp() + 1e-9;
+            for (sum, color) in water.color.iter_mut().zip(biome.water) {
+                *sum += color * weight;
+            }
+            water.clarity += biome.clarity * weight;
+            water.glow += biome.water_glow * weight;
+            total += weight;
+        }
+        // Far out, the sea looks the same everywhere, with only a touch of the closest land.
+        let open = smoothstep(-0.12, -0.34, slow.inland);
+        let sea = |own: f32, sea: f32| own + (sea - own) * open * 0.85;
+        Water {
+            color: std::array::from_fn(|i| sea(water.color[i] / total, SEA_COLOR[i])),
+            clarity: sea(water.clarity / total, SEA_CLARITY),
+            depth: -height * self.scale.meters(),
+            open,
+            glow: water.glow / total,
+        }
+    }
+
     /// Looks for a dry and flat spot without trees, closest to a place first. With a biome, the
     /// spot is well inside of it.
     pub fn find_spot(&self, from: [i32; 2], biome: Option<usize>) -> Option<[i32; 2]> {
@@ -870,12 +917,9 @@ impl Terrain {
         // the one below, or coarse steps in the ground would have walls of bare rock.
         let on_top = level > 0 && depth <= 2 << level;
         match depth {
-            _ if on_top && ground.height < SEA_LEVEL => {
-                if ground.snowy {
-                    ICE
-                } else {
-                    WATER
-                }
+            // The bed itself stays visible through the water.
+            _ if on_top && ground.height < SEA_LEVEL && y + (1 << level) >= SEA_LEVEL => {
+                if ground.snowy { ICE } else { WATER }
             }
             _ if ground.steep => biome.rock,
             _ if ground.snowy && (on_top || depth <= self.scale.size(4)) => SNOW,

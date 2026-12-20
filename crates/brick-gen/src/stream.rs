@@ -4,7 +4,8 @@ use crate::Terrain;
 use crate::terrain::{Filling, Grounds};
 use brick_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS};
 use brick_world::{
-    CellBox, RingUpdate, Voxels, cell_index, is_plant, materials::AIR, measure_empty_space,
+    CellBox, RingUpdate, Voxels, WaterTexel, cell_index, is_plant, materials::AIR,
+    measure_empty_space,
 };
 use std::cmp::Reverse;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -63,6 +64,7 @@ struct Ring {
     origin: [i32; 3],
     filled: CellBox,
     cells: Vec<Cell>,
+    water: Vec<WaterTexel>,
 }
 
 const FULL: CellBox = [[0; 3], [CELLS; 3]];
@@ -210,7 +212,15 @@ impl Builder {
         let jobs = cells.chunks_mut(N * N).zip(&mut new_bricks).enumerate();
         let jobs = jobs.filter(|(z, _)| (filled[0][2]..filled[1][2]).contains(&(*z as i32)));
         let jobs = Mutex::new(jobs);
+        // Growing a ring does not move it.
+        let mut water = match &old {
+            Some(old) if old.origin == origin => old.water.clone(),
+            _ => Vec::new(),
+        };
         thread::scope(|scope| {
+            if water.is_empty() {
+                scope.spawn(|| water = terrain.water_map(level, origin));
+            }
             for _ in 0..self.threads {
                 scope.spawn(|| {
                     loop {
@@ -268,12 +278,14 @@ impl Builder {
             origin,
             filled,
             cells: cells.clone(),
+            water: water.clone(),
         });
         RingUpdate {
             level,
             origin,
             filled,
             cells,
+            water,
             bricks,
             freed,
         }
@@ -490,7 +502,7 @@ mod tests {
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0x5109_5a04_1ad4_df58, 0x39af_d238_f87a_ada3],
+            [0x5109_5a04_1ad4_df58, 0x0e35_2a8e_1c7e_ae84],
             "new hashes: {hash:#018x?}"
         );
     }

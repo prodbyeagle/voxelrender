@@ -6,6 +6,7 @@ mod clouds;
 mod rings;
 mod shaders;
 mod sky;
+mod waves;
 
 pub use camera::Camera;
 pub use rings::{RingView, Rings};
@@ -14,11 +15,13 @@ pub use shaders::compile_embedded;
 use brick_core::{Config, Mood, Pod, error, info};
 use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
 use brick_world::{
-    DEFAULT_MATERIALS, Material, RING_CELLS, RING_LEVELS, RingUpdate, Scale, Voxel, parse_materials,
+    DEFAULT_MATERIALS, Material, RING_CELLS, RING_LEVELS, RingUpdate, Scale, Voxel, materials,
+    parse_materials,
 };
 use camera::View;
 use shaders::{Pipelines, Watcher};
 use sky::{Air, Light};
+use waves::{LAYERS, Waves};
 
 /// Past frames to average while the camera moves. Longer is smoother, but trails more.
 const MOVING_HISTORY: u32 = 16;
@@ -77,6 +80,9 @@ impl Lighting {
     }
 }
 
+/// The shaders count on this number.
+const _: () = assert!(materials::WATER == 15);
+
 /// `Frame` in `shaders/common.metal`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -100,6 +106,9 @@ struct Frame {
     wind: [f32; 4],
     base: [i32; 4],
     squares: [i32; 4],
+    water: [f32; 4],
+    wave_places: [[f32; 4]; LAYERS],
+    wave_sizes: [[f32; 4]; LAYERS],
     air: [f32; 4],
     rings: [RingView; RING_LEVELS],
 }
@@ -168,6 +177,8 @@ struct Targets {
     upscaled: [Texture; 2],
     surfaces: Texture,
     light: Texture,
+    /// What is mirrored by surfaces that do.
+    images: Texture,
     half_surfaces: [Texture; 2],
     history: [Texture; 2],
     moments: [Texture; 2],
@@ -206,6 +217,7 @@ impl Targets {
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
             light: texture(Format::Rgba16Float, half),
+            images: texture(Format::Rgba16Float, half),
             half_surfaces: pair(Format::Rg32Uint),
             history: pair(Format::Rgba32Float),
             moments: pair(Format::Rg16Float),
@@ -245,6 +257,9 @@ pub struct Renderer {
     cache: Cache,
     materials: Buffer,
     cloud_pattern: Buffer,
+    /// See [`waves::picture`].
+    wave_picture: Texture,
+    wave_height: f32,
     /// Models of plants. See `shaders/plants.metal`.
     plants: Buffer,
     targets: Option<Targets>,
@@ -265,6 +280,7 @@ pub struct Renderer {
 
 impl Renderer {
     pub fn new(device: &Device) -> Result<Self, String> {
+        let (wave_picture, wave_height) = waves::picture();
         Ok(Self {
             pipelines: Pipelines::new(&compile_embedded(device, Math::Fast)?)?,
             watcher: Watcher::default(),
@@ -273,6 +289,8 @@ impl Renderer {
             materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
             plants: device.new_buffer(&brick_plants::library().shader_data()),
             cloud_pattern: device.new_buffer(&clouds::pattern()),
+            wave_picture: device.new_picture(&wave_picture),
+            wave_height,
             targets: None,
             previous: None,
             previous_light: None,
@@ -299,6 +317,8 @@ impl Renderer {
     pub fn blow(&mut self, seconds: f32, config: &Config) {
         self.wind.seconds += f64::from(seconds);
         self.wind.blown += f64::from(seconds * config.wind);
+        let pace = waves::pace(self.wind.over_water(config));
+        self.wind.drift += f64::from(seconds * pace);
     }
 
     /// Empties the world, to fill it with another one whose voxels are of some size.
@@ -423,6 +443,16 @@ impl Renderer {
             && self.previous.is_some()
             && !is_still
             && scale >= GUESS_SCALE;
+        let submerged = self.rings.find(camera.voxel()) == Some(materials::WATER);
+        let wind = self.wind.of(config);
+        let waves = Waves::new(
+            [wind[0], wind[1]],
+            self.wind.over_water(config),
+            self.wind.drift,
+            base,
+            self.scale,
+            self.wave_height,
+        );
         let frame = Frame {
             camera: camera.view(base, aspect),
             previous: self.previous.unwrap_or(*camera).view(base, aspect),
@@ -454,7 +484,7 @@ impl Renderer {
                 cloud_origin(base[2], 0.0, self.scale),
                 base[1] as f32,
             ],
-            wind: self.wind.of(config),
+            wind,
             base: [base[0], base[1], base[2], self.scale.parts()],
             squares: {
                 let width = brick_plants::spacing(self.scale);
@@ -462,6 +492,15 @@ impl Renderer {
                 let rest = x.rem_euclid(width) | z.rem_euclid(width) << 16;
                 [x.div_euclid(width), z.div_euclid(width), rest, width]
             },
+            water: [
+                f32::from(submerged),
+                // Waves wash up the shore every few seconds.
+                (self.wind.drift * 0.9).rem_euclid(std::f64::consts::TAU) as f32,
+                foam(self.wind.over_water(config)),
+                0.0,
+            ],
+            wave_places: waves.places,
+            wave_sizes: waves.sizes,
             air: [air.fog, f32::from(air.is_night), 0.0, 0.0],
             rings: self.rings.views(base, rings_for(config, self.scale)),
         };
@@ -469,10 +508,17 @@ impl Renderer {
         let old = 1 - new;
         let Self {
             pipelines,
-            rings: Rings { cells, bricks, .. },
+            rings:
+                Rings {
+                    cells,
+                    bricks,
+                    water,
+                    ..
+                },
             cache,
             materials,
             cloud_pattern,
+            wave_picture,
             plants,
             ..
         } = &*self;
@@ -527,13 +573,13 @@ impl Renderer {
                 cloud_pattern,
                 plants,
             ],
-            &[half_surfaces, &targets.light],
+            &[half_surfaces, &targets.light, &targets.images],
             &frame,
         );
         commands.dispatch(
             &pipelines.accumulate,
             targets.half,
-            &[materials],
+            &[],
             &[
                 &targets.light,
                 half_surfaces,
@@ -571,15 +617,25 @@ impl Renderer {
         commands.dispatch(
             &pipelines.compose,
             size,
-            &[materials, &cache.keys, &cache.patches, cloud_pattern],
+            &[
+                cells,
+                bricks,
+                materials,
+                &cache.keys,
+                &cache.patches,
+                cloud_pattern,
+                water,
+            ],
             &[
                 &targets.blur[blurs % 2],
                 &targets.surfaces,
                 half_surfaces,
+                &targets.images,
                 &targets.color,
                 &targets.depth[new],
                 &targets.motion,
                 &targets.reactive,
+                wave_picture,
             ],
             &frame,
         );
@@ -699,17 +755,35 @@ struct Wind {
     /// How far it has carried clouds, in meters.
     blown: f64,
     seconds: f64,
+    /// For how many seconds water has moved, if it always did so at its full speed.
+    drift: f64,
 }
 
 impl Wind {
     /// Wind speed that bends plants as far as they go.
     const STRONGEST: f32 = 14.0;
 
-    /// As shaders need it. No plant is bent before the wind has started to blow.
+    /// In m/s. There is none before it has started to blow.
+    fn speed(&self, config: &Config) -> f32 {
+        if self.seconds > 0.0 {
+            config.wind * (1.0 + 2.0 * config.storm)
+        } else {
+            0.0
+        }
+    }
+
+    /// What water feels of it. Storms are for the eyes, and must not turn lakes into rapids.
+    fn over_water(&self, config: &Config) -> f32 {
+        if self.seconds > 0.0 {
+            config.wind * (1.0 + 0.6 * config.storm)
+        } else {
+            0.0
+        }
+    }
+
+    /// As shaders need it.
     fn of(&self, config: &Config) -> [f32; 4] {
-        let speed = config.wind * (1.0 + 2.0 * config.storm);
-        let strength = (speed / Self::STRONGEST).min(1.0).sqrt();
-        let strength = if self.seconds > 0.0 { strength } else { 0.0 };
+        let strength = (self.speed(config) / Self::STRONGEST).min(1.0).sqrt();
         // Towards positive x, like the clouds, and a little to the side. Starts over every hour, to
         // stay exact.
         [0.95, 0.31, strength, (self.seconds % 3600.0) as f32]
@@ -723,6 +797,11 @@ fn cloud_origin(base: i32, wind: f64, scale: Scale) -> f32 {
     const PERIOD: f64 = 11.2 * clouds::PERIOD as f64;
     let meters = f64::from(scale.meters());
     ((f64::from(base) * meters - wind).rem_euclid(PERIOD) / meters) as f32
+}
+
+/// How much foam the wind makes out at sea, from 0 to 1. Only strong wind breaks waves.
+fn foam(wind: f32) -> f32 {
+    ((wind - 7.0) / 30.0).clamp(0.0, 1.0).sqrt()
 }
 
 /// Size of the image for bloom. Each level is half as large as the one before.

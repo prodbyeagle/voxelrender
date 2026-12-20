@@ -149,6 +149,7 @@ mod tests {
             origin,
             filled: [[0; 3], [RING_CELLS as i32; 3]],
             cells,
+            water: Vec::new(),
             bricks: vec![(level as u32, Brick::pack(&voxels).unwrap())],
             freed: Vec::new(),
         }
