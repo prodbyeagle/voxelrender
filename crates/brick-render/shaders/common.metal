@@ -17,6 +17,8 @@ struct Material {
 
 constant int RING_CELLS = 192;
 constant int RING_LEVELS = 10;
+constant int LAYERS = 5;  // Of waves, see `brick-render/src/waves.rs`.
+constant uint WATER = 15; // As in `brick-world/src/material.rs`.
 
 // Positions are in world voxels, relative to a base near the camera that changes as it moves.
 struct Camera {
@@ -31,7 +33,7 @@ struct Ring {
     float4 low;  // The same, relative to the base. w is 0 while the ring is not loaded, and 2 for
                  // the last one that is.
     int4 first;  // The box of cells that is filled, and the index of the ring's first cell in w.
-    int4 end;
+    int4 end;    // w: the number of the ring's map of water.
 };
 
 // The sun, or the moon at night, and the air.
@@ -73,7 +75,11 @@ struct Frame {
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.
     int4 squares;  // As in `World`, with both rests in z, 16 bits each.
-    float4 air;    // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon.
+    float4 water;  // x: 1 if the camera is in it, y: where waves are in washing up the shore,
+                   // z: how much foam the wind makes.
+    float4 wave_places[LAYERS]; // See `Waves` in `brick-render/src/waves.rs`.
+    float4 wave_sizes[LAYERS];
+    float4 air; // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon.
     Ring rings[RING_LEVELS];
 };
 
@@ -92,6 +98,7 @@ struct World {
     int4 squares;
     int2 squares_rest;
     float squares_inverse;
+    uint passable; // A material that rays go through: water, if they start in it.
 };
 
 struct Hit {
@@ -232,7 +239,8 @@ static World world_of(const device uint *cells, const device Brick *bricks,
             frame.base.w,
             frame.squares,
             int2(frame.squares.z & 0xFFFF, frame.squares.z >> 16),
-            1.0 / float(frame.squares.w)};
+            1.0 / float(frame.squares.w),
+            frame.water.x > 0.0 ? WATER : 0xFFFFFFFFu};
 }
 
 static float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }

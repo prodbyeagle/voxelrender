@@ -97,9 +97,20 @@ In this order:
 1. **Sky in voxel style: done.** Square sun and moon with big pixels, square stars, and blocky clouds that the wind moves and one can fly above. They cost under 0.1 ms, because their pattern is worked out once.
 2. **Fog on the ground: done.** Thick at night and in some biomes, almost gone at noon. `fog` in `assets/biomes.cfg`, and a slider.
 3. **Plants: done,** but they cost more than planned. See below.
-4. **Water** with waves, transparent near the shore.
+4. **Water: done.** Waves that the wind makes, a color for every biome, and a bed one can see. See below.
 5. **Weather:** rain, snow, thunderstorms.
 6. **Wind** moves clouds and plants. Leaves of trees and rain are left.
+
+#### Water
+
+- **Waves:** one picture of 256² pixels, made of 220 waves when the game starts. The shader lays it over itself at four sizes, each drifting another way, and once more, much wider, for gusts. Foam and the lines of light on the bed come from the same picture. Twelve waves worked out per pixel looked like rows from above, and cost twice as much.
+- **Wind:** makes waves higher, and only a little faster. A breeze is the normal state. Even at 30 m/s in a storm, they roll instead of racing. Without wind, water stands still.
+- **Color map:** every ring comes with a map of 49² points that holds color, clarity, depth, room for waves and glow. It takes 2 to 3 ms on a background thread. `water`, `clarity` and `water_glow` in `assets/biomes.cfg` set them, and they blend between biomes. Out at sea, all water turns blue.
+- **Surface:** it stays flat for rays. Waves only bend what each pixel shows, so nothing else in the tracer had to change. What is mirrored is traced at the resolution of the light, and waves shift where a pixel looks it up.
+- **Bed:** it is a height field, so a ray needs one look per layer of voxels. Where the map says that it is too deep to see, there is no ray.
+- **From below:** a round window to the sky, and shafts of light. Rays go through water while the camera is in it.
+
+**Cost:** nothing without water in view. Budget: 1.5 ms at 2560×1440 and 100 %. Measured: 1.0 ms at a lake (9.0 to 10.0) and 0.75 at sea (5.8 to 6.5). Measure with nothing else on the GPU: a benchmark running next to it doubles all numbers.
 
 #### Plants
 

@@ -51,6 +51,11 @@ pub struct Biome {
     pub leaves: Vec<Voxel>,
     /// Plants by their number in `brick-plants`, each with the share of places that have it.
     pub flora: Vec<(usize, f32)>,
+    /// Color of deep water, and how far one can see in it, in meters.
+    pub water: [f32; 3],
+    pub clarity: f32,
+    /// How brightly foam on it glows, from 0 to 1.
+    pub water_glow: f32,
     pub mood: Mood,
 }
 
@@ -70,6 +75,9 @@ impl Biome {
             trunk: materials::WOOD,
             leaves: vec![materials::LEAVES],
             flora: Vec::new(),
+            water: [0.03, 0.14, 0.22],
+            clarity: 1.5,
+            water_glow: 0.0,
             mood: Mood::default(),
         }
     }
@@ -103,6 +111,9 @@ impl Biome {
             "trunk" => self.trunk = find_material(value)?,
             "leaves" => self.leaves = list().map(find_material).collect::<Result<_, _>>()?,
             "flora" => self.flora = list().map(parse_plant).collect::<Result<_, _>>()?,
+            "water" => self.water = parse_color(value)?,
+            "clarity" => self.clarity = number(0.1, 8.0)?,
+            "water_glow" => self.water_glow = number(0.0, 1.0)?,
             "sky" => self.mood.sky = color()?,
             "horizon" => self.mood.horizon = color()?,
             "light" => self.mood.light = color()?,

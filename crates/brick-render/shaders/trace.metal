@@ -156,8 +156,8 @@ static float3 reference_light(World world, const device Material *materials, flo
 }
 
 // Writes the light arriving at each visible surface, not yet multiplied by its color. The
-// denoiser can then smooth lighting without smearing voxel colors. Reflective surfaces have no
-// single color to factor out, so for them this is the final radiance.
+// denoiser can then smooth lighting without smearing voxel colors. What is mirrored has no noise
+// and goes into an image of its own.
 kernel void
 trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
             const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
@@ -165,12 +165,14 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
             const device uint *plants [[buffer(6)]], constant Frame &frame [[buffer(7)]],
             texture2d<uint, access::read> surfaces [[texture(0)]],
             texture2d<float, access::write> light [[texture(1)]],
+            texture2d<float, access::write> images [[texture(2)]],
             uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, plants, frame);
     Cache cache = {keys, nullptr, patches};
     Surface surface = unpack_surface(surfaces.read(at).xy);
     if (surface.material == 0) {
         light.write(float4(0.0), at);
+        images.write(float4(0.0), at);
         return;
     }
     uint seed = at.x + at.y * 8192u + frame.index * 0x9E3779B9u;
@@ -236,24 +238,13 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
         if (lit) sum += sky_light.sunlight.rgb * facing;
     }
 
+    float4 image = 0.0;
     if (mirrors) {
-        float3 d = view_ray(frame.camera, uv);
-        // Schlick's approximation: mirrors more the flatter the viewing angle.
-        float mirrored = material.reflectance +
-                         (1.0 - material.reflectance) * pow(saturate(1.0 + dot(d, n)), 5.0);
-        d = reflect(d, n);
-        float3 image = visible_sky(d, frame);
-        float far = INFINITY;
-        float4 cloud = clouds(from, d, far, frame, cloud_pattern);
-        image = mix(image, cloud.rgb, cloud.a);
-        if (mode != MODE_SIMPLE) {
-            Hit hit = trace(world, from, d, 0.0, INFINITY, surface.level, COARSEN * 2.0);
-            if (hit.material != 0) {
-                cached_radiance(cache, world, materials, hit, sky_light, 1.0, image);
-            }
-        }
-        sum = mix(sum * float3(material.albedo), image, mirrored);
+        float3 d = reflect(view_ray(frame.camera, uv), n);
+        image =
+            mirrored_image(cache, world, materials, cloud_pattern, frame, from, d, surface.level);
     }
+    images.write(image, at);
     // Tells the next steps where the wind changes the light.
     light.write(float4(sum, sways && frame.wind.z > 0.0 ? 1.0 : 0.0), at);
 }
@@ -281,7 +272,7 @@ kernel void probe(const device uint *cells [[buffer(0)]], const device Brick *br
                   const device Ray *rays [[buffer(2)]], device ProbeHit *hits [[buffer(3)]],
                   constant Probe &constants [[buffer(4)]], uint i [[thread_position_in_grid]]) {
     World world = {cells,     bricks, constants.rings, nullptr, float3(0), int3(0),
-                   float4(0), 1,      int4(1),         int2(0), 1.0};
+                   float4(0), 1,      int4(1),         int2(0), 1.0,       0xFFFFFFFFu};
     Hit hit = trace(world, float3(rays[i].origin), float3(rays[i].direction), 0.0, INFINITY, 0,
                     constants.coarsen.x);
     hits[i] = {hit.t, hit.material, hit.face, hit.level, packed_int3(hit.voxel)};

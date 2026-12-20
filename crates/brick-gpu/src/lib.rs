@@ -31,6 +31,8 @@ pub enum Format {
     R32Float = 55,
     Rg16Float = 65,
     Rgba8 = 70,
+    /// From -1 to 1.
+    Rgba8Snorm = 72,
     Bgra8 = 80,
     Rg32Uint = 103,
     Rgba16Float = 115,
@@ -143,10 +145,43 @@ impl Device {
         texture
     }
 
+    /// Creates a square [`Format::Rgba8Snorm`] texture that comes with smaller versions of itself.
+    /// Each of `levels` is half as wide as the last, down to a single pixel.
+    pub fn new_picture(&self, levels: &[Vec<[i8; 4]>]) -> Texture {
+        let width = 1 << (levels.len() - 1);
+        let texture =
+            self.mipmapped_texture(Format::Rgba8Snorm, width, width, STORAGE_MODE_SHARED, true);
+        for (level, pixels) in levels.iter().enumerate() {
+            let width = width >> level;
+            assert_eq!(pixels.len(), width * width);
+            let region = Region {
+                origin: [0; 3],
+                size: [width, width, 1],
+            };
+            // The checks above make sure that the pixels fill the region. Metal copies them.
+            unsafe {
+                msg![texture.0.id(), sel::replace_region(), region => Region, level => usize,
+                    pixels.as_ptr().cast() => *const u8, width * 4 => usize; ()];
+            }
+        }
+        texture
+    }
+
     fn texture(&self, format: Format, width: usize, height: usize, storage: usize) -> Texture {
+        self.mipmapped_texture(format, width, height, storage, false)
+    }
+
+    fn mipmapped_texture(
+        &self,
+        format: Format,
+        width: usize,
+        height: usize,
+        storage: usize,
+        mipmapped: bool,
+    ) -> Texture {
         unsafe {
             let descriptor = msg![class(c"MTLTextureDescriptor"), sel::texture_2d_descriptor(),
-                format as usize => usize, width => usize, height => usize, false => bool; Id];
+                format as usize => usize, width => usize, height => usize, mipmapped => bool; Id];
             msg![descriptor, sel::set_storage_mode(), storage => usize; ()];
             msg![descriptor, sel::set_usage(), USAGE_ALL => usize; ()];
             let texture = msg![self.0.id(), sel::new_texture(), descriptor => Id; Id];

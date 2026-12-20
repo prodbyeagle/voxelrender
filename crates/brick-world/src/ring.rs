@@ -2,7 +2,7 @@
 //! number of cells, but each level's voxels are twice as big as the last one's. Nine rings reach
 //! from 7.5 cm voxels nearby to mountains 14 km away.
 
-use crate::{BRICK_SIZE, Brick, Cell, Voxel, voxel_index};
+use crate::{BRICK_SIZE, Brick, Cell, Voxel, WaterTexel, voxel_index};
 use std::sync::Arc;
 use std::thread;
 
@@ -33,6 +33,8 @@ pub struct RingUpdate {
     /// treat the rest as if the ring ended there.
     pub filled: CellBox,
     pub cells: Arc<[Cell]>,
+    /// A map of `WATER_SIDE`² points across the whole ring, with x varying fastest.
+    pub water: Vec<WaterTexel>,
     /// Bricks to store in the pool before using the cells.
     pub bricks: Vec<(u32, Brick)>,
     /// Pool slots the previous version used and this one does not.

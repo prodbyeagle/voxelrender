@@ -98,7 +98,7 @@ static Hit trace(World world, float3 origin, float3 direction, float t, float t_
                     material = 0;
                 }
             }
-            if (material != 0) {
+            if (material != 0 && material != world.passable) {
                 return {t, material, uint(axis * 2 + ahead[axis]), level, voxel, miss.shade};
             }
             float3 exit = (float3(select(low, high, ahead == 1)) - o) * inverse;
