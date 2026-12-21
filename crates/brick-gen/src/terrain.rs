@@ -474,9 +474,14 @@ impl Terrain {
 
     /// The biome at a place, for showing its name.
     pub fn biome_at(&self, x: i32, z: i32) -> &Biome {
+        &self.biomes[self.pick_biome(&self.climate_at(x, z), 0.0) as usize]
+    }
+
+    /// Temperature, moisture and magic at a place, after height has cooled it.
+    pub fn climate_at(&self, x: i32, z: i32) -> Climate {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, 0.0);
-        &self.biomes[self.pick_biome(&slow.climate(height / self.scale.fine()), 0.0) as usize]
+        slow.climate(height / self.scale.fine())
     }
 
     /// What there is at a place, leaving out features of the ground smaller than `detail`, in voxels.
@@ -1020,6 +1025,9 @@ impl Terrain {
 
     /// The plant in one square of the land, if there is one.
     fn plant(&self, grounds: &Grounds, square: [i32; 2], trees: &[Tree]) -> Option<Plant> {
+        if !self.scale.has_plants() {
+            return None;
+        }
         let h = hash(self.seed ^ 0xF10E, square[0], 0, square[1]);
         let spacing = brick_plants::spacing(self.scale);
         let look = brick_plants::look(self.scale, square);

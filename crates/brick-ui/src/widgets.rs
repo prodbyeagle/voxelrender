@@ -234,6 +234,12 @@ impl Ui {
         self.next_row(height);
     }
 
+    /// Takes up a row of the given height and returns where it is, for drawing something of one's
+    /// own with [`Ui::painter`]. It cannot be clicked.
+    pub fn reserve(&mut self, height: f32) -> Rect {
+        self.next_row(height)
+    }
+
     /// Two pieces of text at the ends of a row.
     pub fn line(&mut self, left: &str, right: &str) {
         let row = self.next_row(24.0);

@@ -78,8 +78,20 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
 // Writes the finished color of every traced pixel, with the depth and motion that the upscaler
 // needs to match it with past frames.
 // The color of a surface for the views that explain the image.
-static float3 view_color(uint view, float3 color, float3 light, float3 n, int level) {
+// `meters` is the distance to the surface.
+static float3 view_color(uint view, float3 color, float3 albedo, float3 light, float3 n, int level,
+                         float meters) {
     if (view == VIEW_LIGHT) return light * 0.6;
+    if (view == VIEW_ALBEDO) return albedo;
+    if (view == VIEW_DISTANCE) {
+        // From red at a meter through the rainbow to violet at 4 km. Every doubling of the
+        // distance is a band of its own.
+        float doublings = log2(max(meters, 1.0));
+        float far = saturate(doublings / 12.0) * 0.8;
+        float3 hue =
+            saturate(abs(fract(far + float3(1.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0);
+        return hue * (0.7 + 0.3 * step(0.5, fract(doublings)));
+    }
     if (view == VIEW_LEVELS) {
         float3 hue = 0.5 + 0.5 * cos(6.2832 * (float(level) * 0.37 + float3(0.0, 0.33, 0.67)));
         return mix(color, hue * 2.0 * (0.3 + luminance(light) * 0.2), 0.75);
@@ -128,6 +140,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         float3 position = frame.camera.position.xyz + d * t;
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
         float3 arriving = color;
+        float3 seen = float3(0.0);
         float mirrors = materials[surface.material].reflectance;
         if (is_water) {
             color = water_surface(world, materials, water_map, frame, images, wave_picture,
@@ -141,6 +154,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
                 albedo =
                     float3(materials[surface.material].albedo) * (float(surface.shade) / 128.0);
             }
+            seen = albedo;
             color = albedo * (color + materials[surface.material].emission * sky_light.glow.w);
             if (mirrors > 0.0) {
                 // Schlick's approximation: mirrors more the flatter the viewing angle.
@@ -149,7 +163,11 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
                 if (image.w >= 0.0) color = mix(color, image.rgb, share);
             }
         }
-        if (frame.view != 0) color = view_color(frame.view, color, arriving, n, surface.level);
+        if (frame.view != 0) {
+            if (is_water) seen = float3(materials[surface.material].albedo);
+            color = view_color(frame.view, color, seen, arriving, n, surface.level,
+                               t * voxel_meters(frame));
+        }
         color =
             mix(air_color(d, sky_light), color, clear_air(frame.camera.position.xyz, d, t, frame));
     }

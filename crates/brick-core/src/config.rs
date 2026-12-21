@@ -98,7 +98,8 @@ settings! {
     mood = 1.0, "Biom-Stimmung", 0.0..1.0 / 0.05, Percent;
     /// What the world is made of. Changing any of these builds it anew.
     /// Width of a voxel. Plants always have the finest one.
-    voxel_size = 7.5, "Voxelgröße", 5.0..20.0 / 2.5, Centimeters;
+    /// Plants only grow on multiples of 2.5 cm from 5 cm on. Small voxels also see less far.
+    voxel_size = 7.5, "Voxelgröße", 1.25..20.0 / 1.25, Centimeters;
     mountains = 1.0, "Berge", 0.0..3.0 / 0.05, Percent;
     hills = 1.0, "Hügel", 0.0..3.0 / 0.05, Percent;
     caves = 1.0, "Höhlen", 0.0..3.0 / 0.05, Percent;
@@ -131,7 +132,9 @@ settings! {
         "", "", "", "", "200 m", "400 m", "800 m", "1,6 km", "3,3 km", "6,5 km", "13 km",
     ];
     /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
-    debug_view = 0.0, "Ansicht", 0.0..3.0 / 1.0, None, &["Normal", "Licht", "LOD", "Flächen"];
+    debug_view = 0.0, "Ansicht", 0.0..5.0 / 1.0, None, &[
+        "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand",
+    ];
     vsync = 1.0, "VSync", 0.0..1.0 / 1.0, None, SWITCH;
     max_fps = 260.0, "Maximale Bildrate", 30.0..260.0 / 10.0, FramesPerSecond;
     mouse_speed = 1.0, "Mausempfindlichkeit", 0.1..3.0 / 0.05, Percent;
