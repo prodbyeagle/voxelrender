@@ -1,7 +1,7 @@
 //! Checks the GPU tracer against the CPU, and the fast lighting against brute force.
 
 use brick_core::{Config, Mood, Pod, Vec3, math::vec3};
-use brick_gen::{Builder, Focus, Terrain};
+use brick_gen::{Builder, Focus, Terrain, WorldSettings};
 use brick_gpu::{Device, Math, Queue, Texture};
 use brick_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
 use brick_sys::AutoreleasePool;
@@ -120,6 +120,74 @@ fn gpu_and_cpu_tracers_agree() {
         // then decide differently.
         assert!(different <= RAYS / 2000, "{different} rays differ");
     }
+}
+
+/// The rasterizer must find the same surfaces as rays, without gaps between rectangles.
+#[test]
+fn rectangles_show_what_rays_hit() {
+    let _pool = AutoreleasePool::new();
+    let settings = WorldSettings {
+        plants: 0.0,
+        ..WorldSettings::default()
+    };
+    let biomes = Terrain::with_seed(1).biomes().to_vec();
+    let terrain = Arc::new(Terrain::new(settings, biomes));
+    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+    let camera = Camera {
+        position: [x, terrain.height(x, z) + 25, z].map(|p| f64::from(p) + 0.3),
+        yaw: 0.6,
+        pitch: -0.5,
+        fov: 1.0,
+    };
+    let scene = scene_at(terrain, camera);
+    let mut world = World::default();
+    for ring in &scene.rings {
+        world.apply(ring);
+    }
+    // A color for each side of voxels.
+    let config = Config {
+        debug_view: 3.0,
+        haze: 0.0,
+        fog: 0.0,
+        ..native()
+    };
+    let image = scene.render(&config, Lighting::Simple, std::iter::once(camera));
+
+    let (width, height) = scene.output.size();
+    let base = camera.voxel();
+    let origin: [f32; 3] =
+        std::array::from_fn(|a| (camera.position[a] - f64::from(base[a])) as f32);
+    let origin = vec3(origin[0], origin[1], origin[2]);
+    let (forward, right) = (camera.forward(), camera.right());
+    let half = (camera.fov * 0.5).tan();
+    let up = right.cross(forward) * half;
+    let right = right * (half * width as f32 / height as f32);
+    let mut sides: [Vec<[u8; 4]>; 6] = Default::default();
+    for (i, color) in image.iter().enumerate() {
+        let spot = |i: usize, size: usize| (i as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+        let aside = spot(i % width, width);
+        let above = -spot(i / width, height);
+        let direction = (forward + right * aside + up * above).normalized();
+        // Further away, the rasterizer shows coarser voxels.
+        let hit = trace(&world, base, origin, direction, 0.0).filter(|hit| hit.t < 300.0);
+        if let Some(hit) = hit {
+            sides[hit.face as usize].push(*color);
+        }
+    }
+    let seen: usize = sides.iter().map(Vec::len).sum();
+    let mut wrong = 0;
+    for colors in sides.iter_mut().filter(|colors| !colors.is_empty()) {
+        // Most of them are right, and all of those look the same.
+        colors.sort_unstable();
+        let usual = colors[colors.len() / 2];
+        let differs = |c: &&[u8; 4]| (0..3).any(|i| c[i].abs_diff(usual[i]) > 12);
+        wrong += colors.iter().filter(differs).count();
+    }
+    let share = wrong as f64 / seen as f64 * 100.0;
+    println!("{seen} pixels, {share:.2} % show something else");
+    assert!(seen > width * height / 2, "{seen} pixels test little");
+    assert!(share < 0.5, "{share} % of pixels show something else");
 }
 
 /// A world with a camera in it, and an image to render to.
@@ -550,4 +618,122 @@ fn wind_moves_water() {
     assert!(calm < 2.0, "water moves by {calm} without wind");
     assert!(breeze > calm * 3.0, "a breeze moves it only by {breeze}");
     assert!(storm > breeze, "a storm moves it less than a breeze");
+}
+
+/// Share of pixels that clearly differ, in percent.
+fn clearly_different(a: &[[u8; 4]], b: &[[u8; 4]], by: u8) -> f64 {
+    let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
+    let pairs = a.iter().zip(b);
+    let count = pairs.filter(|(a, b)| change(a, b) > Some(by)).count();
+    count as f64 / a.len() as f64 * 100.0
+}
+
+/// Flying sideways, by less than a pixel per frame, must not drag shadows along.
+#[test]
+fn shadows_stay_on_the_ground() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(470.0, 0.6, -0.6);
+    let config = Config {
+        clouds: 0.0,
+        ..native()
+    };
+    let path = |frames: usize| {
+        (0..frames).rev().map(|i| {
+            let mut camera = scene.camera;
+            camera.move_by(camera.right() * (i as f32 * -0.5));
+            camera
+        })
+    };
+    let moved = scene.render(&config, Lighting::Simple, path(160));
+    let fresh = scene.render(&config, Lighting::Simple, path(1).cycle().take(60));
+    let share = clearly_different(&moved, &fresh, 24);
+    println!("{share:.2} % of pixels are lit in another way after moving");
+    assert!(share < 1.0, "{share} % of pixels are lit in another way");
+}
+
+/// Shadows only move with the sun, also where the wind moves plants.
+#[test]
+fn shadows_do_not_crawl() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    // Shows light without colors, so that swaying plants look like the ground behind them.
+    let config = Config {
+        debug_view: 1.0,
+        clouds: 0.0,
+        wind: 5.0,
+        ..native()
+    };
+    let mut renderer = Renderer::new(&scene.device).unwrap();
+    for ring in &scene.rings {
+        renderer.apply_now(ring.clone());
+    }
+    let mut images = Vec::new();
+    for frame in 0..220 {
+        let _pool = AutoreleasePool::new();
+        renderer.blow(1.0 / 120.0, &config);
+        let mut commands = scene.queue.new_commands();
+        let look = (&config, &Mood::default());
+        let lighting = Lighting::Path;
+        renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
+        commands.commit().wait().unwrap();
+        if frame >= 200 {
+            images.push(scene.output.read());
+        }
+    }
+    let shares = images
+        .windows(2)
+        .map(|w| clearly_different(&w[0], &w[1], 8));
+    let share = shares.sum::<f64>() / (images.len() - 1) as f64;
+    println!("{share:.3} % of pixels are lit in another way in every frame");
+    assert!(share < 0.2, "{share} % of pixels crawl");
+}
+
+/// While the sun sets, shadows have wide and soft edges. They must look the same as if the sun had
+/// always been there, without dots.
+#[test]
+fn evening_shadows_are_smooth() {
+    let _pool = AutoreleasePool::new();
+    let scene = outdoors(20.0, -2.0, -0.4);
+    let at = |time: f32| Config {
+        time,
+        debug_view: 1.0,
+        clouds: 0.0,
+        ..native()
+    };
+    let show = |frames: usize, speed: f32| {
+        let mut renderer = Renderer::new(&scene.device).unwrap();
+        for ring in &scene.rings {
+            renderer.apply_now(ring.clone());
+        }
+        for left in (0..frames).rev() {
+            let _pool = AutoreleasePool::new();
+            let config = at(17.5 - left as f32 * speed);
+            let mut commands = scene.queue.new_commands();
+            let look = (&config, &Mood::default());
+            let lighting = Lighting::Simple;
+            renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
+            commands.commit().wait().unwrap();
+        }
+        scene.output.read()
+    };
+    let still = show(300, 0.0);
+    // An hour takes 50 seconds at 120 frames per second.
+    let moving = show(300, 0.02 / 120.0);
+    let share = clearly_different(&still, &moving, 24);
+    let dots = [&still, &moving].map(|image| {
+        // Pixels that differ from both neighbors in the same way.
+        let width = scene.output.size().0;
+        let light = |i: usize| i32::from(image[i][1]);
+        let is_dot = |i: &usize| {
+            let (before, after) = (light(i - 1) - light(*i), light(i + 1) - light(*i));
+            before.abs().min(after.abs()) > 10 && before.signum() == after.signum()
+        };
+        (width..image.len() - width).filter(is_dot).count() as f64 / image.len() as f64 * 100.0
+    });
+    println!(
+        "{share:.2} % of pixels lag behind, dots: {:.2} % still, {:.2} % moving",
+        dots[0], dots[1]
+    );
+    assert!(share < 1.5, "{share} % of pixels lag behind");
+    assert!(dots[1] < dots[0] + 0.15, "{dots:?} % of pixels are dots");
 }

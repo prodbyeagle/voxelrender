@@ -3,6 +3,7 @@
 
 mod camera;
 mod clouds;
+mod mesh;
 mod rings;
 mod shaders;
 mod sky;
@@ -15,10 +16,11 @@ pub use shaders::compile_embedded;
 use brick_core::{Config, Mood, Pod, error, info};
 use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
 use brick_world::{
-    DEFAULT_MATERIALS, Material, RING_CELLS, RING_LEVELS, RingUpdate, Scale, Voxel, materials,
-    parse_materials,
+    DEFAULT_MATERIALS, Material, RING_CELLS, RING_LEVELS, RingUpdate, Scale, Voxel, is_plant,
+    materials, parse_materials,
 };
 use camera::View;
+use mesh::Meshes;
 use shaders::{Pipelines, Watcher};
 use sky::{Air, Light};
 use waves::{LAYERS, Waves};
@@ -31,10 +33,16 @@ const STOPPING_HISTORY: u32 = 4;
 const RESTING_HISTORY: u32 = 1024;
 /// Pixels between taps in each blur pass.
 const BLUR_SPACINGS: [u32; 2] = [1, 3];
-/// Paths per frame that refine the light cache.
+/// Paths per frame that refine the light cache, at 60 frames per second or fewer. Faster ones share
+/// the work, so that light settles in the same time.
 const CACHE_PATHS: (usize, usize) = (320, 180);
+/// Fewest paths, as a share of those.
+const FEWEST_PATHS: f32 = 0.45;
 /// Same as `CACHE_SLOTS` in `shaders/cache.metal`, and the sizes of the structures there.
 const CACHE_SLOTS: usize = 1 << 20;
+/// Same as in `shaders/sun.metal`, and the size of a field there.
+const SUN_SLOTS: usize = 1 << 22;
+const SUN_FIELD_BYTES: usize = 16;
 const PATCH_BYTES: usize = 32;
 const PATCH_SUM_BYTES: usize = 24;
 /// Shaders count positions from a point that moves in steps of this many voxels.
@@ -47,8 +55,6 @@ const TOP_BLOCK: usize = 4;
 const LOD_DISTANCE: f32 = 630.0;
 /// Voxels per pixel of the screen, up to which the finest ones are shown.
 const FINEST_VOXELS: f32 = 0.95;
-/// Most of the difficult pixels are guessed from this resolution on. See `trace_full`.
-const GUESS_SCALE: f32 = 0.7;
 /// Light is found for every other pixel along each axis, or for fewer above this many rows per step.
 const LIGHT_ROWS: usize = 360;
 /// Samples that the light cache averages over: normally, and while the light changes.
@@ -58,8 +64,13 @@ const CACHE_HISTORY_CHANGING: f32 = 24.0;
 const BLOOM_LEVELS: usize = 5;
 /// Share of light that spills over, at 100 %.
 const BLOOM_SHARE: f32 = 0.1;
+/// Frames without any change after which the image only gets more exact.
+const STILL_FRAMES: u32 = 16;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
+/// Frames after which all that is known about sunlight is about the current sun. At least
+/// `SUN_MOVING` times `SUN_PACE` in `shaders/sun.metal`.
+const SUN_FRAMES: u32 = 72;
 
 /// How light is found. The order is that of the `lighting` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -105,7 +116,7 @@ struct Frame {
     view: u32,
     is_still: u32,
     light_step: u32,
-    guesses: u32,
+    sun_moves: u32,
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -182,6 +193,12 @@ struct Targets {
     /// As big as the screen. Our own upscaler needs the last one for the next.
     upscaled: [Texture; 2],
     surfaces: Texture,
+    /// Where `Renderer::sun_fields` has what every pixel shows.
+    sun: Texture,
+    /// Pixels that need a ray towards the sun.
+    sun_work: Buffer,
+    /// Of the closest rectangles.
+    mesh_depth: Texture,
     light: Texture,
     /// What is mirrored by surfaces that do.
     images: Texture,
@@ -201,9 +218,8 @@ impl Targets {
         screen: (usize, usize),
         size: (usize, usize),
         upscaling: Antialiasing,
+        light_step: usize,
     ) -> Self {
-        // Light changes slowly across the image, so it does not need more than about 500 rows.
-        let light_step = (size.1 / LIGHT_ROWS).max(2);
         let half = (size.0.div_ceil(light_step), size.1.div_ceil(light_step));
         let texture = |format, size: (usize, usize)| device.new_texture(format, size.0, size.1);
         let pair = |format| [texture(format, half), texture(format, half)];
@@ -223,6 +239,9 @@ impl Targets {
             wave_hits: texture(Format::R32Float, size),
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
+            sun_work: device.new_zeroed_buffer(20 + size.0 * size.1 * 4),
+            sun: texture(Format::R32Uint, size),
+            mesh_depth: texture(Format::Depth32Float, size),
             light: texture(Format::Rgba16Float, half),
             images: texture(Format::Rgba16Float, half),
             half_surfaces: pair(Format::Rg32Uint),
@@ -261,7 +280,10 @@ pub struct Renderer {
     pipelines: Pipelines,
     watcher: Watcher,
     rings: Rings,
+    meshes: Meshes,
     cache: Cache,
+    /// What is known about sunlight in the world. See `shaders/sun.metal`.
+    sun_fields: Buffer,
     materials: Buffer,
     cloud_pattern: Buffer,
     /// See [`waves::picture`].
@@ -281,6 +303,9 @@ pub struct Renderer {
     /// The last frame's camera, if its history is still usable.
     previous: Option<Camera>,
     previous_light: Option<Light>,
+    /// The same for the sun alone, and the frames since it last moved.
+    previous_sun: Option<Light>,
+    sun_rests: u32,
     /// Settings, mood and camera of the last frame.
     last_look: Option<(Config, Mood, Camera)>,
     /// Frames since anything changed that the image shows.
@@ -291,6 +316,8 @@ pub struct Renderer {
     index: u32,
     wind: Wind,
     scale: Scale,
+    /// Seconds between frames, smoothed.
+    pace: f32,
 }
 
 impl Renderer {
@@ -300,7 +327,9 @@ impl Renderer {
             pipelines: Pipelines::new(&compile_embedded(device, Math::Fast)?)?,
             watcher: Watcher::default(),
             rings: Rings::new(device),
+            meshes: Meshes::new(device, RING_LEVELS + rings::SPARE_SLOTS),
             cache: Cache::new(device),
+            sun_fields: device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES),
             materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
             plants: device.new_buffer(&brick_plants::library().shader_data()),
             cloud_pattern: device.new_buffer(&clouds::pattern()),
@@ -322,6 +351,8 @@ impl Renderer {
             targets: None,
             previous: None,
             previous_light: None,
+            previous_sun: None,
+            sun_rests: SUN_FRAMES,
             last_look: None,
             unchanged: 0,
             settled: 0,
@@ -329,6 +360,7 @@ impl Renderer {
             index: 0,
             wind: Wind::default(),
             scale: Scale::default(),
+            pace: 1.0 / 60.0,
             device: device.clone(),
         })
     }
@@ -343,6 +375,7 @@ impl Renderer {
 
     /// Lets the wind blow for some seconds.
     pub fn blow(&mut self, seconds: f32, config: &Config) {
+        self.pace += (seconds - self.pace) * 0.1;
         self.wind.seconds += f64::from(seconds);
         self.wind.blown += f64::from(seconds * config.wind);
         let pace = waves::pace(self.wind.over_water(config));
@@ -353,7 +386,9 @@ impl Renderer {
     pub fn forget_world(&mut self, scale: Scale) {
         self.scale = scale;
         self.rings = Rings::new(&self.device);
+        self.meshes = Meshes::new(&self.device, RING_LEVELS + rings::SPARE_SLOTS);
         self.cache = Cache::new(&self.device);
+        self.sun_fields = self.device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES);
         self.previous = None;
     }
 
@@ -421,9 +456,23 @@ impl Renderer {
             _ => config.render_scale,
         };
         let size = (scaled(screen.0, scale), scaled(screen.1, scale));
-        let fits = |t: &Targets| t.size == size && t.screen == screen && t.upscaling == upscaling;
+        // Light changes slowly across the image, so it does not need more than about 500 rows.
+        let light_step = match lighting {
+            Lighting::Reference => 1,
+            _ => (size.1 / LIGHT_ROWS).max(2),
+        };
+        let fits = |t: &Targets| {
+            (t.size, t.screen) == (size, screen)
+                && (t.upscaling, t.light_step) == (upscaling, light_step)
+        };
         if !self.targets.as_ref().is_some_and(fits) {
-            self.targets = Some(Targets::new(&self.device, screen, size, upscaling));
+            self.targets = Some(Targets::new(
+                &self.device,
+                screen,
+                size,
+                upscaling,
+                light_step,
+            ));
             self.previous = None;
         }
         let targets = self.targets.as_ref().expect("just created");
@@ -439,6 +488,13 @@ impl Renderer {
         } else {
             self.previous_light = Some(light);
             self.settled = 0;
+        }
+        if self.previous_sun.is_none_or(|old| light.same_sun(&old)) {
+            self.previous_sun = self.previous_sun.or(Some(light));
+            self.sun_rests = self.sun_rests.saturating_add(1);
+        } else {
+            self.previous_sun = Some(light);
+            self.sun_rests = 0;
         }
         let light_changes = self.settled < SETTLE_FRAMES;
         let look = Some((config.clone(), *mood, *camera));
@@ -456,7 +512,8 @@ impl Renderer {
 
         let base = camera.voxel().map(|v| v.div_euclid(BASE_STEP) * BASE_STEP);
         let aspect = size.0 as f32 / size.1 as f32;
-        let rests = self.previous == Some(*camera) && !light_changes;
+        let sun_moves = self.sun_rests < SUN_FRAMES;
+        let rests = self.previous == Some(*camera) && !light_changes && !sun_moves;
         let jitter_at = |index| match upscaling {
             Antialiasing::Off | Antialiasing::Fxaa => [0.0; 2],
             _ => Camera::jitter(index),
@@ -465,13 +522,11 @@ impl Renderer {
         let old_jitter = jitter_at(self.index.wrapping_sub(1));
         // Voxels much smaller than a pixel only flicker.
         let finest = screen.1 as f32 / (2.0 * (camera.fov * 0.5).tan()) * FINEST_VOXELS;
-        let is_still = rests && self.unchanged >= SETTLE_FRAMES;
-        // Only our own upscaler knows how to deal with guesses, and with fewer pixels they show.
-        let guesses = upscaling == Antialiasing::Temporal
-            && self.previous.is_some()
-            && !is_still
-            && scale >= GUESS_SCALE;
-        let submerged = self.rings.find(camera.voxel()) == Some(materials::WATER);
+        let is_still = rests && self.unchanged >= STILL_FRAMES;
+        let around = self.rings.find(camera.voxel()).unwrap_or(materials::AIR);
+        let submerged = around == materials::WATER;
+        let is_clear = submerged || around == materials::AIR || is_plant(around);
+        let inside = (!is_clear).then_some(around);
         let wind = self.wind.of(config);
         let waves = Waves::new(
             [wind[0], wind[1]],
@@ -505,7 +560,7 @@ impl Renderer {
             view: config.debug_view as u32,
             is_still: u32::from(is_still),
             light_step: targets.light_step as u32,
-            guesses: u32::from(guesses),
+            sun_moves: u32::from(sun_moves),
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -530,11 +585,23 @@ impl Renderer {
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
-            air: [air.fog, f32::from(air.is_night), 0.0, 0.0],
+            air: [
+                air.fog,
+                f32::from(air.is_night),
+                match upscaling {
+                    Antialiasing::Temporal => 1.0,
+                    Antialiasing::MetalFx => 2.0,
+                    _ => 0.0,
+                },
+                0.0,
+            ],
             rings: self.rings.views(base, rings_for(config, self.scale)),
         };
         let new = self.index as usize % 2;
         let old = 1 - new;
+        let fresh = std::mem::take(&mut self.rings.fresh);
+        let missing = self.rings.missing_meshes();
+        let next = self.rings.next_mesh();
         let Self {
             pipelines,
             rings:
@@ -545,6 +612,7 @@ impl Renderer {
                     ..
                 },
             cache,
+            sun_fields,
             materials,
             cloud_pattern,
             wave_picture,
@@ -557,45 +625,57 @@ impl Renderer {
             ..
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
-
-        commands.dispatch(
-            &pipelines.trace_half,
-            targets.half,
-            &[cells, bricks, plants],
-            &[half_surfaces],
-            &frame,
-        );
-        commands.dispatch(
-            &pipelines.trace_full,
-            size,
-            &[cells, bricks, plants],
-            &[half_surfaces, &targets.surfaces],
-            &frame,
-        );
-        if matches!(lighting, Lighting::Path | Lighting::Ray) {
-            commands.dispatch(
-                &pipelines.update_cache,
-                CACHE_PATHS,
-                &[
-                    cells,
-                    bricks,
-                    materials,
-                    &cache.keys,
-                    &cache.sums,
-                    &cache.patches,
-                ],
-                &[&targets.surfaces],
-                &frame,
-            );
-            commands.dispatch(
-                &pipelines.resolve_cache,
-                (CACHE_SLOTS, 1),
-                &[&cache.keys, &cache.sums, &cache.patches],
-                &[],
-                &[f32::from_bits(self.index), frame.cache_history],
-            );
+        let surfaces = &targets.surfaces;
+        for slot in fresh {
+            self.meshes.clear(slot);
         }
+        let spacing = brick_plants::spacing(self.scale);
+        for step in missing {
+            self.meshes
+                .build(commands, pipelines, &self.rings, step, spacing);
+        }
+
+        let share = (self.pace * 60.0).clamp(FEWEST_PATHS, 1.0).sqrt();
+        let paths = |count: usize| (count as f32 * share).round() as usize;
+        let cache_paths = (paths(CACHE_PATHS.0), paths(CACHE_PATHS.1));
+
+        let images = (surfaces, &targets.mesh_depth);
+        self.meshes.draw(
+            commands,
+            pipelines,
+            (&self.rings, plants),
+            images,
+            &frame,
+            inside,
+        );
         commands.dispatch(
+            &pipelines.pick,
+            targets.half,
+            &[],
+            &[surfaces, half_surfaces],
+            &frame.light_step,
+        );
+        let (sun, sun_work) = (&targets.sun, &targets.sun_work);
+        commands.dispatch_alongside(&pipelines.prepare_sun, (1, 1), &[sun_work], &[], &0u32);
+        commands.dispatch(
+            &pipelines.find_sun,
+            size,
+            &[sun_fields, sun_work],
+            &[surfaces, sun],
+            &frame,
+        );
+        commands.dispatch(&pipelines.prepare_sun, (1, 1), &[sun_work], &[], &1u32);
+        commands.barrier();
+        commands.dispatch_indirect(
+            &pipelines.trace_sun,
+            (sun_work, 0),
+            64,
+            &[cells, bricks, plants, sun_fields, sun_work],
+            &[surfaces, sun],
+            &frame,
+        );
+        // Light only needs what was found first, not every pixel.
+        commands.dispatch_alongside(
             &pipelines.trace_light,
             targets.half,
             &[
@@ -702,10 +782,11 @@ impl Renderer {
                 &cache.patches,
                 cloud_pattern,
                 water,
+                sun_fields,
             ],
             &[
                 &targets.blur[blurs % 2],
-                &targets.surfaces,
+                surfaces,
                 half_surfaces,
                 &targets.images,
                 &targets.color,
@@ -713,6 +794,7 @@ impl Renderer {
                 &targets.motion,
                 &targets.reactive,
                 wave_picture,
+                sun,
                 water_columns,
                 &targets.wave_hits,
             ],
@@ -749,6 +831,35 @@ impl Renderer {
             }
             _ => &targets.color,
         };
+        // What the next frames need has time while the image is finished.
+        if let Some(step) = next {
+            self.meshes
+                .build(commands, pipelines, &self.rings, step, spacing);
+        }
+        if matches!(lighting, Lighting::Path | Lighting::Ray) {
+            commands.dispatch_alongside(
+                &pipelines.update_cache,
+                cache_paths,
+                &[
+                    cells,
+                    bricks,
+                    materials,
+                    &cache.keys,
+                    &cache.sums,
+                    &cache.patches,
+                ],
+                &[surfaces],
+                &frame,
+            );
+            // One half of the patches per frame.
+            commands.dispatch(
+                &pipelines.resolve_cache,
+                (CACHE_SLOTS / 2, 1),
+                &[&cache.keys, &cache.sums, &cache.patches],
+                &[],
+                &[f32::from_bits(self.index), frame.cache_history],
+            );
+        }
         let is_toned = f32::from(upscaling == Antialiasing::Temporal);
         // Views that explain the image must show exact colors.
         let effect = |strength: f32| {
@@ -768,7 +879,10 @@ impl Renderer {
                 };
                 let size = bloom_size(screen, level);
                 let textures = [source, small];
-                commands.dispatch(&pipelines.bloom_down, size, &[], &textures, &is_toned);
+                if level > 0 {
+                    commands.barrier();
+                }
+                commands.dispatch_alongside(&pipelines.bloom_down, size, &[], &textures, &is_toned);
             }
             for level in (0..BLOOM_LEVELS - 1).rev() {
                 let coarser = match level + 2 {

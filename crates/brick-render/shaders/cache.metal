@@ -171,7 +171,7 @@ static bool sees_sun(World world, float3 from, float3 n, int level, constant Lig
     // Rays switch to coarser voxels at random points, or there would be a line where they do.
     coarsen *= 0.6 + 0.8 * random(seed);
     if (dot(n, d) <= 0.0) return false;
-    Hit hit = trace(world, from, d, 0.0, INFINITY, level, coarsen, 0.0, sees_plants);
+    Hit hit = trace(world, from, d, 0.0, INFINITY, level, coarsen, sees_plants);
     sways = sways || hit.shade != 0;
     return hit.material == 0;
 }
@@ -270,11 +270,12 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
     }
 }
 
-// Folds this frame's samples into the averages, and drops patches nobody needed for a while.
+// Folds new samples into the averages, for every other patch, and drops patches nobody needed for a while.
 kernel void resolve_cache(device atomic_uint *keys [[buffer(0)]],
                           device PatchSum *sums [[buffer(1)]], device Patch *patches [[buffer(2)]],
                           constant float2 &constants [[buffer(3)]], // Frame and history.
                           uint i [[thread_position_in_grid]]) {
+    i = i * 2 + (as_type<uint>(constants.x) & 1);
     if (atomic_load_explicit(&keys[i], memory_order_relaxed) == 0) return;
     uint frame = as_type<uint>(constants.x);
     device PatchSum &sum = sums[i];

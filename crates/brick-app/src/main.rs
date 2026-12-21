@@ -44,6 +44,10 @@ const MOOD_SPEED: f32 = 1.0;
 const REBUILD_DELAY: f32 = 0.4;
 /// Frames the GPU may still be working on when the next one starts.
 const MAX_IN_FLIGHT: usize = 2;
+/// Frames per second that `--walk` moves at.
+const WALK_RATE: f32 = 120.0;
+/// Seconds that macOS takes to bring a window to full screen, with room to spare.
+const FULL_SCREEN_SECONDS: f32 = 4.0;
 const RADIANS_PER_POINT: f32 = 0.0025;
 /// Frames to wait after the world is loaded, so that its light can settle.
 const WARM_UP_FRAMES: u32 = 45;
@@ -51,6 +55,8 @@ const WARM_UP_FRAMES: u32 = 45;
 const COVER_FADE: f32 = 0.5;
 /// The highest setting for the frame rate means no limit.
 const UNLIMITED_FPS: f32 = 260.0;
+/// How much longer than asked for the system may sleep.
+const SLEEP_MARGIN: Duration = Duration::from_micros(1800);
 /// Time between looks at whether the window can be seen again.
 const HIDDEN_FRAME: Duration = Duration::from_millis(16);
 /// How loud the world is behind the main menu, and behind the pause menu.
@@ -101,6 +107,14 @@ fn run(args: &Args) -> Result<(), String> {
         .unwrap_or_else(|| starting_camera(&terrain, [0, 0], biome));
     camera.move_by(vec3(0.0, args.above, 0.0));
     camera.fov = config.fov.to_radians();
+    // `--fly` is a straight flight. The standing view looks a little down, and
+    // following that look would drive the camera into the ground and then caves.
+    if args.fly > 0.0 {
+        camera.pitch = 0.0;
+        if args.camera.is_none() {
+            camera.position[1] += 700.0;
+        }
+    }
     let focus = Focus {
         position: camera.voxel(),
         velocity: [0; 3],
@@ -148,6 +162,13 @@ fn find_biome(terrain: &Terrain, name: &str) -> Result<usize, String> {
 fn mood_at(terrain: &Terrain, camera: &Camera, config: &Config) -> Mood {
     let [x, _, z] = camera.voxel();
     Mood::default().towards(&terrain.mood_at(x, z), config.mood)
+}
+
+/// Forward along the camera's yaw, always level. `--fly` uses this so a look up or
+/// down does not change the height.
+fn level_forward(camera: &Camera) -> Vec3 {
+    let (sin, cos) = camera.yaw.sin_cos();
+    vec3(sin, 0.0, -cos)
 }
 
 /// Stands on the closest good spot, in a certain biome if there is one to choose.
@@ -199,10 +220,24 @@ fn render_to_file(
     menu.page = args.menu_page;
     let mut gpu = FrameStats::default();
     let mut passes: Vec<(String, FrameStats)> = Vec::new();
-    for _ in 0..args.frames.unwrap_or(64).max(1) {
+    let start_yaw = camera.yaw;
+    let mut config = config.clone();
+    for frame in 0..args.frames.unwrap_or(64).max(1) {
         let _pool = AutoreleasePool::new();
-        let velocity = camera.forward() * (args.fly / terrain.settings().scale.meters());
+        let rate = if args.walk > 0.0 { WALK_RATE } else { 60.0 };
+        config.time = (config.time + config.time_speed / rate) % 24.0;
+        let config = &config;
         let scale = terrain.settings().scale;
+        if args.walk > 0.0 {
+            walk(
+                &mut camera,
+                terrain,
+                start_yaw,
+                frame as f32 / WALK_RATE,
+                1.0 / WALK_RATE,
+            );
+        }
+        let velocity = level_forward(&camera) * ((args.fly + args.walk) / scale.meters());
         stream(
             renderer,
             streamer,
@@ -216,7 +251,7 @@ fn render_to_file(
             queue.new_commands()
         };
         let mood = mood_at(terrain, &camera, config);
-        renderer.blow(1.0 / 60.0, config);
+        renderer.blow(1.0 / rate, config);
         let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
         streamer.release(unused);
         if let Some(ui) = &mut ui {
@@ -269,29 +304,27 @@ fn render_to_file(
             }
             ui.render(&mut commands, &output);
         }
-        // By name and how often it came before in this frame, as some steps do not run in every
-        // frame.
-        let times = commands.times();
-        for (i, (name, ms)) in times.iter().enumerate() {
-            let nth = times[..i].iter().filter(|(other, _)| other == name).count();
-            let mut same = passes
-                .iter()
-                .enumerate()
-                .filter(|(_, (other, _))| other == name);
-            let index = match same.nth(nth) {
-                Some((index, _)) => index,
-                None => {
-                    passes.push((name.clone(), FrameStats::default()));
-                    passes.len() - 1
-                }
-            };
-            passes[index].1.push(*ms);
+        // Some steps run several times in a frame.
+        let mut frame_passes: Vec<(&str, f64)> = Vec::new();
+        for (name, ms) in commands.times() {
+            match frame_passes.iter_mut().find(|(known, _)| known == name) {
+                Some((_, sum)) => *sum += ms,
+                None => frame_passes.push((name, *ms)),
+            }
+        }
+        for (name, ms) in frame_passes {
+            let known = passes.iter().position(|(known, _)| known == name);
+            let i = known.unwrap_or_else(|| {
+                passes.push((name.into(), FrameStats::default()));
+                passes.len() - 1
+            });
+            passes[i].1.push(ms);
         }
         let ms = commands.commit().wait()?;
         gpu.push(ms);
         stats.push_gpu(ms);
         stats.push_frame(ms);
-        camera.move_by(velocity * (1.0 / 60.0));
+        camera.move_by(velocity * (1.0 / rate));
         if args.fly > 0.0 {
             // Keep to real time, or the world could not keep up.
             std::thread::sleep(Duration::from_secs_f32(1.0 / 60.0));
@@ -306,6 +339,17 @@ fn render_to_file(
         info!("gpu: {summary}");
     }
     save(&output, path)
+}
+
+/// Looks around and keeps the eyes above the ground, for measuring. The same in every run.
+fn walk(camera: &mut Camera, terrain: &Terrain, start_yaw: f32, seconds: f32, step: f32) {
+    camera.yaw = start_yaw + 0.9 * (seconds * 0.9).sin();
+    camera.pitch = -0.1 + 0.2 * (seconds * 1.7).sin();
+    let [x, _, z] = camera.voxel();
+    let eyes =
+        f64::from(terrain.height(x, z).max(0)) + f64::from(0.5 / terrain.settings().scale.meters());
+    // Steps in the ground are smoothed out, as the player does.
+    camera.position[1] += (eyes - camera.position[1]) * f64::from(1.0 - (-20.0 * step).exp());
 }
 
 /// Draws one of the screens around the game by its name.
@@ -386,6 +430,8 @@ struct Session {
     /// Of the camera, in voxels per second.
     velocity: Vec3,
     in_flight: VecDeque<Submission>,
+    /// When the last frame was due, if there is a limit.
+    due: Option<Instant>,
     config: Config,
     ui: Ui,
     /// Size of the interface. Follows the setting, but not while the mouse is dragging it.
@@ -403,6 +449,8 @@ struct Session {
     cover: f32,
     /// How far the camera has turned behind the main menu.
     title_turn: f32,
+    /// For `--walk`: for how long, and which way it looked at the start.
+    walked: Option<(f32, f32)>,
     /// Whether the mouse steered the camera in the last frame.
     was_captured: bool,
     arrow_repeat: Repeat,
@@ -441,6 +489,7 @@ impl Session {
             player: None,
             velocity: Vec3::default(),
             in_flight: VecDeque::new(),
+            due: None,
             ui: Ui::new(device)?,
             ui_scale: config.ui_scale,
             config,
@@ -452,6 +501,7 @@ impl Session {
             loading: Some(0),
             cover: 1.0,
             title_turn: 0.0,
+            walked: None,
             was_captured: false,
             arrow_repeat: Repeat::default(),
             stats: Stats::default(),
@@ -463,7 +513,7 @@ impl Session {
 
     fn run(mut self, args: &Args) -> Result<(), String> {
         // Options that place or move the camera are about the view.
-        if args.camera.is_none() && args.fly == 0.0 {
+        if args.camera.is_none() && args.fly == 0.0 && args.walk == 0.0 {
             self.player = Some(Player::with_eyes_at(
                 self.camera.position,
                 body(&self.config, &self.terrain),
@@ -484,6 +534,11 @@ impl Session {
         let (mut frames, mut gpu) = (FrameStats::default(), FrameStats::default());
         let (mut rendered, mut skipped) = (0u64, 0u64);
         let mut last_frame: Option<Instant> = None;
+        // In full screen, frames count once the window and the world are in place.
+        let start = Instant::now();
+        let mut counts = !args.fullscreen;
+        // macOS may ignore the request while the window is still opening.
+        let mut wants_full_screen = args.fullscreen;
 
         loop {
             let _pool = AutoreleasePool::new();
@@ -495,7 +550,7 @@ impl Session {
                 self.in_flight.pop_front();
                 let ms = result?;
                 self.stats.push_gpu(ms);
-                if args.frames.is_some() {
+                if args.frames.is_some() && counts {
                     gpu.push(ms);
                 }
             }
@@ -505,9 +560,13 @@ impl Session {
                 self.window.set_content_size(size.0, size.1);
             }
 
+            if wants_full_screen && start.elapsed().as_secs_f32() > 1.0 {
+                wants_full_screen = false;
+                self.window.toggle_full_screen();
+            }
             self.handle_keys();
-            if !is_automatic {
-                self.limit_frame_rate(last_frame);
+            if !is_automatic || args.walk > 0.0 {
+                self.limit_frame_rate();
             }
             // The renderer relies on this limit.
             if self.in_flight.len() >= MAX_IN_FLIGHT
@@ -519,6 +578,7 @@ impl Session {
             let now = Instant::now();
             let elapsed = last_frame.map(|last| now - last);
             last_frame = Some(now);
+            counts |= start.elapsed().as_secs_f32() > FULL_SCREEN_SECONDS && self.coverage() >= 1.0;
             if let Some(elapsed) = elapsed {
                 let seconds = elapsed.as_secs_f32();
                 self.update_loading(seconds);
@@ -526,17 +586,21 @@ impl Session {
                     let time = self.config.time + self.config.time_speed * seconds;
                     self.config.time = time % 24.0;
                 }
-                self.steer(seconds, args.fly);
+                if args.walk > 0.0 {
+                    self.walk(seconds, args.walk);
+                } else {
+                    self.steer(seconds, args.fly);
+                }
             }
             // Also while the window is hidden, or the last sounds would go on forever.
             let seconds = elapsed.unwrap_or(HIDDEN_FRAME).as_secs_f32();
             self.update_sounds(seconds);
             if self.draw(elapsed.unwrap_or_default().as_secs_f32())? {
-                rendered += 1;
+                rendered += u64::from(counts);
                 if let Some(elapsed) = elapsed {
                     let ms = elapsed.as_secs_f64() * 1000.0;
                     self.stats.push_frame(ms);
-                    if args.frames.is_some() {
+                    if args.frames.is_some() && counts {
                         frames.push(ms);
                     }
                 }
@@ -551,9 +615,17 @@ impl Session {
             submission.wait()?;
         }
         info!("rendered {rendered} frames, skipped {skipped} while off screen");
+        // With a little room, because the display does not tick to the microsecond.
+        let shares = [120.0, 100.0, 60.0].map(|fps| frames.share_above(1050.0 / fps) * 100.0);
         if let (Some(frames), Some(gpu)) = (frames.summary(), gpu.summary()) {
+            let (width, height, _) = self.window.pixel_size();
+            info!("window: {width}x{height}");
             info!("frame: {frames}");
             info!("gpu:   {gpu}");
+            info!(
+                "slower than 120 FPS: {:.1} %, 100 FPS: {:.1} %, 60 FPS: {:.2} %",
+                shares[0], shares[1], shares[2]
+            );
         }
         Ok(())
     }
@@ -564,15 +636,22 @@ impl Session {
     }
 
     /// Waits until the next frame is due.
-    fn limit_frame_rate(&self, last_frame: Option<Instant>) {
+    fn limit_frame_rate(&mut self) {
         let limit = self.config.max_fps;
-        let Some(last) = last_frame.filter(|_| limit < UNLIMITED_FPS) else {
+        if limit >= UNLIMITED_FPS {
+            self.due = None;
             return;
-        };
-        let due = last + Duration::from_secs_f32(1.0 / limit);
-        // Sleeping takes a bit longer than asked for. Wait out the rest.
-        let left = due.saturating_duration_since(Instant::now());
-        std::thread::sleep(left.saturating_sub(Duration::from_millis(1)));
+        }
+        let step = Duration::from_secs_f32(1.0 / limit);
+        let now = Instant::now();
+        // Frames follow a schedule. Counting from when the last one really started would add up
+        // every delay. Only who is far behind starts over.
+        let due = self.due.map_or(now, |due| due + step);
+        let due = if due + step < now { now } else { due };
+        self.due = Some(due);
+        // Sleeping takes longer than asked for. Wait out the rest.
+        let left = due.saturating_duration_since(now);
+        std::thread::sleep(left.saturating_sub(SLEEP_MARGIN));
         while Instant::now() < due {
             std::hint::spin_loop();
         }
@@ -1063,6 +1142,16 @@ impl Session {
         };
     }
 
+    /// Does the same as `--walk` does without a window.
+    fn walk(&mut self, seconds: f32, speed: f32) {
+        let (at, yaw) = self.walked.get_or_insert((0.0, self.camera.yaw));
+        *at += seconds;
+        walk(&mut self.camera, &self.terrain, *yaw, *at, seconds);
+        let voxel = self.terrain.settings().scale.meters();
+        self.velocity = level_forward(&self.camera) * (speed / voxel);
+        self.camera.move_by(self.velocity * seconds.min(0.1));
+    }
+
     /// Moves the camera. `forced` is a speed to fly forward at, whatever the keys say.
     fn steer(&mut self, seconds: f32, forced: f32) {
         if self.is_at_title() {
@@ -1116,7 +1205,7 @@ impl Session {
         };
         let voxel = self.terrain.settings().scale.meters();
         let wanted = direction.normalized() * (self.config.speed * boost / voxel)
-            + self.camera.forward() * (forced / voxel);
+            + level_forward(&self.camera) * (forced / voxel);
         // Pick up speed and slow down over about a tenth of a second.
         let share = 1.0 - (-seconds * 14.0).exp();
         self.velocity += (wanted - self.velocity) * share;

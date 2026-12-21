@@ -23,11 +23,10 @@ static uint read_cell(World world, int level, int3 at) {
 // integers, so errors do not add up.
 //
 // Starts at distance `t` in ring `level`, or the first one after it that contains that point.
-// Rays move on to the next ring where one ends, or earlier: if `coarsen` is not 0, after that many
-// voxels of the ring's size, and if `lod` is not 0, at that distance, doubled for every level. Hits
-// beyond `t_max` count as misses. Most rays pass through plants as if they were air.
+// Rays move on to the next ring where one ends, or, if `coarsen` is not 0, after that many voxels of
+// the ring's size. Hits beyond `t_max` count as misses. Most rays pass through plants as if they were air.
 static Hit trace(World world, float3 origin, float3 direction, float t, float t_max, int level,
-                 float coarsen, float lod = 0.0, bool sees_plants = false) {
+                 float coarsen, bool sees_plants = false) {
     Hit miss = {INFINITY, 0, 0, 0, int3(0), 0};
     direction = select(direction, float3(1e-8), abs(direction) < 1e-8);
     int3 ahead = int3(direction > 0.0);
@@ -43,11 +42,7 @@ static Hit trace(World world, float3 origin, float3 direction, float t, float t_
         float3 d = direction / scale;
         float3 inverse = 1.0 / d;
         float limit = INFINITY;
-        if (ring.low.w != 2.0) {
-            if (coarsen > 0.0) limit = t + coarsen * scale;
-            if (lod > 0.0) limit = lod * scale;
-        }
-        if (t > limit) continue;
+        if (ring.low.w != 2.0 && coarsen > 0.0) limit = t + coarsen * scale;
         int3 first = ring.first.xyz;
         int3 end = ring.end.xyz;
 

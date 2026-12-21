@@ -72,7 +72,7 @@ struct Frame {
     uint view;
     uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world.
     uint light_step; // Light is found for every so many pixels along each axis.
-    uint guesses;    // 1 if most of the difficult pixels may be guessed. See `trace_full`.
+    uint sun_moves;  // 1 while the sun does.
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.
@@ -81,7 +81,8 @@ struct Frame {
                    // z: how much foam the wind makes.
     float4 wave_places[LAYERS]; // See `Waves` in `brick-render/src/waves.rs`.
     float4 wave_sizes[LAYERS];
-    float4 air; // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon.
+    float4 air; // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon,
+                // z: 1 if `upscale` follows, and 2 if MetalFX does.
     Ring rings[RING_LEVELS];
 };
 
@@ -176,9 +177,6 @@ struct Surface {
     uint shade;
 };
 
-// Marks pixels whose surface is only a guess.
-constant uint GUESSED = 1u << 23;
-
 static uint4 pack_surface(Hit hit) {
     return uint4(as_type<uint>(hit.t),
                  hit.face | uint(hit.level) << 4 | hit.material << 8 | hit.shade << 24, 0, 0);
@@ -186,7 +184,7 @@ static uint4 pack_surface(Hit hit) {
 
 static Surface unpack_surface(uint2 packed) {
     return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15),
-            packed.y >> 8 & 0x7FFF, packed.y >> 24};
+            packed.y >> 8 & 0xFFFF, packed.y >> 24};
 }
 
 // Where a point appears on the screen. The inverse of `view_ray`.
@@ -246,3 +244,49 @@ static World world_of(const device uint *cells, const device Brick *bricks,
 }
 
 static float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+
+static half luminance(half3 c) { return dot(c, half3(0.2126h, 0.7152h, 0.0722h)); }
+
+// Averages are taken with bright colors toned down. A single very bright sample would otherwise
+// outweigh all others and make edges flicker.
+static float3 tone_down(float3 c) { return c / (1.0 + luminance(c)); }
+
+static float3 tone_up(float3 c) { return c / max(1.0 - luminance(c), 1e-3); }
+
+// Surfaces face along an axis, so whether two lie in the same plane only takes one coordinate. This
+// finds it for many pixels of the light close to each other.
+struct Planes {
+    float3 ray; // Through the first pixel, not normalized.
+    float3 right;
+    float3 down; // What one pixel of the light further changes.
+    int axis;
+    float origin;
+
+    // Where the surface lies that is seen `offset` pixels of the light away at a distance.
+    float at(float2 offset, float t) const {
+        float3 d = ray + right * offset.x + down * offset.y;
+        return origin + d[axis] * t * rsqrt(dot(d, d));
+    }
+
+    // The same for four of them.
+    float4 at(float4 x, float4 y, float4 t) const {
+        float4 along = ray[axis] + right[axis] * x + down[axis] * y;
+        float4 square = 0.0;
+        for (int i = 0; i < 3; i++) {
+            float4 d = ray[i] + right[i] * x + down[i] * y;
+            square += d * d;
+        }
+        return origin + along * t * rsqrt(square);
+    }
+};
+
+static Planes planes_around(constant Frame &frame, int2 pixel, uint face) {
+    float2 uv =
+        (float2(pixel) * float(frame.light_step) + 0.5 + frame.jitter.xy) / float2(frame.size);
+    float2 screen = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
+    float2 step = 2.0 * float(frame.light_step) / float2(frame.size);
+    constant Camera &camera = frame.camera;
+    int axis = face == 8 ? 1 : int(face >> 1);
+    return {camera.forward.xyz + camera.right.xyz * screen.x + camera.up.xyz * screen.y,
+            camera.right.xyz * step.x, camera.up.xyz * -step.y, axis, camera.position[axis]};
+}

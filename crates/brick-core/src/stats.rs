@@ -23,6 +23,12 @@ impl FrameStats {
         self.0.clear();
     }
 
+    /// How many of the samples took longer than this, from 0 to 1.
+    pub fn share_above(&self, ms: f32) -> f32 {
+        let above = self.0.iter().filter(|&&sample| sample > ms).count();
+        above as f32 / self.0.len().max(1) as f32
+    }
+
     pub fn summary(&self) -> Option<Summary> {
         let mut sorted = self.0.clone();
         sorted.sort_by(f32::total_cmp);
@@ -60,6 +66,7 @@ mod tests {
     fn summarizes_samples() {
         let mut stats = FrameStats::default();
         assert_eq!(stats.summary(), None);
+        assert_eq!(stats.share_above(1.0), 0.0);
         (0..=100).rev().for_each(|i| stats.push(i as f64));
         let expected = Summary {
             mean: 50.0,
@@ -68,5 +75,6 @@ mod tests {
             max: 100.0,
         };
         assert_eq!(stats.summary(), Some(expected));
+        assert_eq!(stats.share_above(90.0), 10.0 / 101.0);
     }
 }

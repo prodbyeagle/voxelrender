@@ -1,7 +1,8 @@
 //! Compares the speed of the working tree with a commit.
 //!
 //! Renders fixed views with both versions, taking turns, because the GPU's clock drifts too much
-//! to compare runs from different times. Fails if any view got slower by more than the limit.
+//! to compare runs from different times. Fails if any view got slower by more than the limit, or
+//! takes longer than a frame may, whatever it took before.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
@@ -14,6 +15,9 @@ const USAGE: &str = "usage: cargo run --release -p brick-bench -- [options] [-- 
 
 /// Slower than this, in percent, counts as a regression.
 const LIMIT: f64 = 3.0;
+/// Milliseconds that a frame may take at 2560×1440. The goal is 120 frames per second, which leaves
+/// 8.3. The rest is for a warm GPU, which is slower, and for frames that take longer than usual.
+const BUDGET: f64 = 7.2;
 
 /// Names of views, and the options that show them.
 const VIEWS: &[(&str, &[&str])] = &[
@@ -21,9 +25,15 @@ const VIEWS: &[(&str, &[&str])] = &[
     ("forest", &["--biome", "wald"]),
     ("taiga", &["--biome", "taiga"]),
     ("magic", &["--biome", "zauber"]),
+    ("sprint", &["--biome", "zauber", "--walk", "10"]),
+    ("sprint in the forest", &["--biome", "wald", "--walk", "10"]),
+    (
+        "sprint in the meadow",
+        &["--biome", "wiese", "--walk", "10"],
+    ),
     ("lake", &["--camera", "5310,15,4230,90,-12"]),
     ("sea", &["--camera", "9000,20,-1600,90,-10"]),
-    ("cave", &["--camera", "100,-150,-248,90,0"]),
+    ("cave", &["--camera", "132,-72,-424,90,-5"]),
     ("high", &["--biome", "wald", "--above", "900"]),
     ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
 ];
@@ -176,7 +186,7 @@ fn compare(args: &Args) -> Result<bool, String> {
     let empty = scratch.join("run");
     std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
     println!("GPU time per frame in ms, best of {} rounds", args.rounds);
-    println!("{:<8} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
+    println!("{:<20} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
     let mut fast_enough = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
     for (name, view) in VIEWS.iter().filter(|(name, _)| chosen(name)) {
@@ -195,9 +205,13 @@ fn compare(args: &Args) -> Result<bool, String> {
             }
         }
         let change = (b / a - 1.0) * 100.0;
-        let note = if change > LIMIT { "  too slow" } else { "" };
-        fast_enough &= change <= LIMIT;
-        println!("{name:<8} {a:>8.2} {b:>8.2} {change:>+7.1}%{note}");
+        let note = match () {
+            _ if b > BUDGET => "  over budget",
+            _ if change > LIMIT => "  slower",
+            _ => "",
+        };
+        fast_enough &= note.is_empty();
+        println!("{name:<20} {a:>8.2} {b:>8.2} {change:>+7.1}%{note}");
     }
     Ok(fast_enough)
 }
