@@ -15,7 +15,7 @@ use assets::Assets;
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
 use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
-use brick_gpu::{Device, Queue, Submission, Surface, Texture};
+use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Camera, Lighting, Renderer, rings_for};
 use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
@@ -433,6 +433,9 @@ struct Session {
     /// Of the camera, in voxels per second.
     velocity: Vec3,
     in_flight: VecDeque<Submission>,
+    /// Measures the steps of frames on the GPU while the timeline asks for it. `None` if the GPU
+    /// cannot.
+    timer: Option<Timer>,
     /// When the last frame was due, if there is a limit.
     due: Option<Instant>,
     config: Config,
@@ -492,6 +495,7 @@ impl Session {
             player: None,
             velocity: Vec3::default(),
             in_flight: VecDeque::new(),
+            timer: Timer::new(device),
             due: None,
             ui: Ui::new(device)?,
             ui_scale: config.ui_scale,
@@ -535,6 +539,10 @@ impl Session {
         }
         // Kept only for --frames runs.
         let (mut frames, mut gpu) = (FrameStats::default(), FrameStats::default());
+        let mut steps: Vec<(&str, FrameStats)> = Vec::new();
+        if args.gpu_steps {
+            trace::measure_gpu_steps(true);
+        }
         let (mut rendered, mut skipped) = (0u64, 0u64);
         let mut last_frame: Option<Instant> = None;
         // In full screen, frames count once the window and the world are in place.
@@ -550,12 +558,14 @@ impl Session {
                 break;
             }
             while let Some(result) = self.in_flight.front().and_then(Submission::poll) {
-                self.in_flight.pop_front();
+                let done = self.in_flight.pop_front().expect("just polled");
                 let ms = result?;
                 self.stats.push_gpu(ms);
                 trace::record_ms(Lane::Gpu, "GPU", ms);
+                record_steps(&done, ms);
                 if args.frames.is_some() && counts {
                     gpu.push(ms);
+                    add_steps(&mut steps, &done);
                 }
             }
             if args.soak {
@@ -630,6 +640,11 @@ impl Session {
                 "slower than 120 FPS: {:.1} %, 100 FPS: {:.1} %, 60 FPS: {:.2} %",
                 shares[0], shares[1], shares[2]
             );
+        }
+        for (name, stats) in &steps {
+            if let Some(summary) = stats.summary() {
+                info!("{name:>20}: {summary}");
+            }
         }
         Ok(())
     }
@@ -1247,7 +1262,10 @@ impl Session {
         );
         let view = self.view();
         let lighting = Lighting::from_config(&self.config);
-        let mut commands = self.queue.new_commands();
+        let mut commands = match &mut self.timer {
+            Some(timer) if trace::measures_gpu_steps() => self.queue.new_timed_commands(timer),
+            _ => self.queue.new_commands(),
+        };
         let target = drawable.texture();
         let unused = self.renderer.draw(
             &mut commands,
@@ -1257,6 +1275,7 @@ impl Session {
             &target,
         );
         self.streamer.release(unused);
+        commands.step("Oberfläche");
         self.ui.render(&mut commands, &target);
         commands.present(drawable);
         self.in_flight.push_back(commands.commit());
@@ -1280,6 +1299,44 @@ impl Session {
             }
         }
         Ok(true)
+    }
+}
+
+/// Puts the steps of a finished frame on the timeline, within the span of the whole frame, which
+/// took `ms` on the GPU and ended about now.
+fn record_steps(done: &Submission, ms: f64) {
+    let end = Instant::now();
+    let start = end
+        .checked_sub(Duration::from_secs_f64(ms.max(0.0) / 1000.0))
+        .unwrap_or(end);
+    for step in done.steps() {
+        let begins = start + Duration::from_secs_f64(step.start_ms.max(0.0) / 1000.0);
+        trace::record(trace::Span {
+            lane: Lane::GpuSteps,
+            name: step.name,
+            level: None,
+            start: begins,
+            end: begins + Duration::from_secs_f64(step.ms.max(0.0) / 1000.0),
+        });
+    }
+}
+
+/// Adds the GPU time of each step of a finished frame to `steps`, a step that ran twice once.
+fn add_steps(steps: &mut Vec<(&'static str, FrameStats)>, done: &Submission) {
+    let mut frame: Vec<(&'static str, f64)> = Vec::new();
+    for step in done.steps() {
+        match frame.iter_mut().find(|(name, _)| *name == step.name) {
+            Some((_, sum)) => *sum += step.ms,
+            None => frame.push((step.name, step.ms)),
+        }
+    }
+    for (name, ms) in frame {
+        let known = steps.iter().position(|(known, _)| *known == name);
+        let i = known.unwrap_or_else(|| {
+            steps.push((name, FrameStats::default()));
+            steps.len() - 1
+        });
+        steps[i].1.push(ms);
     }
 }
 

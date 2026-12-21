@@ -32,6 +32,14 @@ pub struct Region {
     pub size: [usize; 3],
 }
 
+/// `NSRange`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct Range {
+    pub location: usize,
+    pub length: usize,
+}
+
 /// `MTLClearColor`.
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]

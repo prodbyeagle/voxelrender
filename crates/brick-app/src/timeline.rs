@@ -1,5 +1,6 @@
 //! The timeline in the debug menu: when work ran on each thread over the last seconds, like the
-//! waterfall in a browser's network tools. Below it, the most recent work with its duration.
+//! waterfall in a browser's network tools. Below it, what each step of a frame costs on the GPU
+//! while that is measured, and the most recent work with its duration.
 
 use brick_core::trace::{self, Lane, Span};
 use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
@@ -18,19 +19,52 @@ const LISTED: usize = 14;
 /// Bars shorter than this get no text.
 const LABELED: f32 = 56.0;
 const GPU: Color = [0.56, 0.80, 1.0, 1.0];
+/// Steps on the GPU take turns with these, so that neighbors differ.
+const STEP_COLORS: [Color; 4] = [
+    [0.56, 0.80, 1.0, 1.0],
+    [0.70, 0.62, 1.0, 1.0],
+    [0.48, 0.90, 0.78, 1.0],
+    [1.0, 0.70, 0.84, 1.0],
+];
 /// Where the last export was written, shown until the next one.
 static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
-fn color(lane: Lane) -> Color {
-    match lane {
+fn color(span: &Span) -> Color {
+    match span.lane {
         Lane::Main => theme::ACCENT,
         Lane::Generation => theme::WARNING,
         Lane::Gpu => GPU,
+        Lane::GpuSteps => {
+            let hash = span
+                .name
+                .bytes()
+                .fold(0usize, |h, b| h * 31 + usize::from(b));
+            STEP_COLORS[hash % STEP_COLORS.len()]
+        }
     }
 }
 
 fn ms(duration: Duration) -> String {
     format!("{:.1} ms", duration.as_secs_f64() * 1000.0).replace('.', ",")
+}
+
+/// What each step costs on the GPU in an average frame, most expensive first, in milliseconds.
+/// Frames are counted on the GPU lane, so the first seconds after measuring begins come out low.
+fn step_costs(spans: &[Span]) -> Vec<(&'static str, f64)> {
+    let frames = spans.iter().filter(|s| s.lane == Lane::Gpu).count().max(1);
+    let mut costs: Vec<(&'static str, f64)> = Vec::new();
+    for span in spans.iter().filter(|s| s.lane == Lane::GpuSteps) {
+        let ms = span.end.duration_since(span.start).as_secs_f64() * 1000.0;
+        match costs.iter_mut().find(|(name, _)| *name == span.name) {
+            Some((_, sum)) => *sum += ms,
+            None => costs.push((span.name, ms)),
+        }
+    }
+    for (_, sum) in &mut costs {
+        *sum /= frames as f64;
+    }
+    costs.sort_by(|a, b| b.1.total_cmp(&a.1));
+    costs
 }
 
 fn name_of(span: &Span) -> String {
@@ -97,6 +131,15 @@ pub fn show(ui: &mut Ui) {
     {
         ui.line("Zuletzt gespeichert", &last);
     }
+    let measures = trace::measures_gpu_steps();
+    let label = if measures {
+        "GPU-Schritte messen: an"
+    } else {
+        "GPU-Schritte messen: aus"
+    };
+    if ui.button(label) {
+        trace::measure_gpu_steps(!measures);
+    }
 
     let area = ui.reserve(LANE_HEIGHT * Lane::ALL.len() as f32 + 6.0);
     let bars = Rect::new(area.x + LABEL, area.y, area.width - LABEL, area.height);
@@ -118,7 +161,7 @@ pub fn show(ui: &mut Ui) {
             let (left, right) = (at(span.start), at(span.end));
             let width = (right - left).max(1.5);
             let fill = Fill {
-                color: color(lane),
+                color: color(span),
                 radius: 3.0,
                 ..Fill::default()
             };
@@ -149,6 +192,18 @@ pub fn show(ui: &mut Ui) {
         None => ui.line("Letzte 2 s", "nichts gerechnet"),
     }
 
+    if trace::measures_gpu_steps() {
+        let costs = step_costs(&spans);
+        let total: f64 = costs.iter().map(|(_, ms)| ms).sum();
+        ui.heading("GPU pro Bild, letzte 2 s");
+        for (name, cost) in &costs {
+            let share = cost / total.max(f64::EPSILON) * 100.0;
+            let value = format!("{cost:.2} ms  ·  {share:.0} %").replace('.', ",");
+            ui.line(name, &value);
+        }
+        ui.line("Alle Schritte", &format!("{total:.2} ms").replace('.', ","));
+    }
+
     let mut latest: Vec<&Span> = spans.iter().collect();
     latest.sort_by_key(|s| std::cmp::Reverse(s.end));
     ui.heading("Letzte Vorgänge");
@@ -167,6 +222,28 @@ pub fn show(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steps_cost_their_mean_per_frame() {
+        let now = Instant::now();
+        let span = |lane, name, ms: u64| Span {
+            lane,
+            name,
+            level: None,
+            start: now,
+            end: now + Duration::from_millis(ms),
+        };
+        let spans = [
+            span(Lane::Gpu, "GPU", 9),
+            span(Lane::Gpu, "GPU", 9),
+            span(Lane::GpuSteps, "Wasser", 1),
+            span(Lane::GpuSteps, "Licht", 4),
+            span(Lane::GpuSteps, "Wasser", 1),
+            span(Lane::GpuSteps, "Licht", 2),
+            span(Lane::GpuSteps, "Licht", 2),
+        ];
+        assert_eq!(step_costs(&spans), [("Licht", 4.0), ("Wasser", 1.0)]);
+    }
 
     #[test]
     fn export_lists_each_span_with_its_timing() {

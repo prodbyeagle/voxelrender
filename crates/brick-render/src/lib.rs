@@ -641,6 +641,7 @@ impl Renderer {
             self.meshes.clear(slot);
         }
         let spacing = brick_plants::spacing(self.scale);
+        commands.step("Rechtecke bauen");
         for step in missing {
             self.meshes
                 .build(commands, pipelines, &self.rings, step, spacing);
@@ -651,6 +652,7 @@ impl Renderer {
         let cache_paths = (paths(CACHE_PATHS.0), paths(CACHE_PATHS.1));
 
         let images = (surfaces, &targets.mesh_depth);
+        commands.step("Rechtecke zeichnen");
         self.meshes.draw(
             commands,
             pipelines,
@@ -659,6 +661,7 @@ impl Renderer {
             &frame,
             inside,
         );
+        commands.step("Licht");
         commands.dispatch(
             &pipelines.pick,
             targets.half,
@@ -667,6 +670,7 @@ impl Renderer {
             &frame.light_step,
         );
         let (sun, sun_work) = (&targets.sun, &targets.sun_work);
+        commands.step("Schatten");
         commands.dispatch_alongside(&pipelines.prepare_sun, (1, 1), &[sun_work], &[], &0u32);
         commands.dispatch(
             &pipelines.find_sun,
@@ -686,6 +690,7 @@ impl Renderer {
             &frame,
         );
         // Light only needs what was found first, not every pixel.
+        commands.step("Licht");
         commands.dispatch_alongside(
             &pipelines.trace_light,
             targets.half,
@@ -723,6 +728,7 @@ impl Renderer {
             Lighting::Ray | Lighting::Simple => 1,
             Lighting::Reference => 0,
         };
+        commands.step("Entrauschen");
         for (i, spacing) in BLUR_SPACINGS.into_iter().take(blurs).enumerate() {
             commands.dispatch(
                 &pipelines.blur,
@@ -740,6 +746,7 @@ impl Renderer {
             );
         }
         {
+            commands.step("Wasser");
             let water_map = (WATER_MAP_SIDE, WATER_MAP_SIDE);
             commands.dispatch(
                 &pipelines.shore_land,
@@ -782,6 +789,7 @@ impl Renderer {
                 &frame,
             );
         }
+        commands.step("Bild zusammensetzen");
         commands.dispatch(
             &pipelines.compose,
             size,
@@ -811,6 +819,7 @@ impl Renderer {
             ],
             &frame,
         );
+        commands.step("Hochskalieren");
         let image = match (upscaling, &targets.metalfx) {
             (Antialiasing::Temporal, _) => {
                 commands.dispatch(
@@ -843,10 +852,12 @@ impl Renderer {
             _ => &targets.color,
         };
         // What the next frames need has time while the image is finished.
+        commands.step("Rechtecke bauen");
         if let Some(step) = next {
             self.meshes
                 .build(commands, pipelines, &self.rings, step, spacing);
         }
+        commands.step("Licht-Cache");
         if matches!(lighting, Lighting::Path | Lighting::Ray) {
             commands.dispatch_alongside(
                 &pipelines.update_cache,
@@ -881,6 +892,7 @@ impl Renderer {
             }
         };
         let bloom = effect(config.bloom);
+        commands.step("Bloom");
         if bloom > 0.0 {
             let levels = &targets.bloom;
             for (level, [small, _]) in levels.iter().enumerate() {
@@ -914,6 +926,7 @@ impl Renderer {
         } else {
             output
         };
+        commands.step("Abschluss");
         commands.dispatch(
             &pipelines.finish,
             screen,

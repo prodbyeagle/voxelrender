@@ -19,7 +19,9 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --menu-page NAME         the same, open at a page: welt, biome, himmel, bild, spieler, ton, info
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
                            controls, hearing
-  --profile                with --screenshot, measure each step of a frame";
+  --profile                with --screenshot, measure each step of a frame
+  --gpu-steps              measure each step of a frame on the GPU while playing, as the
+                           timeline can, and with --frames print the mean of each";
 
 #[derive(Debug)]
 pub struct Args {
@@ -34,6 +36,7 @@ pub struct Args {
     pub fly: f32,
     pub walk: f32,
     pub profile: bool,
+    pub gpu_steps: bool,
     pub menu: bool,
     /// Of the debug menu, by its number.
     pub menu_page: usize,
@@ -56,6 +59,7 @@ impl Args {
             fly: 0.0,
             walk: 0.0,
             profile: false,
+            gpu_steps: false,
             menu: false,
             menu_page: 0,
             screen: None,
@@ -78,6 +82,7 @@ impl Args {
                 }
                 "--screen" => parsed.screen = Some(value()?),
                 "--profile" => parsed.profile = true,
+                "--gpu-steps" => parsed.gpu_steps = true,
                 "--biome" => parsed.biome = Some(value()?),
                 "--above" => {
                     parsed.above = value()?.parse().map_err(|_| "--above needs a number")?

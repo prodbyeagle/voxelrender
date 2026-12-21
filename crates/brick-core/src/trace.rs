@@ -4,6 +4,7 @@
 //! two clock readings, so it stays on all the time.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -19,18 +20,33 @@ pub enum Lane {
     Generation,
     /// The GPU, from the time a frame was sent until it was done.
     Gpu,
+    /// The steps of each frame on the GPU, such as light or water, while they are measured.
+    GpuSteps,
 }
 
 impl Lane {
-    pub const ALL: [Lane; 3] = [Lane::Main, Lane::Generation, Lane::Gpu];
+    pub const ALL: [Lane; 4] = [Lane::Main, Lane::Generation, Lane::Gpu, Lane::GpuSteps];
 
     pub fn name(self) -> &'static str {
         match self {
             Lane::Main => "Hauptthread",
             Lane::Generation => "Welt erzeugen",
             Lane::Gpu => "GPU",
+            Lane::GpuSteps => "GPU-Schritte",
         }
     }
+}
+
+/// Whether the steps of each frame on the GPU are measured. Off by default, as measuring them
+/// costs a little GPU time.
+static GPU_STEPS: AtomicBool = AtomicBool::new(false);
+
+pub fn measures_gpu_steps() -> bool {
+    GPU_STEPS.load(Ordering::Relaxed)
+}
+
+pub fn measure_gpu_steps(on: bool) {
+    GPU_STEPS.store(on, Ordering::Relaxed);
 }
 
 #[derive(Clone, Copy, Debug)]

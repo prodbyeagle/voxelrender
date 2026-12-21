@@ -4,7 +4,7 @@
 //! to be active, normally the one around each frame.
 
 use brick_core::{Pod, bytes_of};
-use brick_sys::ffi::{self, ClearColor, Region, Size};
+use brick_sys::ffi::{self, ClearColor, Range, Region, Size};
 use brick_sys::{Id, Obj, class, msg, nsstring, sel, string_from};
 use std::ptr::null_mut;
 
@@ -32,6 +32,14 @@ const DISPATCH_CONCURRENT: usize = 1;
 const BARRIER_ALL: usize = 3;
 const STATUS_COMPLETED: usize = 4;
 const STATUS_ERROR: usize = 5;
+/// Apple GPUs take timestamps only where an encoder starts or ends.
+const SAMPLING_AT_STAGE_BOUNDARY: usize = 0;
+/// `MTLCounterErrorValue`: a timestamp that was not taken.
+const NO_SAMPLE: u64 = u64::MAX;
+/// Timestamps per frame. Each encoder takes two.
+const SAMPLES: usize = 256;
+/// Frames whose timestamps can be in use at once: recorded, running, and done but not yet read.
+const SAMPLE_BUFFERS: usize = 4;
 
 /// Values are from `MTLPixelFormat`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -451,6 +459,7 @@ impl Queue {
                 buffer: Obj::retain(buffer).expect("Metal command buffer creation failed"),
                 encoder: None,
                 profile: None,
+                timing: None,
             }
         }
     }
@@ -462,6 +471,26 @@ impl Queue {
             ..self.new_commands()
         }
     }
+
+    /// Like [`Queue::new_commands`], but measures the time of each step that
+    /// [`Commands::step`] begins, for [`Submission::steps`]. Each step waits until the one before
+    /// it has finished, so the frame takes longer than without measuring: work of two steps no
+    /// longer runs at the same time.
+    pub fn new_timed_commands(&self, timer: &mut Timer) -> Commands {
+        let samples = timer.buffers[timer.next].clone();
+        timer.next = (timer.next + 1) % timer.buffers.len();
+        let event = unsafe { Obj::from_owned(msg![timer.device.id(), sel::new_event(); Id]) };
+        Commands {
+            timing: Some(Timing {
+                samples,
+                event: event.expect("Metal event creation failed"),
+                device: timer.device.clone(),
+                origin: timer.origin,
+                steps: Vec::new(),
+            }),
+            ..self.new_commands()
+        }
+    }
 }
 
 /// A command buffer that is still being recorded.
@@ -470,9 +499,43 @@ pub struct Commands {
     /// Takes dispatches. Consecutive ones share it, as starting a new one takes time.
     encoder: Option<Obj>,
     profile: Option<(Queue, Vec<(String, f64)>)>,
+    timing: Option<Timing>,
 }
 
 impl Commands {
+    /// Begins a named step: what is recorded from here on counts towards it. Only timed commands
+    /// measure it, the others ignore it.
+    pub fn step(&mut self, name: &'static str) {
+        if self.timing.is_none() {
+            return;
+        }
+        self.end_dispatches();
+        let Some(timing) = &mut self.timing else {
+            return;
+        };
+        let at = timing.steps.last().map_or(0, |(_, taken)| taken.end);
+        let value = timing.steps.len() as u64 + 1;
+        unsafe {
+            let (buffer, event) = (self.buffer.id(), timing.event.id());
+            msg![buffer, sel::encode_signal_event(), event => Id, value => u64; ()];
+            msg![buffer, sel::encode_wait_for_event(), event => Id, value => u64; ()];
+        }
+        timing.steps.push((name, at..at));
+    }
+
+    /// Lets a render pass write timestamps where it starts and ends, if the commands are timed.
+    fn time_render_pass(&mut self, pass: Id) {
+        if let Some(timing) = &mut self.timing
+            && let Some(first) = timing.take()
+        {
+            unsafe {
+                let attachment = sample_into(pass, &timing.samples);
+                msg![attachment, sel::set_start_of_vertex_sample_index(), first => usize; ()];
+                msg![attachment, sel::set_end_of_fragment_sample_index(), first + 1 => usize; ()];
+            }
+        }
+    }
+
     /// Runs a pipeline once per pixel of a `size` grid. Buffers, then `constants`, are bound at
     /// consecutive buffer indices from 0; textures at texture indices from 0.
     ///
@@ -556,8 +619,26 @@ impl Commands {
         assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
         unsafe {
             let encoder = self.encoder.get_or_insert_with(|| {
-                let encoder = msg![self.buffer.id(), sel::compute_command_encoder(),
-                    DISPATCH_CONCURRENT => usize; Id];
+                let sample = self.timing.as_mut().and_then(|timing| {
+                    let first = timing.take()?;
+                    Some((&timing.samples, first))
+                });
+                let encoder = match sample {
+                    Some((samples, first)) => {
+                        let class = class(c"MTLComputePassDescriptor");
+                        let pass = msg![class, sel::compute_pass_descriptor(); Id];
+                        msg![pass, sel::set_dispatch_type(), DISPATCH_CONCURRENT => usize; ()];
+                        let attachment = sample_into(pass, samples);
+                        msg![attachment, sel::set_start_of_encoder_sample_index(),
+                            first => usize; ()];
+                        msg![attachment, sel::set_end_of_encoder_sample_index(),
+                            first + 1 => usize; ()];
+                        msg![self.buffer.id(), sel::compute_command_encoder_with_descriptor(),
+                            pass => Id; Id]
+                    }
+                    None => msg![self.buffer.id(), sel::compute_command_encoder(),
+                        DISPATCH_CONCURRENT => usize; Id],
+                };
                 Obj::retain(encoder).expect("no compute encoder")
             });
             let encoder = encoder.id();
@@ -606,6 +687,7 @@ impl Commands {
                 msg![first, sel::set_clear_color(), ClearColor(clear) => ClearColor; ()];
                 msg![second, sel::set_clear_depth(), 0.0 => f64; ()];
             }
+            self.time_render_pass(pass);
             let encoder = msg![self.buffer.id(), sel::render_command_encoder(), pass => Id; Id];
             for draw in draws {
                 msg![encoder, sel::set_render_pipeline(), draw.pipeline.pipeline.id() => Id; ()];
@@ -661,6 +743,7 @@ impl Commands {
             msg![color, sel::set_attachment_texture(), target.0.id() => Id; ()];
             msg![color, sel::set_load_action(), LOAD_ACTION_LOAD => usize; ()];
             msg![color, sel::set_store_action(), STORE_ACTION_STORE => usize; ()];
+            self.time_render_pass(pass);
             let encoder = msg![self.buffer.id(), sel::render_command_encoder(), pass => Id; Id];
             msg![encoder, sel::set_render_pipeline(), pipeline.0.id() => Id; ()];
             msg![encoder, sel::set_vertex_buffer(), buffer.obj.id() => Id, 0 => usize,
@@ -684,7 +767,11 @@ impl Commands {
             let next = queue.new_commands().buffer;
             let done = std::mem::replace(&mut self.buffer, next);
             unsafe { msg![done.id(), sel::commit(); ()] };
-            let ms = Submission(done).wait().unwrap_or(f64::NAN);
+            let done = Submission {
+                buffer: done,
+                timing: None,
+            };
+            let ms = done.wait().unwrap_or(f64::NAN);
             times.push((name.into(), ms));
         }
     }
@@ -703,7 +790,10 @@ impl Commands {
     pub fn commit(mut self) -> Submission {
         self.end_dispatches();
         unsafe { msg![self.buffer.id(), sel::commit(); ()] };
-        Submission(self.buffer)
+        Submission {
+            buffer: self.buffer,
+            timing: self.timing,
+        }
     }
 }
 
@@ -776,12 +866,24 @@ impl Upscaler {
 }
 
 /// Commands the GPU has been given.
-pub struct Submission(Obj);
+pub struct Submission {
+    buffer: Obj,
+    timing: Option<Timing>,
+}
+
+/// How long one named step of a frame took on the GPU.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    pub name: &'static str,
+    /// When it started, in milliseconds after the first step of its frame started.
+    pub start_ms: f64,
+    pub ms: f64,
+}
 
 impl Submission {
     /// `None` while running, then the GPU time in milliseconds or Metal's error message.
     pub fn poll(&self) -> Option<Result<f64, String>> {
-        let id = self.0.id();
+        let id = self.buffer.id();
         unsafe {
             match msg![id, sel::status(); usize] {
                 STATUS_COMPLETED => {
@@ -797,9 +899,163 @@ impl Submission {
 
     /// Blocks until the GPU is done.
     pub fn wait(&self) -> Result<f64, String> {
-        unsafe { msg![self.0.id(), sel::wait_until_completed(); ()] };
+        unsafe { msg![self.buffer.id(), sel::wait_until_completed(); ()] };
         self.poll()
             .expect("command buffer still running after waiting for it")
+    }
+
+    /// The steps of timed commands, in the order they ran. Empty for other commands, and while the
+    /// GPU is still at work. A step without an encoder of its own, such as MetalFX, is left out.
+    pub fn steps(&self) -> Vec<Step> {
+        match (&self.timing, self.poll()) {
+            (Some(timing), Some(Ok(_))) => timing.steps(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Measures how long the steps of a frame take on the GPU, from timestamps that it writes where an
+/// encoder starts and ends. See [`Queue::new_timed_commands`].
+pub struct Timer {
+    device: Obj,
+    buffers: Vec<Obj>,
+    next: usize,
+    /// A CPU and a GPU timestamp taken together. With a later pair, they turn GPU ticks into
+    /// nanoseconds.
+    origin: (u64, u64),
+}
+
+impl Timer {
+    /// `None` if the GPU cannot take timestamps between encoders.
+    pub fn new(device: &Device) -> Option<Self> {
+        let id = device.0.id();
+        unsafe {
+            if !msg![id, sel::supports_counter_sampling(), SAMPLING_AT_STAGE_BOUNDARY => usize; bool]
+            {
+                return None;
+            }
+            let sets = msg![id, sel::counter_sets(); Id];
+            if sets.is_null() {
+                return None;
+            }
+            let count = msg![sets, sel::count(); usize];
+            let set = (0..count)
+                .map(|i| msg![sets, sel::object_at_indexed_subscript(), i => usize; Id])
+                .find(|&set| string_from(msg![set, sel::name(); Id]) == "timestamp")?;
+            let mut buffers = Vec::new();
+            for _ in 0..SAMPLE_BUFFERS {
+                let class = class(c"MTLCounterSampleBufferDescriptor");
+                let descriptor = Obj::from_owned(msg![class, sel::new(); Id])?;
+                let d = descriptor.id();
+                msg![d, sel::set_counter_set(), set => Id; ()];
+                msg![d, sel::set_storage_mode(), STORAGE_MODE_SHARED => usize; ()];
+                msg![d, sel::set_sample_count(), SAMPLES => usize; ()];
+                let mut error: Id = null_mut();
+                let buffer = msg![id, sel::new_counter_sample_buffer(), d => Id,
+                    &mut error => *mut Id; Id];
+                buffers.push(Obj::from_owned(buffer)?);
+            }
+            Some(Self {
+                device: device.0.clone(),
+                buffers,
+                next: 0,
+                origin: timestamps(&device.0),
+            })
+        }
+    }
+}
+
+/// A CPU and a GPU timestamp, taken at the same moment.
+fn timestamps(device: &Obj) -> (u64, u64) {
+    let (mut cpu, mut gpu) = (0u64, 0u64);
+    unsafe {
+        msg![device.id(), sel::sample_timestamps(), &mut cpu => *mut u64,
+            &mut gpu => *mut u64; ()];
+    }
+    (cpu, gpu)
+}
+
+/// Where the timestamps of one frame go.
+struct Timing {
+    samples: Obj,
+    /// Lets each step wait for the one before it, so that neither counts the time of the other.
+    event: Obj,
+    device: Obj,
+    origin: (u64, u64),
+    /// Each step with the timestamps its encoders took, two for each.
+    steps: Vec<(&'static str, std::ops::Range<usize>)>,
+}
+
+impl Timing {
+    /// The first of the two timestamps for the next encoder, if a step has begun and there is room.
+    fn take(&mut self) -> Option<usize> {
+        let (_, taken) = self.steps.last_mut()?;
+        if taken.end + 2 > SAMPLES {
+            return None;
+        }
+        taken.end += 2;
+        Some(taken.end - 2)
+    }
+
+    fn steps(&self) -> Vec<Step> {
+        let used = self.steps.last().map_or(0, |(_, taken)| taken.end);
+        if used == 0 {
+            return Vec::new();
+        }
+        let samples: Vec<u64> = unsafe {
+            let range = Range {
+                location: 0,
+                length: used,
+            };
+            let data = msg![self.samples.id(), sel::resolve_counter_range(), range => Range; Id];
+            if data.is_null() {
+                return Vec::new();
+            }
+            let length = msg![data, sel::data_length(); usize] / size_of::<u64>();
+            let bytes = msg![data, sel::bytes(); *const u64];
+            std::slice::from_raw_parts(bytes, length.min(used)).to_vec()
+        };
+        let (cpu, gpu) = timestamps(&self.device);
+        let (cpu_then, gpu_then) = self.origin;
+        let ns_per_tick = match (cpu.checked_sub(cpu_then), gpu.checked_sub(gpu_then)) {
+            (Some(cpu), Some(gpu)) if cpu > 0 && gpu > 0 => cpu as f64 / gpu as f64,
+            _ => 1.0,
+        };
+        let ms = |ticks: u64| ticks as f64 * ns_per_tick / 1e6;
+        let is_taken = |sample: &u64| *sample != NO_SAMPLE && *sample != 0;
+        let Some(first) = samples.iter().copied().filter(is_taken).min() else {
+            return Vec::new();
+        };
+        self.steps
+            .iter()
+            .filter_map(|(name, taken)| {
+                let taken = samples.get(taken.clone())?;
+                let start = taken.iter().step_by(2).copied().filter(is_taken).min()?;
+                let end = taken
+                    .iter()
+                    .skip(1)
+                    .step_by(2)
+                    .copied()
+                    .filter(is_taken)
+                    .max()?;
+                (end >= start).then(|| Step {
+                    name,
+                    start_ms: ms(start - first),
+                    ms: ms(end - start),
+                })
+            })
+            .collect()
+    }
+}
+
+/// Lets the encoder that `pass` describes write timestamps into `samples`. Returns where to say
+/// which ones.
+unsafe fn sample_into(pass: Id, samples: &Obj) -> Id {
+    unsafe {
+        let attachments = msg![pass, sel::sample_buffer_attachments(); Id];
+        let attachment = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
+        msg![attachment, sel::set_sample_buffer(), samples.id() => Id; ()];
+        attachment
     }
 }
 
