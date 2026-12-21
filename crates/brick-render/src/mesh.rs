@@ -45,7 +45,10 @@ pub struct MeshStep {
     pub moved: [i32; 4],
 }
 
+// SAFETY: `repr(C)`, and every field is a 4-byte integer or an array of them, so there is no
+// padding and every bit pattern is a valid value.
 unsafe impl Pod for MeshStep {}
+const _: () = assert!(size_of::<MeshStep>() == 7 * 16);
 
 /// `CullStep` in the shader.
 #[repr(C)]
@@ -55,7 +58,9 @@ struct CullStep {
     ring: [u32; 4],
 }
 
+// SAFETY: `repr(C)` with `Frame` (itself `Pod`) and four `u32`s after it, so there is no padding.
 unsafe impl Pod for CullStep {}
+const _: () = assert!(size_of::<CullStep>() == size_of::<Frame>() + 16);
 
 pub struct Meshes {
     clusters: Buffer,
