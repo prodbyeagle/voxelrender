@@ -23,14 +23,12 @@ const SLACK_CELLS: i32 = 6;
 /// A ring starts as a box of this many cells around the viewer, and then grows to its full size in
 /// steps. The first box takes a fraction of the time, and holds what matters most.
 const CORE_CELLS: i32 = 56;
-const GROW_CELLS: i32 = 20;
+const GROW_CELLS: i32 = 48;
 /// A ring is no use once the viewer is this close to the end of what is filled, in cells.
 const MARGIN_CELLS: i32 = 10;
 /// Rings look this many seconds ahead, but no further than some cells.
 const LOOK_AHEAD: f32 = 0.35;
 const MAX_LEAD_CELLS: i32 = 8;
-/// Fine rings are not worth starting if the viewer flies out of them within this many seconds.
-const MIN_USE: f32 = 0.35;
 
 /// Where the viewer is, and where it is going, in voxels and voxels per second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -45,11 +43,6 @@ pub struct Focus {
 }
 
 impl Focus {
-    fn speed(&self) -> f32 {
-        let fastest = self.velocity.iter().map(|v| v.abs()).max();
-        fastest.unwrap_or(0) as f32
-    }
-
     /// The point a ring should be centered on.
     fn target(&self, level: usize) -> [i32; 3] {
         let limit = (MAX_LEAD_CELLS * BRICK_SIZE as i32) << level;
@@ -126,13 +119,10 @@ impl Builder {
     /// Does the most urgent piece of work, or returns `None` if every ring is as it should be.
     pub fn advance(&mut self, focus: Focus) -> Option<RingUpdate> {
         // First, rings the viewer is not inside of. From coarse to fine, as each one is a visible
-        // step up from the last.
+        // step up from the last. A stale ring leaves a hole where the viewer is, however fast the
+        // viewer moves, so it is rebuilt at once.
         for level in (0..focus.rings).rev() {
             if self.surrounds(level, focus.position) {
-                continue;
-            }
-            let core = (CORE_CELLS / 2 * BRICK_SIZE as i32) << level;
-            if self.rings[level].is_some() && core as f32 / focus.speed().max(1.0) < MIN_USE {
                 continue;
             }
             return Some(self.start(level, focus));
@@ -600,6 +590,27 @@ mod tests {
         for level in (0..4).rev() {
             assert_eq!(builder.advance(at(100)).unwrap().level, level);
             assert!(builder.surrounds(level, [0, 100, 0]));
+        }
+    }
+
+    #[test]
+    fn a_ring_left_behind_is_rebuilt_even_when_flying_fast() {
+        let mut builder = Builder::new(world(), 8);
+        let at = |position, velocity| Focus {
+            position,
+            velocity,
+            at_once: false,
+            rings: RING_LEVELS,
+        };
+        settle(&mut builder, at([0, 100, 0], [0; 3]));
+        // Far from the rings, at a speed at which the finest ones used to be left stale.
+        let fast = at([3000, 100, 0], [3000, 0, 0]);
+        assert!(settle(&mut builder, fast) < 100, "never settles");
+        for level in 0..RING_LEVELS {
+            assert!(
+                builder.surrounds(level, fast.position),
+                "level {level} has a hole"
+            );
         }
     }
 

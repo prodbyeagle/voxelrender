@@ -36,7 +36,7 @@ version = "26.12.3"
 
 [[package]]
 name = "brick-gen"
-version = "26.12.5"
+version = "26.12.6"
 dependencies = [
  "brick-core",
  "brick-plants",
