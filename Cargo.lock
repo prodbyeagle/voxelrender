@@ -36,7 +36,7 @@ version = "26.12.3"
 
 [[package]]
 name = "brick-gen"
-version = "26.12.4"
+version = "26.12.5"
 dependencies = [
  "brick-core",
  "brick-plants",
@@ -76,7 +76,7 @@ version = "26.12.4"
 
 [[package]]
 name = "brick-ui"
-version = "26.12.2"
+version = "26.12.3"
 dependencies = [
  "brick-core",
  "brick-gpu",
@@ -85,7 +85,7 @@ dependencies = [
 
 [[package]]
 name = "brick-world"
-version = "26.12.3"
+version = "26.12.5"
 dependencies = [
  "brick-core",
 ]

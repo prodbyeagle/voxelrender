@@ -27,7 +27,7 @@ impl Preset {
     pub fn apply(&self, config: &mut Config) {
         let defaults = Config::default();
         let touched = |keys: &[&str]| keys.iter().any(|key| self.keys().any(|k| k == *key));
-        for (_, keys) in SECTIONS.iter().filter(|(_, keys)| touched(keys)) {
+        for (_, _, keys) in SECTIONS.iter().filter(|(_, _, keys)| touched(keys)) {
             for setting in SETTINGS.iter().filter(|s| keys.contains(&s.key)) {
                 setting.set(config, setting.get(&defaults));
             }
@@ -97,8 +97,8 @@ pub fn save_own(config: &Config) -> Result<(), String> {
     let _ = writeln!(text, "\n[{OWN_GROUP} / Eigenes {number}]");
     let saved = SECTIONS
         .iter()
-        .filter(|(title, _)| SAVED_SECTIONS.contains(title));
-    for key in saved.flat_map(|(_, keys)| *keys) {
+        .filter(|(_, title, _)| SAVED_SECTIONS.contains(title));
+    for key in saved.flat_map(|(_, _, keys)| *keys) {
         if let Some(setting) = SETTINGS.iter().find(|s| s.key == *key) {
             let _ = writeln!(text, "{key} = {}", setting.get(config));
         }
@@ -121,7 +121,11 @@ mod tests {
             preset.apply(&mut fresh);
             preset.apply(&mut used);
             let touched = |keys: &&[&str]| keys.iter().any(|k| preset.keys().any(|p| p == *k));
-            for key in SECTIONS.iter().map(|(_, keys)| keys).filter(|k| touched(k)) {
+            for key in SECTIONS
+                .iter()
+                .map(|(_, _, keys)| keys)
+                .filter(|k| touched(k))
+            {
                 for setting in SETTINGS.iter().filter(|s| key.contains(&s.key)) {
                     let [a, b] = [&fresh, &used].map(|config| setting.get(config));
                     assert_eq!(a, b, "{}: {}", preset.name, setting.key);

@@ -19,7 +19,7 @@ use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
 use brick_world::Scale;
 use input::{Input, key};
-use menu::Action;
+use menu::{Action, Menu};
 use player::{Body, Controls, Player};
 use presets::Preset;
 use screens::{Choice, Screen};
@@ -216,6 +216,8 @@ fn render_to_file(
     let presets = presets::parse(presets::INCLUDED)?;
     let mut sounds = (args.screen.as_deref() == Some("hearing")).then(Sounds::silent);
     let mut stats = Stats::default();
+    let mut menu = Menu::default();
+    menu.page = args.menu_page;
     let mut gpu = FrameStats::default();
     let mut passes: Vec<(String, FrameStats)> = Vec::new();
     let start_yaw = camera.yaw;
@@ -239,8 +241,7 @@ fn render_to_file(
         stream(
             renderer,
             streamer,
-            &camera,
-            velocity,
+            Some((&camera, velocity)),
             false,
             (config, scale),
         );
@@ -280,11 +281,23 @@ fn render_to_file(
                     let (width, height) = (args.size.0 as u32, args.size.1 as u32);
                     let resolution = describe_resolution(width, height, config);
                     stats.show(ui, [&resolution, &describe_position(terrain, &camera)]);
+                    let voxel = |at| renderer.voxel(at);
+                    let mut enabled = vec![true; terrain.biomes().len()];
+                    let mut world = menu::World {
+                        terrain,
+                        camera: &camera,
+                        biomes: terrain.biomes(),
+                        enabled: &mut enabled,
+                        voxel: &voxel,
+                        coverage: 1.0,
+                        presets: [&presets, &[]],
+                    };
                     menu::show(
                         ui,
+                        &mut menu,
                         &mut config.clone(),
                         (&mut false, &mut sound::Debug::default()),
-                        (terrain.biomes(), [&presets, &[]]),
+                        &mut world,
                         size,
                     );
                 }
@@ -369,21 +382,23 @@ fn save(image: &Texture, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Hands at most one new ring to the renderer, so that no frame has to wait for several.
+/// Hands at most one new ring to the renderer, so that no frame has to wait for several. Without a
+/// camera to follow, the world stays where it is loaded.
 fn stream(
     renderer: &mut Renderer,
     streamer: &Streamer,
-    camera: &Camera,
-    velocity: Vec3,
+    follow: Option<(&Camera, Vec3)>,
     at_once: bool,
     (config, scale): (&Config, Scale),
 ) {
-    streamer.set_focus(Focus {
-        position: camera.voxel(),
-        velocity: velocity.to_array().map(|v| v as i32),
-        at_once,
-        rings: rings_for(config, scale),
-    });
+    if let Some((camera, velocity)) = follow {
+        streamer.set_focus(Focus {
+            position: camera.voxel(),
+            velocity: velocity.to_array().map(|v| v as i32),
+            at_once,
+            rings: rings_for(config, scale),
+        });
+    }
     if renderer.has_room()
         && let Some(update) = streamer.poll()
     {
@@ -424,6 +439,10 @@ struct Session {
     screen: Screen,
     /// The debug menu.
     menu_open: bool,
+    debug: Menu,
+    /// All biomes, also those that the debug menu switched off, and which of them are on.
+    all_biomes: Vec<Biome>,
+    biomes_on: Vec<bool>,
     /// While the world around the camera is loading: frames since it is complete.
     loading: Option<u32>,
     /// How much the loading screen covers the world, from 0 to 1.
@@ -452,6 +471,7 @@ impl Session {
     ) -> Result<Self, String> {
         let surface = Surface::new(device, config.vsync > 0.0);
         let (width, height) = (config.width as u32, config.height as u32);
+        let all_biomes = terrain.biomes().to_vec();
         Ok(Self {
             queue: device.new_queue(),
             window: Window::open("Brickstorm", width, height, surface.layer()),
@@ -475,6 +495,9 @@ impl Session {
             config,
             screen: Screen::Title,
             menu_open: false,
+            debug: Menu::default(),
+            biomes_on: vec![true; all_biomes.len()],
+            all_biomes,
             loading: Some(0),
             cover: 1.0,
             title_turn: 0.0,
@@ -872,12 +895,13 @@ impl Session {
             return Ok(());
         }
 
-        if self.stats.visible {
+        let overlays = !self.debug.hide_overlays;
+        if self.stats.visible && overlays {
             let resolution = describe_resolution(width, height, &self.config);
             let position = describe_position(&self.terrain, &self.camera);
             self.stats.show(&mut self.ui, [&resolution, &position]);
         }
-        if let Some(sounds) = &mut self.sounds {
+        if let Some(sounds) = self.sounds.as_mut().filter(|_| overlays) {
             let top = if self.stats.visible {
                 stats::AREA.y + stats::AREA.height + 12.0
             } else {
@@ -890,7 +914,7 @@ impl Session {
             self.hint_left = self.hint_left.min(HINT_FADE);
         }
         self.hint_left -= seconds;
-        if self.hint_left > 0.0 {
+        if self.hint_left > 0.0 && overlays {
             let opacity = (self.hint_left / HINT_FADE).min(1.0);
             stats::show_hints(&mut self.ui, size, opacity);
         }
@@ -898,11 +922,27 @@ impl Session {
             let mut flying = self.player.is_none();
             let mut silent = sound::Debug::default();
             let sound = self.sounds.as_mut().map_or(&mut silent, |s| &mut s.debug);
+            let coverage = {
+                let levels = rings_for(&self.config, self.terrain.settings().scale);
+                self.renderer.coverage(self.camera.voxel(), levels)
+            };
+            let renderer = &self.renderer;
+            let voxel = |at| renderer.voxel(at);
+            let mut world = menu::World {
+                terrain: &self.terrain,
+                camera: &self.camera,
+                biomes: &self.all_biomes,
+                enabled: &mut self.biomes_on,
+                voxel: &voxel,
+                coverage,
+                presets: [&self.presets, &self.own_presets],
+            };
             let action = menu::show(
                 &mut self.ui,
+                &mut self.debug,
                 &mut self.config,
                 (&mut flying, sound),
-                (self.terrain.biomes(), [&self.presets, &self.own_presets]),
+                &mut world,
                 size,
             );
             if flying != self.player.is_none() {
@@ -911,8 +951,23 @@ impl Session {
             match action {
                 Some(Action::GoToStart) => self.go_to([0, 0], None),
                 Some(Action::GoToBiome(biome)) => {
+                    // The world may not have been built anew with it yet.
+                    let name = &self.all_biomes[biome].name;
+                    let found = self.terrain.biomes().iter().position(|b| b.name == *name);
+                    if let Some(biome) = found {
+                        let [x, _, z] = self.camera.voxel();
+                        self.go_to([x, z], Some(biome));
+                    }
+                }
+                Some(Action::Rise(meters)) => {
+                    let voxels = meters / self.terrain.settings().scale.meters();
+                    self.place_at(self.camera.position[1] + f64::from(voxels));
+                }
+                Some(Action::Land) => {
                     let [x, _, z] = self.camera.voxel();
-                    self.go_to([x, z], Some(biome));
+                    let scale = self.terrain.settings().scale;
+                    let ground = self.terrain.height(x, z).max(0);
+                    self.place_at(f64::from(ground) + f64::from(1.0 / scale.meters()));
                 }
                 Some(Action::NewWorld) => {
                     self.new_world()?;
@@ -946,12 +1001,26 @@ impl Session {
         };
     }
 
+    /// Moves the camera up or down to a height in voxels, and the player with it.
+    fn place_at(&mut self, y: f64) {
+        self.camera.position[1] = y;
+        self.velocity = Vec3::default();
+        if self.player.is_some() {
+            self.player = Some(Player::with_eyes_at(
+                self.camera.position,
+                body(&self.config, &self.terrain),
+            ));
+        }
+    }
+
     /// Moves to a good spot close to a place, or to the closest one in a biome.
     fn go_to(&mut self, from: [i32; 2], biome: Option<usize>) {
         let fov = self.camera.fov;
         self.camera = starting_camera(&self.terrain, from, biome);
         self.camera.fov = fov;
         self.velocity = Vec3::default();
+        // Or the world would never load there.
+        self.debug.frozen = false;
         self.mood = mood_at(&self.terrain, &self.camera, &self.config);
         if self.coverage() < 1.0 {
             self.loading = Some(0);
@@ -965,11 +1034,22 @@ impl Session {
         }
     }
 
-    /// Builds the world anew from the settings, and from other biomes if there are any.
+    /// Builds the world anew from the settings, and from other biomes if there are any. Biomes
+    /// switched off in the debug menu stay off.
     fn build_world(&mut self, biomes: Option<Vec<Biome>>) -> Result<(), String> {
-        let biomes = biomes.unwrap_or_else(|| self.terrain.biomes().to_vec());
+        if let Some(biomes) = biomes {
+            let is_off = |name: &str| {
+                let mut all = self.all_biomes.iter().zip(&self.biomes_on);
+                all.any(|(biome, on)| !on && biome.name == name)
+            };
+            self.biomes_on = biomes.iter().map(|biome| !is_off(&biome.name)).collect();
+            self.all_biomes = biomes;
+        }
         let old = self.terrain.settings().scale;
+        let biomes = self.enabled_biomes();
         self.terrain = Arc::new(Terrain::new(world_settings(&self.config), biomes));
+        self.debug.forget_map();
+        self.debug.frozen = false;
         let scale = self.terrain.settings().scale;
         self.rebuild_in = None;
         self.renderer.forget_world(scale);
@@ -998,6 +1078,25 @@ impl Session {
         Ok(())
     }
 
+    /// The biomes that the debug menu leaves on. All of them, if none is.
+    fn enabled_biomes(&self) -> Vec<Biome> {
+        let on = self.all_biomes.iter().zip(&self.biomes_on);
+        let biomes: Vec<Biome> = on.filter(|(_, on)| **on).map(|(b, _)| b.clone()).collect();
+        if biomes.is_empty() {
+            self.all_biomes.clone()
+        } else {
+            biomes
+        }
+    }
+
+    /// Whether biomes were switched on or off since the world was built.
+    fn biomes_changed(&self) -> bool {
+        let on = self.all_biomes.iter().zip(&self.biomes_on);
+        let wanted = on.filter(|(_, on)| **on).map(|(b, _)| &b.name);
+        let built = self.terrain.biomes().iter().map(|b| &b.name);
+        self.biomes_on.contains(&true) && wanted.ne(built)
+    }
+
     /// Applies changed files and settings, and lets the mood follow the camera.
     fn update_world(&mut self, seconds: f32) -> Result<(), String> {
         let changes = self.assets.poll();
@@ -1010,7 +1109,7 @@ impl Session {
         if changes.biomes.is_some() {
             self.build_world(changes.biomes)?;
         }
-        if world_settings(&self.config) == *self.terrain.settings() {
+        if world_settings(&self.config) == *self.terrain.settings() && !self.biomes_changed() {
             self.rebuild_in = None;
         } else {
             // Wait until the slider is let go.
@@ -1134,11 +1233,11 @@ impl Session {
             self.renderer.blow(seconds, &self.config);
         }
 
+        let follow = (!self.debug.frozen).then_some((&self.camera, self.velocity));
         stream(
             &mut self.renderer,
             &self.streamer,
-            &self.camera,
-            self.velocity,
+            follow,
             self.loading.is_some(),
             (&self.config, self.terrain.settings().scale),
         );

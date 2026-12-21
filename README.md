@@ -15,7 +15,7 @@ cargo run --release
 | Space, Shift, C | Jump, sprint, sneak |
 | G | Switch between walking and flying, with Space, C and Shift for up, down and fast |
 | Esc | Pause, with settings and the way out |
-| Tab | Debug menu: travel to biomes, presets, time of day, weather, shape of the world. Presets saved there go to `presets.cfg` |
+| Tab | Debug menu on seven pages: shape of the world and presets, biomes on and off and travel to them, quick time of day and weather, debug views, player tools, sound, and an info page with a biome map. Presets saved there go to `presets.cfg` |
 | F | Full screen |
 | H | Toggle the statistics |
 | P | Save a screenshot |

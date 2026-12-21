@@ -1,3 +1,4 @@
+use crate::menu::PAGES;
 use brick_render::Camera;
 use std::path::PathBuf;
 
@@ -15,6 +16,7 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting from brickstorm.cfg
   --menu                   draw the debug menu into the screenshot
+  --menu-page NAME         the same, open at a page: welt, biome, himmel, bild, spieler, ton, info
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
                            controls, hearing
   --profile                with --screenshot, measure each step of a frame";
@@ -33,6 +35,8 @@ pub struct Args {
     pub walk: f32,
     pub profile: bool,
     pub menu: bool,
+    /// Of the debug menu, by its number.
+    pub menu_page: usize,
     pub screen: Option<String>,
     pub reference: bool,
     pub settings: Vec<String>,
@@ -53,6 +57,7 @@ impl Args {
             walk: 0.0,
             profile: false,
             menu: false,
+            menu_page: 0,
             screen: None,
             reference: false,
             settings: Vec::new(),
@@ -65,6 +70,12 @@ impl Args {
                 "--set" => parsed.settings.push(value()?),
                 "--reference" => parsed.reference = true,
                 "--menu" => parsed.menu = true,
+                "--menu-page" => {
+                    let name = value()?.to_lowercase();
+                    let page = PAGES.iter().position(|page| page.to_lowercase() == name);
+                    parsed.menu_page = page.ok_or(format!("there is no page `{name}`"))?;
+                    parsed.menu = true;
+                }
                 "--screen" => parsed.screen = Some(value()?),
                 "--profile" => parsed.profile = true,
                 "--biome" => parsed.biome = Some(value()?),
@@ -138,6 +149,7 @@ mod tests {
             "--frames x",
             "--size 0x5",
             "--camera 1,2,3",
+            "--menu-page nirgends",
         ] {
             assert!(parse(text).is_err(), "{text}");
         }
