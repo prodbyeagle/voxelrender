@@ -29,6 +29,9 @@ selectors! {
     retain_count = "retainCount";
 
     // Foundation
+    bytes = "bytes";
+    count = "count";
+    data_length = "length";
     distant_past = "distantPast";
     localized_description = "localizedDescription";
     string_with_utf8_string = "stringWithUTF8String:";
@@ -95,6 +98,26 @@ selectors! {
     new_texture = "newTextureWithDescriptor:";
     supports_raytracing = "supportsRaytracing";
 
+    // MTLCounterSet, MTLCounterSampleBuffer and the attachments that sample into them
+    counter_sets = "counterSets";
+    new_counter_sample_buffer = "newCounterSampleBufferWithDescriptor:error:";
+    resolve_counter_range = "resolveCounterRange:";
+    sample_buffer_attachments = "sampleBufferAttachments";
+    sample_timestamps = "sampleTimestamps:gpuTimestamp:";
+    set_counter_set = "setCounterSet:";
+    set_end_of_encoder_sample_index = "setEndOfEncoderSampleIndex:";
+    set_end_of_fragment_sample_index = "setEndOfFragmentSampleIndex:";
+    set_sample_buffer = "setSampleBuffer:";
+    set_sample_count = "setSampleCount:";
+    set_start_of_encoder_sample_index = "setStartOfEncoderSampleIndex:";
+    set_start_of_vertex_sample_index = "setStartOfVertexSampleIndex:";
+    supports_counter_sampling = "supportsCounterSampling:";
+
+    // MTLEvent, which orders work within a command buffer
+    encode_signal_event = "encodeSignalEvent:value:";
+    encode_wait_for_event = "encodeWaitForEvent:value:";
+    new_event = "newEvent";
+
     // MTLCompileOptions, MTLLibrary, MTLComputePipelineState
     max_threads_per_group = "maxTotalThreadsPerThreadgroup";
     new_function_with_name = "newFunctionWithName:";
@@ -104,6 +127,9 @@ selectors! {
     command_buffer = "commandBuffer";
     commit = "commit";
     compute_command_encoder = "computeCommandEncoderWithDispatchType:";
+    compute_command_encoder_with_descriptor = "computeCommandEncoderWithDescriptor:";
+    compute_pass_descriptor = "computePassDescriptor";
+    set_dispatch_type = "setDispatchType:";
     memory_barrier = "memoryBarrierWithScope:";
     dispatch_threads = "dispatchThreads:threadsPerThreadgroup:";
     dispatch_indirect =

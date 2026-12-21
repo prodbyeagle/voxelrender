@@ -131,6 +131,17 @@ settings! {
     view = 10.0, "Sichtweite", 4.0..10.0 / 1.0, None, &[
         "", "", "", "", "200 m", "400 m", "800 m", "1,6 km", "3,3 km", "6,5 km", "13 km",
     ];
+    /// Draws every ring of detail in full, instead of only the part that its distance calls for.
+    /// Sichtweite still sets how far the rings reach. Far more is drawn, so it is slow.
+    lod_off = 0.0, "LODs aus", 0.0..1.0 / 1.0, None, SWITCH;
+    /// Skips the waves and the shading of water surfaces. Water looks like plain voxels. For
+    /// measuring what water costs.
+    water_off = 0.0, "Wasser aus", 0.0..1.0 / 1.0, None, SWITCH;
+    /// Skips blurring the noise out of light. For measuring what it costs.
+    denoise_off = 0.0, "Entrauschen aus", 0.0..1.0 / 1.0, None, SWITCH;
+    /// Stops updating the light cache. Light stays as it was, and is missing where nothing was
+    /// seen before. For measuring what the cache costs.
+    cache_off = 0.0, "Licht-Cache anhalten", 0.0..1.0 / 1.0, None, SWITCH;
     /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
     debug_view = 0.0, "Ansicht", 0.0..5.0 / 1.0, None, &[
         "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand",

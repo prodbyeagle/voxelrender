@@ -2,6 +2,7 @@
 
 use crate::presets::Preset;
 use crate::sound;
+use crate::timeline;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::{Biome, Terrain, WaterKind};
 use brick_render::Camera;
@@ -21,7 +22,9 @@ const LOOK_METERS: f32 = 60.0;
 /// How far "higher" lifts the camera, in meters.
 const RISE_METERS: f32 = 50.0;
 
-pub const PAGES: [&str; 7] = ["Welt", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info"];
+pub const PAGES: [&str; 8] = [
+    "Welt", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info", "Ablauf",
+];
 const WORLD: usize = 0;
 const BIOMES: usize = 1;
 const SKY: usize = 2;
@@ -29,6 +32,7 @@ const IMAGE: usize = 3;
 const PLAYER: usize = 4;
 const SOUND: usize = 5;
 const INFO: usize = 6;
+pub const TIMELINE: usize = 7;
 
 /// Settings by key, under their headings, and the page they are on.
 pub const SECTIONS: &[(usize, &str, &[&str])] = &[
@@ -86,6 +90,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "antialiasing",
             "lod",
             "view",
+            "lod_off",
             "vsync",
             "max_fps",
         ],
@@ -104,6 +109,11 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
     ),
     (PLAYER, "Steuerung", &["mouse_speed", "mouse_inverted"]),
     (PLAYER, "Anzeige", &["ui_scale"]),
+    (
+        TIMELINE,
+        "Schritte abschalten",
+        &["water_off", "denoise_off", "cache_off"],
+    ),
     (
         SOUND,
         "Lautstärke",
@@ -218,14 +228,15 @@ pub fn show(
                 info_page(ui, menu, config, world);
                 None
             }
+            TIMELINE => {
+                timeline::show(ui, config);
+                None
+            }
             _ => None,
         };
-        let defaults = Config::default();
-        for (_, title, keys) in SECTIONS.iter().filter(|(page, ..)| *page == menu.page) {
-            ui.heading(title);
-            for setting in keys.iter().filter_map(|key| find(key)) {
-                control(ui, setting, config, setting.get(&defaults));
-            }
+        // The timeline puts its own in the middle, next to what they change.
+        if menu.page != TIMELINE {
+            show_sections(ui, config, menu.page);
         }
         if menu.page == SOUND {
             ui.heading("Ton testen");
@@ -233,6 +244,17 @@ pub fn show(
         }
     });
     action
+}
+
+/// The settings of a page, under their headings.
+pub fn show_sections(ui: &mut Ui, config: &mut Config, page: usize) {
+    let defaults = Config::default();
+    for (_, title, keys) in SECTIONS.iter().filter(|(on, ..)| *on == page) {
+        ui.heading(title);
+        for setting in keys.iter().filter_map(|key| find(key)) {
+            control(ui, setting, config, setting.get(&defaults));
+        }
+    }
 }
 
 fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> Option<Action> {

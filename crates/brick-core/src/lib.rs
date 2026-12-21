@@ -6,6 +6,7 @@ pub mod math;
 pub mod mood;
 pub mod png;
 pub mod stats;
+pub mod trace;
 
 pub use config::Config;
 pub use math::Vec3;

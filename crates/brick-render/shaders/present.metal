@@ -140,7 +140,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
                     clear_air(frame.camera.position.xyz, d, far, frame, true));
     } else {
         t = surface.t;
-        bool is_water = surface.material == WATER && surface.face == UP_FACE;
+        bool is_water = surface.material == WATER && surface.face == UP_FACE && !frame.water_off;
         if (is_water) {
             t = water_distance(frame, d, t);
         }

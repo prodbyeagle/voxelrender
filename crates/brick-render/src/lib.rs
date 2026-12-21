@@ -13,6 +13,7 @@ pub use camera::Camera;
 pub use rings::{RingView, Rings};
 pub use shaders::compile_embedded;
 
+use brick_core::trace::{self, Lane};
 use brick_core::{Config, Mood, Pod, error, info};
 use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
 use brick_world::{
@@ -66,6 +67,12 @@ const BLOOM_LEVELS: usize = 5;
 const BLOOM_SHARE: f32 = 0.1;
 /// Frames without any change after which the image only gets more exact.
 const STILL_FRAMES: u32 = 16;
+/// Frames without any change after which the light cache is close enough to the truth that a
+/// quarter of its paths keep it there.
+const RESTED_FRAMES: u32 = 240;
+/// How far the sun may move while light averages over past frames, as a length on the unit sphere:
+/// one degree.
+const SUN_DRIFT: f32 = 0.0175;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
 /// Frames after which all that is known about sunlight is about the current sun. At least
@@ -114,9 +121,15 @@ struct Frame {
     lod_distance: f32,
     cache_history: f32,
     view: u32,
+    /// 1 if nothing changed for a while, 2 if only time passed while the camera rested.
     is_still: u32,
     light_step: u32,
     sun_moves: u32,
+    /// 1 to draw every level of detail in full, without distance-based choices.
+    show_all_levels: u32,
+    /// 1 to shade water like any other voxel, without waves.
+    water_off: u32,
+    spare: [u32; 2],
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -310,6 +323,8 @@ pub struct Renderer {
     last_look: Option<(Config, Mood, Camera)>,
     /// Frames since anything changed that the image shows.
     unchanged: u32,
+    /// The same, but time may have passed.
+    unchanged_but_time: u32,
     /// Frames since the light last changed.
     settled: u32,
     resting: bool,
@@ -355,6 +370,7 @@ impl Renderer {
             sun_rests: SUN_FRAMES,
             last_look: None,
             unchanged: 0,
+            unchanged_but_time: 0,
             settled: 0,
             resting: false,
             index: 0,
@@ -371,6 +387,7 @@ impl Renderer {
         self.materials = self.device.new_buffer(table);
         self.settled = 0;
         self.unchanged = 0;
+        self.unchanged_but_time = 0;
     }
 
     /// Lets the wind blow for some seconds.
@@ -400,6 +417,7 @@ impl Renderer {
     /// Replaces a ring of the world, starting with the next frame.
     pub fn apply(&mut self, update: RingUpdate) {
         self.unchanged = 0;
+        self.unchanged_but_time = 0;
         self.rings.apply(update);
     }
 
@@ -448,6 +466,7 @@ impl Renderer {
         camera: &Camera,
         output: &Texture,
     ) -> Vec<u32> {
+        let _span = trace::span(Lane::Main, "Bild aufbauen");
         let screen = output.size();
         let upscaling = Antialiasing::from_config(config);
         let scale = match upscaling {
@@ -479,16 +498,21 @@ impl Renderer {
 
         let light = Light::new(config, mood);
         let air = Air::new(config, mood);
-        // Compare with the light of the last change, so that slow changes count as well.
+        // Compared with the last frame: light that changes slowly, as with the time of day, is
+        // followed at the usual pace. Only a jump, like a time set by hand, makes the light cache
+        // and the history forget quickly, which shows as noise for a moment.
+        let sun_step = self
+            .previous_light
+            .map_or(0.0, |old| light.sun_distance(&old));
         if self
             .previous_light
             .is_some_and(|old| light.is_close_to(&old))
         {
             self.settled = self.settled.saturating_add(1);
         } else {
-            self.previous_light = Some(light);
             self.settled = 0;
         }
+        self.previous_light = Some(light);
         if self.previous_sun.is_none_or(|old| light.same_sun(&old)) {
             self.previous_sun = self.previous_sun.or(Some(light));
             self.sun_rests = self.sun_rests.saturating_add(1);
@@ -503,6 +527,19 @@ impl Renderer {
         } else {
             0
         };
+        let timeless = |look: &(Config, Mood, Camera)| {
+            let config = Config {
+                time: 0.0,
+                ..look.0.clone()
+            };
+            (config, look.1, look.2)
+        };
+        self.unchanged_but_time =
+            if look.as_ref().map(timeless) == self.last_look.as_ref().map(timeless) {
+                self.unchanged_but_time.saturating_add(1)
+            } else {
+                0
+            };
         // Other views show something else entirely. Nothing of the last image fits.
         let view = |look: &(Config, Mood, Camera)| (look.0.debug_view, look.0.lighting);
         if self.last_look.as_ref().map(view) != look.as_ref().map(view) {
@@ -514,6 +551,15 @@ impl Renderer {
         let aspect = size.0 as f32 / size.1 as f32;
         let sun_moves = self.sun_rests < SUN_FRAMES;
         let rests = self.previous == Some(*camera) && !light_changes && !sun_moves;
+        // A moving sun alone does not stop light from averaging over many frames, only over fewer
+        // than it takes the sun to move a degree.
+        let steady = self.previous == Some(*camera) && !light_changes;
+        let sun_history = match sun_step {
+            step if sun_moves && step > 0.0 => {
+                ((SUN_DRIFT / step) as u32).clamp(MOVING_HISTORY, RESTING_HISTORY)
+            }
+            _ => RESTING_HISTORY,
+        };
         let jitter_at = |index| match upscaling {
             Antialiasing::Off | Antialiasing::Fxaa => [0.0; 2],
             _ => Camera::jitter(index),
@@ -523,6 +569,8 @@ impl Renderer {
         // Voxels much smaller than a pixel only flicker.
         let finest = screen.1 as f32 / (2.0 * (camera.fov * 0.5).tan()) * FINEST_VOXELS;
         let is_still = rests && self.unchanged >= STILL_FRAMES;
+        // Only the time of day moves the light, and slowly.
+        let drifts = !is_still && steady && self.unchanged_but_time >= STILL_FRAMES;
         let around = self.rings.find(camera.voxel()).unwrap_or(materials::AIR);
         let submerged = around == materials::WATER;
         let is_clear = submerged || around == materials::AIR || is_plant(around);
@@ -536,6 +584,7 @@ impl Renderer {
             self.scale,
             self.wave_height,
         );
+        let water_off = config.water_off > 0.0;
         let frame = Frame {
             camera: camera.view(base, aspect),
             previous: self.previous.unwrap_or(*camera).view(base, aspect),
@@ -545,22 +594,29 @@ impl Renderer {
             index: self.index,
             history: match self.previous {
                 None => 0,
-                Some(_) if !rests => MOVING_HISTORY,
+                Some(_) if !steady => MOVING_HISTORY,
                 Some(_) if !self.resting => STOPPING_HISTORY,
-                Some(_) => RESTING_HISTORY,
+                Some(_) => sun_history,
             },
             mode: lighting as u32,
             shadows: u32::from(config.shadows > 0.0),
-            lod_distance: (LOD_DISTANCE * config.lod).min(finest),
+            lod_distance: if config.lod_off > 0.0 {
+                f32::INFINITY
+            } else {
+                (LOD_DISTANCE * config.lod).min(finest)
+            },
             cache_history: if light_changes {
                 CACHE_HISTORY_CHANGING
             } else {
                 CACHE_HISTORY
             },
             view: config.debug_view as u32,
-            is_still: u32::from(is_still),
+            is_still: if is_still { 1 } else { 2 * u32::from(drifts) },
             light_step: targets.light_step as u32,
             sun_moves: u32::from(sun_moves),
+            show_all_levels: u32::from(config.lod_off > 0.0),
+            water_off: u32::from(water_off),
+            spare: [0; 2],
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -581,7 +637,7 @@ impl Renderer {
                 (self.wind.drift * 0.9).rem_euclid(std::f64::consts::TAU) as f32,
                 foam(self.wind.over_water(config)),
                 // The map of waves is made in every frame, so it is never stale.
-                1.0,
+                f32::from(!water_off),
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
@@ -630,16 +686,21 @@ impl Renderer {
             self.meshes.clear(slot);
         }
         let spacing = brick_plants::spacing(self.scale);
+        commands.step("Rechtecke bauen");
         for step in missing {
             self.meshes
                 .build(commands, pipelines, &self.rings, step, spacing);
         }
 
-        let share = (self.pace * 60.0).clamp(FEWEST_PATHS, 1.0).sqrt();
+        let rested = rests && self.unchanged >= RESTED_FRAMES;
+        // Halves paths along both axes.
+        let share =
+            (self.pace * 60.0).clamp(FEWEST_PATHS, 1.0).sqrt() * if rested { 0.5 } else { 1.0 };
         let paths = |count: usize| (count as f32 * share).round() as usize;
         let cache_paths = (paths(CACHE_PATHS.0), paths(CACHE_PATHS.1));
 
         let images = (surfaces, &targets.mesh_depth);
+        commands.step("Rechtecke zeichnen");
         self.meshes.draw(
             commands,
             pipelines,
@@ -648,6 +709,7 @@ impl Renderer {
             &frame,
             inside,
         );
+        commands.step("Licht");
         commands.dispatch(
             &pipelines.pick,
             targets.half,
@@ -656,6 +718,7 @@ impl Renderer {
             &frame.light_step,
         );
         let (sun, sun_work) = (&targets.sun, &targets.sun_work);
+        commands.step("Schatten");
         commands.dispatch_alongside(&pipelines.prepare_sun, (1, 1), &[sun_work], &[], &0u32);
         commands.dispatch(
             &pipelines.find_sun,
@@ -675,6 +738,7 @@ impl Renderer {
             &frame,
         );
         // Light only needs what was found first, not every pixel.
+        commands.step("Licht");
         commands.dispatch_alongside(
             &pipelines.trace_light,
             targets.half,
@@ -707,11 +771,13 @@ impl Renderer {
             &frame,
         );
         let blurs = match lighting {
+            _ if config.denoise_off > 0.0 => 0,
             Lighting::Path => BLUR_SPACINGS.len(),
             // Only the edges of shadows are noisy.
             Lighting::Ray | Lighting::Simple => 1,
             Lighting::Reference => 0,
         };
+        commands.step("Entrauschen");
         for (i, spacing) in BLUR_SPACINGS.into_iter().take(blurs).enumerate() {
             commands.dispatch(
                 &pipelines.blur,
@@ -728,7 +794,8 @@ impl Renderer {
                 },
             );
         }
-        {
+        if !water_off {
+            commands.step("Wasser");
             let water_map = (WATER_MAP_SIDE, WATER_MAP_SIDE);
             commands.dispatch(
                 &pipelines.shore_land,
@@ -771,6 +838,7 @@ impl Renderer {
                 &frame,
             );
         }
+        commands.step("Bild zusammensetzen");
         commands.dispatch(
             &pipelines.compose,
             size,
@@ -800,6 +868,7 @@ impl Renderer {
             ],
             &frame,
         );
+        commands.step("Hochskalieren");
         let image = match (upscaling, &targets.metalfx) {
             (Antialiasing::Temporal, _) => {
                 commands.dispatch(
@@ -832,11 +901,13 @@ impl Renderer {
             _ => &targets.color,
         };
         // What the next frames need has time while the image is finished.
+        commands.step("Rechtecke bauen");
         if let Some(step) = next {
             self.meshes
                 .build(commands, pipelines, &self.rings, step, spacing);
         }
-        if matches!(lighting, Lighting::Path | Lighting::Ray) {
+        commands.step("Licht-Cache");
+        if matches!(lighting, Lighting::Path | Lighting::Ray) && config.cache_off == 0.0 {
             commands.dispatch_alongside(
                 &pipelines.update_cache,
                 cache_paths,
@@ -870,6 +941,7 @@ impl Renderer {
             }
         };
         let bloom = effect(config.bloom);
+        commands.step("Bloom");
         if bloom > 0.0 {
             let levels = &targets.bloom;
             for (level, [small, _]) in levels.iter().enumerate() {
@@ -903,6 +975,7 @@ impl Renderer {
         } else {
             output
         };
+        commands.step("Abschluss");
         commands.dispatch(
             &pipelines.finish,
             screen,
@@ -936,7 +1009,7 @@ impl Renderer {
         }
 
         self.previous = Some(*camera);
-        self.resting = rests;
+        self.resting = steady;
         self.index = self.index.wrapping_add(1);
         self.rings.advance()
     }

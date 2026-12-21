@@ -2,6 +2,7 @@
 
 use crate::Terrain;
 use crate::terrain::{Filling, Grounds};
+use brick_core::trace::{self, Lane};
 use brick_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS};
 use brick_world::{
     CellBox, RingUpdate, Voxels, WaterTexel, cell_index, is_plant, materials::AIR,
@@ -23,14 +24,12 @@ const SLACK_CELLS: i32 = 6;
 /// A ring starts as a box of this many cells around the viewer, and then grows to its full size in
 /// steps. The first box takes a fraction of the time, and holds what matters most.
 const CORE_CELLS: i32 = 56;
-const GROW_CELLS: i32 = 20;
+const GROW_CELLS: i32 = 48;
 /// A ring is no use once the viewer is this close to the end of what is filled, in cells.
 const MARGIN_CELLS: i32 = 10;
 /// Rings look this many seconds ahead, but no further than some cells.
 const LOOK_AHEAD: f32 = 0.35;
 const MAX_LEAD_CELLS: i32 = 8;
-/// Fine rings are not worth starting if the viewer flies out of them within this many seconds.
-const MIN_USE: f32 = 0.35;
 
 /// Where the viewer is, and where it is going, in voxels and voxels per second.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -45,11 +44,6 @@ pub struct Focus {
 }
 
 impl Focus {
-    fn speed(&self) -> f32 {
-        let fastest = self.velocity.iter().map(|v| v.abs()).max();
-        fastest.unwrap_or(0) as f32
-    }
-
     /// The point a ring should be centered on.
     fn target(&self, level: usize) -> [i32; 3] {
         let limit = (MAX_LEAD_CELLS * BRICK_SIZE as i32) << level;
@@ -126,14 +120,16 @@ impl Builder {
     /// Does the most urgent piece of work, or returns `None` if every ring is as it should be.
     pub fn advance(&mut self, focus: Focus) -> Option<RingUpdate> {
         // First, rings the viewer is not inside of. From coarse to fine, as each one is a visible
-        // step up from the last.
+        // step up from the last. A stale ring leaves a hole where the viewer is, however fast the
+        // viewer moves, so it is rebuilt at once.
         for level in (0..focus.rings).rev() {
             if self.surrounds(level, focus.position) {
                 continue;
             }
-            let core = (CORE_CELLS / 2 * BRICK_SIZE as i32) << level;
-            if self.rings[level].is_some() && core as f32 / focus.speed().max(1.0) < MIN_USE {
-                continue;
+            // A ring the viewer only just left keeps its detail, and moves and grows toward the
+            // viewer. Only a ring the viewer is far from starts again from its core.
+            if self.is_near(level, focus) {
+                return Some(self.improve(level, focus));
             }
             return Some(self.start(level, focus));
         }
@@ -186,6 +182,29 @@ impl Builder {
             let at = ring.cell_at(level, position);
             let [low, high] = ring.filled;
             (0..3).all(|a| at[a] >= low[a] + MARGIN_CELLS && at[a] < high[a] - MARGIN_CELLS)
+        })
+    }
+
+    /// Whether one step of [`Builder::improve`] would leave the viewer inside a loaded ring. Checked
+    /// in the ring's new position, since moving it moves what it already holds.
+    fn is_near(&self, level: usize, focus: Focus) -> bool {
+        let Some(ring) = self.rings[level].as_ref() else {
+            return false;
+        };
+        let origin = if self.off_center(level, focus) > SLACK_CELLS {
+            centered(level, focus.target(level))
+        } else {
+            ring.origin
+        };
+        let cell_size = (BRICK_SIZE as i32) << level;
+        let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - ring.origin[a]) / cell_size);
+        let at: [i32; 3] =
+            std::array::from_fn(|a| (focus.position[a] - origin[a]).div_euclid(cell_size));
+        let [low, high] = ring.filled;
+        (0..3).all(|a| {
+            let grown_low = low[a] - moved[a] - GROW_CELLS;
+            let grown_high = high[a] - moved[a] + GROW_CELLS;
+            at[a] >= grown_low + MARGIN_CELLS && at[a] < grown_high - MARGIN_CELLS
         })
     }
 
@@ -257,6 +276,7 @@ impl Builder {
             }
         });
         timings.fill = phase.elapsed();
+        trace::since(Lane::Generation, "Füllen", Some(level as u8), phase);
 
         let phase = Instant::now();
         let mut bricks = Vec::new();
@@ -278,9 +298,11 @@ impl Builder {
             };
         }
         timings.slots = phase.elapsed();
+        trace::since(Lane::Generation, "Steckplätze", Some(level as u8), phase);
         let phase = Instant::now();
         measure_empty_space(&mut cells);
         timings.empty_space = phase.elapsed();
+        trace::since(Lane::Generation, "Leerer Raum", Some(level as u8), phase);
 
         let phase = Instant::now();
         let freed = old.map_or(Vec::new(), |old| {
@@ -298,6 +320,12 @@ impl Builder {
                 .collect()
         });
         timings.reuse = phase.elapsed();
+        trace::since(
+            Lane::Generation,
+            "Wiederverwenden",
+            Some(level as u8),
+            phase,
+        );
         let cells: Arc<[Cell]> = cells.into();
         self.rings[level] = Some(Ring {
             origin,
@@ -601,6 +629,48 @@ mod tests {
             assert_eq!(builder.advance(at(100)).unwrap().level, level);
             assert!(builder.surrounds(level, [0, 100, 0]));
         }
+    }
+
+    #[test]
+    fn a_ring_left_behind_is_rebuilt_even_when_flying_fast() {
+        let mut builder = Builder::new(world(), 8);
+        let at = |position, velocity| Focus {
+            position,
+            velocity,
+            at_once: false,
+            rings: RING_LEVELS,
+        };
+        settle(&mut builder, at([0, 100, 0], [0; 3]));
+        // Far from the rings, at a speed at which the finest ones used to be left stale.
+        let fast = at([3000, 100, 0], [3000, 0, 0]);
+        assert!(settle(&mut builder, fast) < 100, "never settles");
+        for level in 0..RING_LEVELS {
+            assert!(
+                builder.surrounds(level, fast.position),
+                "level {level} has a hole"
+            );
+        }
+    }
+
+    #[test]
+    fn a_ring_just_left_behind_keeps_its_detail() {
+        let mut builder = Builder::new(world(), 8);
+        let at = |position| Focus {
+            position,
+            velocity: [0; 3],
+            at_once: false,
+            rings: RING_LEVELS,
+        };
+        settle(&mut builder, at([0, 100, 0]));
+        // Just past the edge of the full finest ring, which then has to move and grow.
+        let origin = builder.rings[0].as_ref().unwrap().origin;
+        let just_outside = [origin[0] + 185 * 8, origin[1] + 96 * 8, origin[2] + 96 * 8];
+        let focus = at(just_outside);
+        assert!(!builder.surrounds(0, focus.position));
+        let update = builder.advance(focus).expect("the ring is left behind");
+        assert_eq!(update.level, 0);
+        let [low, high] = update.filled;
+        assert!(high[0] - low[0] > CORE_CELLS, "fell back to the core");
     }
 
     #[test]

@@ -159,6 +159,14 @@ impl Light {
             && close(&self.glow, &other.glow)
     }
 
+    /// How far the sun moved, as a length on the unit sphere: about the angle, for small ones.
+    pub fn sun_distance(&self, other: &Self) -> f32 {
+        (0..3)
+            .map(|a| (self.sun[a] - other.sun[a]).powi(2))
+            .sum::<f32>()
+            .sqrt()
+    }
+
     /// Whether shadows are about where they were.
     pub fn same_sun(&self, other: &Self) -> bool {
         self.sun
