@@ -13,6 +13,7 @@ pub use camera::Camera;
 pub use rings::{RingView, Rings};
 pub use shaders::compile_embedded;
 
+use brick_core::trace::{self, Lane};
 use brick_core::{Config, Mood, Pod, error, info};
 use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
 use brick_world::{
@@ -420,6 +421,7 @@ impl Renderer {
         camera: &Camera,
         output: &Texture,
     ) -> Vec<u32> {
+        let _span = trace::span(Lane::Main, "Bild aufbauen");
         let screen = output.size();
         let upscaling = Antialiasing::from_config(config);
         let scale = match upscaling {

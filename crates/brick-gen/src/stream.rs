@@ -2,6 +2,7 @@
 
 use crate::Terrain;
 use crate::terrain::{Filling, Grounds};
+use brick_core::trace::{self, Lane};
 use brick_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS};
 use brick_world::{
     CellBox, RingUpdate, Voxels, WaterTexel, cell_index, is_plant, materials::AIR,
@@ -125,6 +126,11 @@ impl Builder {
             if self.surrounds(level, focus.position) {
                 continue;
             }
+            // A ring the viewer only just left keeps its detail, and moves and grows toward the
+            // viewer. Only a ring the viewer is far from starts again from its core.
+            if self.is_near(level, focus) {
+                return Some(self.improve(level, focus));
+            }
             return Some(self.start(level, focus));
         }
         // Then the one that needs it most: rings that are off center, or not full yet.
@@ -176,6 +182,29 @@ impl Builder {
             let at = ring.cell_at(level, position);
             let [low, high] = ring.filled;
             (0..3).all(|a| at[a] >= low[a] + MARGIN_CELLS && at[a] < high[a] - MARGIN_CELLS)
+        })
+    }
+
+    /// Whether one step of [`Builder::improve`] would leave the viewer inside a loaded ring. Checked
+    /// in the ring's new position, since moving it moves what it already holds.
+    fn is_near(&self, level: usize, focus: Focus) -> bool {
+        let Some(ring) = self.rings[level].as_ref() else {
+            return false;
+        };
+        let origin = if self.off_center(level, focus) > SLACK_CELLS {
+            centered(level, focus.target(level))
+        } else {
+            ring.origin
+        };
+        let cell_size = (BRICK_SIZE as i32) << level;
+        let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - ring.origin[a]) / cell_size);
+        let at: [i32; 3] =
+            std::array::from_fn(|a| (focus.position[a] - origin[a]).div_euclid(cell_size));
+        let [low, high] = ring.filled;
+        (0..3).all(|a| {
+            let grown_low = low[a] - moved[a] - GROW_CELLS;
+            let grown_high = high[a] - moved[a] + GROW_CELLS;
+            at[a] >= grown_low + MARGIN_CELLS && at[a] < grown_high - MARGIN_CELLS
         })
     }
 
@@ -247,6 +276,7 @@ impl Builder {
             }
         });
         timings.fill = phase.elapsed();
+        trace::since(Lane::Generation, "Füllen", Some(level as u8), phase);
 
         let phase = Instant::now();
         let mut bricks = Vec::new();
@@ -268,9 +298,11 @@ impl Builder {
             };
         }
         timings.slots = phase.elapsed();
+        trace::since(Lane::Generation, "Steckplätze", Some(level as u8), phase);
         let phase = Instant::now();
         measure_empty_space(&mut cells);
         timings.empty_space = phase.elapsed();
+        trace::since(Lane::Generation, "Leerer Raum", Some(level as u8), phase);
 
         let phase = Instant::now();
         let freed = old.map_or(Vec::new(), |old| {
@@ -288,6 +320,12 @@ impl Builder {
                 .collect()
         });
         timings.reuse = phase.elapsed();
+        trace::since(
+            Lane::Generation,
+            "Wiederverwenden",
+            Some(level as u8),
+            phase,
+        );
         let cells: Arc<[Cell]> = cells.into();
         self.rings[level] = Some(Ring {
             origin,
@@ -612,6 +650,27 @@ mod tests {
                 "level {level} has a hole"
             );
         }
+    }
+
+    #[test]
+    fn a_ring_just_left_behind_keeps_its_detail() {
+        let mut builder = Builder::new(world(), 8);
+        let at = |position| Focus {
+            position,
+            velocity: [0; 3],
+            at_once: false,
+            rings: RING_LEVELS,
+        };
+        settle(&mut builder, at([0, 100, 0]));
+        // Just past the edge of the full finest ring, which then has to move and grow.
+        let origin = builder.rings[0].as_ref().unwrap().origin;
+        let just_outside = [origin[0] + 185 * 8, origin[1] + 96 * 8, origin[2] + 96 * 8];
+        let focus = at(just_outside);
+        assert!(!builder.surrounds(0, focus.position));
+        let update = builder.advance(focus).expect("the ring is left behind");
+        assert_eq!(update.level, 0);
+        let [low, high] = update.filled;
+        assert!(high[0] - low[0] > CORE_CELLS, "fell back to the core");
     }
 
     #[test]

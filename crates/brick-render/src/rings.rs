@@ -2,11 +2,13 @@
 
 use crate::mesh::MeshStep;
 use brick_core::Pod;
+use brick_core::trace::{self, Lane};
 use brick_gpu::{Buffer, Device};
 use brick_world::{
     BRICK_SIZE, Brick, Cell, CellBox, MAX_BRICKS, RING_CELLS, RING_LEVELS, RingUpdate,
 };
 use brick_world::{Voxel, WATER_SIDE, WaterTexel, locate};
+use std::time::Instant;
 
 const CELLS: usize = RING_CELLS.pow(3);
 const WATER_TEXELS: usize = WATER_SIDE * WATER_SIDE;
@@ -212,7 +214,9 @@ impl Rings {
 
     /// Call once per frame. Returns brick slots that nothing uses anymore.
     pub fn advance(&mut self) -> Vec<u32> {
+        let copying = Instant::now();
         self.copy(COPY_BYTES);
+        trace::since(Lane::Main, "Ringe kopieren", None, copying);
         if self
             .incoming
             .as_ref()

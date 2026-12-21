@@ -2,6 +2,7 @@
 
 use crate::presets::Preset;
 use crate::sound;
+use crate::timeline;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::{Biome, Terrain, WaterKind};
 use brick_render::Camera;
@@ -21,7 +22,9 @@ const LOOK_METERS: f32 = 60.0;
 /// How far "higher" lifts the camera, in meters.
 const RISE_METERS: f32 = 50.0;
 
-pub const PAGES: [&str; 7] = ["Welt", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info"];
+pub const PAGES: [&str; 8] = [
+    "Welt", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info", "Ablauf",
+];
 const WORLD: usize = 0;
 const BIOMES: usize = 1;
 const SKY: usize = 2;
@@ -29,6 +32,7 @@ const IMAGE: usize = 3;
 const PLAYER: usize = 4;
 const SOUND: usize = 5;
 const INFO: usize = 6;
+const TIMELINE: usize = 7;
 
 /// Settings by key, under their headings, and the page they are on.
 pub const SECTIONS: &[(usize, &str, &[&str])] = &[
@@ -216,6 +220,10 @@ pub fn show(
             PLAYER => player_tools(ui, menu, flying),
             INFO => {
                 info_page(ui, menu, config, world);
+                None
+            }
+            TIMELINE => {
+                timeline::show(ui);
                 None
             }
             _ => None,

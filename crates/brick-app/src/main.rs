@@ -7,10 +7,12 @@ mod presets;
 mod screens;
 mod sound;
 mod stats;
+mod timeline;
 mod window;
 
 use args::{Args, USAGE};
 use assets::Assets;
+use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
 use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture};
@@ -391,6 +393,7 @@ fn stream(
     at_once: bool,
     (config, scale): (&Config, Scale),
 ) {
+    let _span = trace::span(Lane::Main, "Welt übernehmen");
     if let Some((camera, velocity)) = follow {
         streamer.set_focus(Focus {
             position: camera.voxel(),
@@ -550,6 +553,7 @@ impl Session {
                 self.in_flight.pop_front();
                 let ms = result?;
                 self.stats.push_gpu(ms);
+                trace::record_ms(Lane::Gpu, "GPU", ms);
                 if args.frames.is_some() && counts {
                     gpu.push(ms);
                 }
