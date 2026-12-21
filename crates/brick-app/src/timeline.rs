@@ -8,8 +8,6 @@ use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Where the last export was written, shown until the next one.
-
 /// How much time the timeline shows, up to now.
 const WINDOW: Duration = Duration::from_millis(2000);
 /// Width of the lane names, and the height of a lane.
@@ -20,6 +18,7 @@ const LISTED: usize = 14;
 /// Bars shorter than this get no text.
 const LABELED: f32 = 56.0;
 const GPU: Color = [0.56, 0.80, 1.0, 1.0];
+/// Where the last export was written, shown until the next one.
 static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
 fn color(lane: Lane) -> Color {

@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "brick-app"
-version = "26.12.7"
+version = "26.12.8"
 dependencies = [
  "brick-audio",
  "brick-core",
