@@ -421,7 +421,7 @@ fn caves_are_smooth_in_motion() {
 /// Share of pixels that visibly change between images that should be the same, in percent. The
 /// camera steps back and forth by `sway`, and every image is compared with the last one from the
 /// same place.
-fn flicker(scene: &Scene, config: &Config, sway: Vec3) -> f64 {
+fn flicker(scene: &Scene, config: &Config, sway: Vec3, hours: f32) -> f64 {
     const FRAMES: usize = 24;
     let mut renderer = Renderer::new(&scene.device).unwrap();
     for ring in &scene.rings {
@@ -430,6 +430,11 @@ fn flicker(scene: &Scene, config: &Config, sway: Vec3) -> f64 {
     let mut images = Vec::new();
     for frame in 0..120 + FRAMES {
         let _pool = AutoreleasePool::new();
+        // Time passes by this many hours in each frame.
+        let config = &Config {
+            time: config.time + hours * frame as f32,
+            ..config.clone()
+        };
         let mut camera = scene.camera;
         camera.move_by(sway * (frame % 2) as f32);
         let mut commands = scene.queue.new_commands();
@@ -473,11 +478,35 @@ fn images_do_not_flicker() {
             time,
             ..Config::default()
         };
-        let resting = flicker(scene, &config, Vec3::default());
-        let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15));
+        let resting = flicker(scene, &config, Vec3::default(), 0.0);
+        let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15), 0.0);
         println!("{name}: resting {resting:.2} %, moving {moving:.2} %");
         assert!(resting < 0.2, "{resting} % of pixels flicker at rest");
         assert!(moving < 3.5, "{moving} % of pixels flicker in motion");
+    }
+}
+
+/// While the camera rests and the sun moves with the time of day, light must not boil.
+#[test]
+fn light_holds_still_while_time_passes() {
+    let _pool = AutoreleasePool::new();
+    let near = meadow();
+    let far = outdoors(500.0, 0.3, -0.2);
+    let lake = lake(15.0, -0.2);
+    // Days of 10 minutes and of 2, at 60 frames per second.
+    for (name, scene) in [("near", &near), ("far", &far), ("lake", &lake)] {
+        for speed in [0.04, 0.2] {
+            let config = Config {
+                time: 9.2,
+                ..Config::default()
+            };
+            let passing = flicker(scene, &config, Vec3::default(), speed / 60.0);
+            println!("{name}, {speed} hours per second: {passing:.2} %");
+            assert!(
+                passing < 0.6,
+                "{passing} % of pixels flicker as time passes"
+            );
+        }
     }
 }
 

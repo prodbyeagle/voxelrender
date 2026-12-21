@@ -9,9 +9,10 @@
 
 constant uint SUN_SLOTS = 1 << 22; // A power of two. Same as in `src/lib.rs`.
 constant uint SUN_PROBES = 8;
-constant uint SUN_RAYS = 32;        // For every field: one bit each.
-constant uint SUN_FIRST = 4;        // If these agree, the field is probably not at an edge.
-constant uint SUN_MOVING = 16;      // Rays that count while the sun moves, as older ones are wrong.
+constant uint SUN_RAYS = 32; // For every field: one bit each.
+constant uint SUN_FIRST = 4; // If these agree, the field is probably not at an edge.
+constant uint SUN_MOVING =
+    1; // Rays that count while the sun moves: only the newest, or shadows smear.
 constant uint SUN_START = 2;        // Rays at once for fields that nothing is known about.
 constant uint SUN_PACE = 4;         // Frames between two rays of a field while the sun moves.
 constant float SUN_COARSEN = 160.0; // See `trace`.

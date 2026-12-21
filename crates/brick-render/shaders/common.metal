@@ -70,7 +70,8 @@ struct Frame {
     float lod_distance; // How far the finest voxels reach. Each further level reaches twice as far.
     float cache_history; // Samples that patches of the light cache average over.
     uint view;
-    uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world.
+    uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world. 2
+                     // if only time passed, while the camera rested.
     uint light_step; // Light is found for every so many pixels along each axis.
     uint sun_moves;  // 1 while the sun does.
     uint

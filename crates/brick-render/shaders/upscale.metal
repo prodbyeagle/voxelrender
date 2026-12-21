@@ -8,6 +8,10 @@ constant float MOTION_MEMORY = 8.0;
 // How far old colors may be from those around a pixel now, in standard deviations.
 constant float STILL_REACH = 8.0;
 constant float MOTION_REACH = 1.0;
+// While the camera rests and the sun moves with the time of day: long enough to calm the shimmer of
+// jittered edges, short enough that moving shadows do not trail.
+constant float DRIFT_MEMORY = 32.0;
+constant float DRIFT_REACH = 2.0;
 // How quickly samples lose weight with their distance from a pixel's middle.
 constant float SHARPNESS = 4.5;
 // Distances that differ by less than this share may belong to the same surface.
@@ -136,11 +140,16 @@ kernel void upscale(constant Frame &frame [[buffer(0)]],
         if (moves) seen = seen_before(old_depths, uv * traced - frame.jitter.zw, old_depth);
         // What was hidden until now must not keep the color of what hid it. Elsewhere, colors that
         // are far from anything around here are out of date, unless nothing can have changed.
-        bool is_still = frame.is_still && middle > 0.5h;
-        half reach = is_still ? half(STILL_REACH) : half(MOTION_REACH * seen);
+        bool is_still = frame.is_still == 1 && middle > 0.5h;
+        bool drifts = frame.is_still == 2;
+        half reach = is_still ? half(STILL_REACH)
+                     : drifts ? half(DRIFT_REACH)
+                              : half(MOTION_REACH * seen);
         half3 room = deviation * reach + 0.002h;
         old.rgb = clamp(old.rgb, mean - room, mean + room);
-        old.w = min(old.w, half(is_still ? STILL_MEMORY : mix(0.3, MOTION_MEMORY, seen)));
+        old.w = min(old.w, half(is_still ? STILL_MEMORY
+                                : drifts ? DRIFT_MEMORY
+                                         : mix(0.3, MOTION_MEMORY, seen)));
     }
     half total = old.w + weights;
     output.write(half4((old.rgb * old.w + sum) / total, total), at);
