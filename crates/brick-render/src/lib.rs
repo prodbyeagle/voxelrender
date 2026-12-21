@@ -120,7 +120,9 @@ struct Frame {
     sun_moves: u32,
     /// 1 to draw every level of detail in full, without distance-based choices.
     show_all_levels: u32,
-    spare: [u32; 3],
+    /// 1 to shade water like any other voxel, without waves.
+    water_off: u32,
+    spare: [u32; 2],
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -541,6 +543,7 @@ impl Renderer {
             self.scale,
             self.wave_height,
         );
+        let water_off = config.water_off > 0.0;
         let frame = Frame {
             camera: camera.view(base, aspect),
             previous: self.previous.unwrap_or(*camera).view(base, aspect),
@@ -571,7 +574,8 @@ impl Renderer {
             light_step: targets.light_step as u32,
             sun_moves: u32::from(sun_moves),
             show_all_levels: u32::from(config.lod_off > 0.0),
-            spare: [0; 3],
+            water_off: u32::from(water_off),
+            spare: [0; 2],
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -592,7 +596,7 @@ impl Renderer {
                 (self.wind.drift * 0.9).rem_euclid(std::f64::consts::TAU) as f32,
                 foam(self.wind.over_water(config)),
                 // The map of waves is made in every frame, so it is never stale.
-                1.0,
+                f32::from(!water_off),
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
@@ -723,6 +727,7 @@ impl Renderer {
             &frame,
         );
         let blurs = match lighting {
+            _ if config.denoise_off > 0.0 => 0,
             Lighting::Path => BLUR_SPACINGS.len(),
             // Only the edges of shadows are noisy.
             Lighting::Ray | Lighting::Simple => 1,
@@ -745,7 +750,7 @@ impl Renderer {
                 },
             );
         }
-        {
+        if !water_off {
             commands.step("Wasser");
             let water_map = (WATER_MAP_SIDE, WATER_MAP_SIDE);
             commands.dispatch(
@@ -858,7 +863,7 @@ impl Renderer {
                 .build(commands, pipelines, &self.rings, step, spacing);
         }
         commands.step("Licht-Cache");
-        if matches!(lighting, Lighting::Path | Lighting::Ray) {
+        if matches!(lighting, Lighting::Path | Lighting::Ray) && config.cache_off == 0.0 {
             commands.dispatch_alongside(
                 &pipelines.update_cache,
                 cache_paths,

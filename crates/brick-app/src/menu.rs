@@ -32,7 +32,7 @@ const IMAGE: usize = 3;
 const PLAYER: usize = 4;
 const SOUND: usize = 5;
 const INFO: usize = 6;
-const TIMELINE: usize = 7;
+pub const TIMELINE: usize = 7;
 
 /// Settings by key, under their headings, and the page they are on.
 pub const SECTIONS: &[(usize, &str, &[&str])] = &[
@@ -109,6 +109,11 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
     ),
     (PLAYER, "Steuerung", &["mouse_speed", "mouse_inverted"]),
     (PLAYER, "Anzeige", &["ui_scale"]),
+    (
+        TIMELINE,
+        "Schritte abschalten",
+        &["water_off", "denoise_off", "cache_off"],
+    ),
     (
         SOUND,
         "Lautstärke",
@@ -224,17 +229,14 @@ pub fn show(
                 None
             }
             TIMELINE => {
-                timeline::show(ui);
+                timeline::show(ui, config);
                 None
             }
             _ => None,
         };
-        let defaults = Config::default();
-        for (_, title, keys) in SECTIONS.iter().filter(|(page, ..)| *page == menu.page) {
-            ui.heading(title);
-            for setting in keys.iter().filter_map(|key| find(key)) {
-                control(ui, setting, config, setting.get(&defaults));
-            }
+        // The timeline puts its own in the middle, next to what they change.
+        if menu.page != TIMELINE {
+            show_sections(ui, config, menu.page);
         }
         if menu.page == SOUND {
             ui.heading("Ton testen");
@@ -242,6 +244,17 @@ pub fn show(
         }
     });
     action
+}
+
+/// The settings of a page, under their headings.
+pub fn show_sections(ui: &mut Ui, config: &mut Config, page: usize) {
+    let defaults = Config::default();
+    for (_, title, keys) in SECTIONS.iter().filter(|(on, ..)| *on == page) {
+        ui.heading(title);
+        for setting in keys.iter().filter_map(|key| find(key)) {
+            control(ui, setting, config, setting.get(&defaults));
+        }
+    }
 }
 
 fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> Option<Action> {

@@ -2,6 +2,8 @@
 //! waterfall in a browser's network tools. Below it, what each step of a frame costs on the GPU
 //! while that is measured, and the most recent work with its duration.
 
+use crate::menu;
+use brick_core::Config;
 use brick_core::trace::{self, Lane, Span};
 use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
 use std::fmt::Write as _;
@@ -112,7 +114,7 @@ fn export(now: Instant) -> std::io::Result<PathBuf> {
     Ok(path)
 }
 
-pub fn show(ui: &mut Ui) {
+pub fn show(ui: &mut Ui, config: &mut Config) {
     let now = Instant::now();
     let earliest = now.checked_sub(WINDOW).unwrap_or(now);
     let spans = trace::spans_since(earliest);
@@ -203,6 +205,8 @@ pub fn show(ui: &mut Ui) {
         }
         ui.line("Alle Schritte", &format!("{total:.2} ms").replace('.', ","));
     }
+    menu::show_sections(ui, config, menu::TIMELINE);
+    ui.line("Schatten, Bloom, Kantenglättung", "Seite Bild");
 
     let mut latest: Vec<&Span> = spans.iter().collect();
     latest.sort_by_key(|s| std::cmp::Reverse(s.end));

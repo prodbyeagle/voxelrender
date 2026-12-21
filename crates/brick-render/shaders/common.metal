@@ -75,7 +75,8 @@ struct Frame {
     uint sun_moves;  // 1 while the sun does.
     uint
         show_all_levels; // 1 to draw every level of detail in full, without distance-based choices.
-    uint spare[3];
+    uint water_off;      // 1 to shade water like any other voxel, without waves.
+    uint spare[2];
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.
