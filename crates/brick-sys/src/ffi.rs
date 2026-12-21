@@ -32,6 +32,11 @@ pub struct Region {
     pub size: [usize; 3],
 }
 
+/// `MTLClearColor`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct ClearColor(pub [f64; 4]);
+
 #[link(name = "Foundation", kind = "framework")]
 unsafe extern "C" {
     pub static NSDefaultRunLoopMode: Id;

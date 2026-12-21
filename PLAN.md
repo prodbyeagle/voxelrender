@@ -16,42 +16,50 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 
 ## Performance
 
-**Where we are.** GPU time per frame in ms, 2560×1440, path tracing, M5 with 10 GPU cores. The display runs at 240 Hz, which leaves 4.2 ms per frame.
+**The goal** is 120 frames per second at 2560×1440 and 100 %, without guessed pixels, which leaves 8.3 ms. `brick-bench` fails above 7.2, because a warm MacBook Air takes about 15 % longer.
 
-| View | Before step 1, 60 % | Now, 60 % | Now, 50 % | Now, 75 % |
-|---|---|---|---|---|
-| Cave | 5.8 | 3.8 | 3.1 | 5.0 |
-| On the ground | 8.2 | 5.0 | 4.1 | 6.6 |
-| High up over forest | 10.5 | 6.9 | 5.6 | 9.6 |
-| Full flight | 8.9 | 6.1 | | |
+**Where we are.** GPU time per frame in ms, 2560×1440, 100 %, path tracing, M5 with 10 GPU cores, best of three rounds. Before, only one pixel in 16 was looked at for certain, and light had 640×360 pixels. Now both are exact for every pixel.
 
-**At the full resolution,** which is the default now, 2560×1311 takes 8.7 ms in a meadow, 9.8 in a forest and 8.0 in the magic forest, all with plants and in motion. Two shortcuts save a third:
-
-- Light, and the first rays of each frame, use every third pixel instead of every second. Pixels between on the same flat surface need no ray at all.
-- Of the pixels that do, three out of four are guessed in each frame, and the upscaler hardly counts them. Over four frames, all get their turn. When the camera rests, nothing is guessed.
-
-**What costs time** at 60 %, in ms:
-
-| Part | Ground | High up |
+| View | Rays, partly guessed | Rectangles, exact |
 |---|---|---|
-| Finding what each pixel sees | 1.2 | 2.8 |
-| Light, with smoothing | 2.1 | 2.3 |
-| Upscaling | 1.0 | 1.0 |
-| Everything else | 0.7 | 0.9 |
+| Meadow, forest | 7.2, 7.5 | 6.2, 6.7 |
+| Sprint: magic forest, forest, meadow | 6.1, 6.8, 6.2 | 5.5, 6.3, 5.6 |
+| Lake, sea | 7.3, 4.8 | 6.6, 4.8 |
+| Cave, high up | 3.9, 6.0 | 3.5, 5.7 |
+
+**In full screen**, `brickstorm --fullscreen --frames 2500 --biome zauber --walk 10` measures what the player gets. Over five minutes of sprinting, a frame takes 6.8 ms on average and 9.5 for the slowest percent, and none took longer than 16.4. With the frame rate limited to 120, every frame came on time in the magic forest, and 99.3 % did in the forest.
+
+**What costs time** while sprinting through the forest, in ms:
+
+| Part | |
+|---|---|
+| Finding what each pixel sees, with plants | 2.1 |
+| Sunlight | 0.6 |
+| Bounced light | 1.0 |
+| Putting colors together | 0.8 |
+| Smooth edges | 0.8 |
+| Bloom and the final image | 0.4 |
+| Rectangles of new land, only while it loads | 0.5 |
+
+**Heat matters.** After a few minutes, a MacBook Air takes about 15 % longer for the same frame. A limit of 120 FPS keeps it cooler, and frames come evenly.
 
 **What we know**
 
-- What is behind the camera is not drawn. Rays start only at pixels. It stays in memory, for turning around and for the shadows it casts into view.
-- **Less detail in the distance does not help.** Finer detail that reaches 70 % further cost nothing either. Cutting the reach of fine voxels to 30 % made no measurable difference. Cost follows the number of pixels, not the size of the world. Coarser distances are a matter of looks.
-- **The M5's ray tracing units do not help.** A prototype that gave them our bricks as boxes drew the same image ten times slower than our own tracer, and took 4 to 13 ms to prepare each newly loaded ring. Triangles were not tried.
-- **MetalFX costs 2.3 ms** in a real frame, twice what it takes on its own, and smears voxels in motion. Our own upscaler takes 1 ms and is closer to the truth in motion. MetalFX remains as an option.
-- Storing cells in small tiles, and guessing pixels between two on the same surface, brought nothing.
+- **Rectangles beat rays** for what the camera sees. Exact rays for every pixel took about 7 ms in a forest without plants. Drawing it takes 1.4, once everything hidden is left out. Rays are still right for shadows and bounced light.
+- **One ray per thing, not per pixel.** Sunlight belongs to fields of 2.5 cm on surfaces. Pixels of the same field share one ray, and fields keep their answer between frames. That cut the rays towards the sun to a fifth of their time.
+- **What belongs to the world is stored in the world.** Shadows that were carried along from pixel to pixel got dragged over the ground by slow movement.
+- **Collect work before doing it.** Rays that only a few pixels of a tile need leave all others waiting. A list of them for the whole image does not.
+- What is behind the camera is not drawn. It stays in memory, for turning around and for the shadows it casts into view.
+- **The M5's ray tracing units do not help.** A prototype that gave them our bricks as boxes drew the same image ten times slower than our own tracer, and took 4 to 13 ms to prepare each newly loaded ring.
+- **MetalFX costs 2.3 ms** in a real frame, twice what it takes on its own, and smears voxels in motion. Our own upscaler takes 0.8 ms and is closer to the truth in motion. MetalFX remains as an option.
+- Storing cells in small tiles brought nothing, and neither did smaller pixel formats.
 
 **The rule for every change**
 
 - `cargo run --release -p brick-bench` renders fixed views: several biomes, a cave, high up, and full flight. Commits older than the biomes cannot show these.
 - It alternates between the old and the new version, because the GPU's clock drifts by up to 2×. Results of separate runs cannot be compared.
 - A change that makes any view more than 3 % slower is not committed, unless it has a budget below or wins the time back elsewhere.
+- No view may take longer than 7.2 ms, whatever it took before. Small steps add up.
 
 ## Next steps
 
@@ -59,15 +67,14 @@ In this order.
 
 ### 1. Performance: done
 
-The goal was 6 ms on the ground with path tracing. It is 5.0 ms, a third less in every view. The gains came from our own upscaler, from storing how far rays can go for each direction separately, from skipping small empty blocks inside bricks, and from computing the image in compact tiles.
+The renderer finds what each pixel sees by drawing rectangles instead of tracing rays, and sunlight has the full resolution. `docs/renderer-bericht.md` tells (in German) why.
 
-Ideas that are left, for when a later step needs time back:
+Ideas that are left, for 240 Hz or when a later step needs time back:
 
 | Idea | Expected gain |
 |---|---|
-| Draw plants as triangles | Up to 2 ms in meadows |
-| Start rays near what the last frame saw | Up to 1 ms high up, little elsewhere |
-| Trace sun shadows for half the pixels per frame | 0.3 ms |
+| Coarser plants from 8 m on instead of 11 | 0.2 ms in meadows, but they look coarser |
+| Rule out groups of clusters at once | 0.2 ms |
 | Generate frames in between with MetalFX | Smoother, but with input delay, and MetalFX is slow and soft here |
 
 ### 2. Walking: done
@@ -116,11 +123,11 @@ In this order:
 
 29 kinds, from grass over poppies and sunflowers to glowing mushrooms, drawn by `brick-plants` with voxels of 2.5 cm. `flora` in `assets/biomes.cfg` says what grows where.
 
-- The world only stores which plant and which slice of it fills a voxel. Rays look up the rest in the models, which are stored once. The wind bends rays instead of moving voxels.
+- The world only stores which plant and which slice of it fills a voxel. Everything else is in the models, which are stored once. From those voxels, the GPU makes a map of what grows in each square. Rays towards the sun still look for plants in voxels.
 - The land is divided into squares of about 40 cm with room for one plant each. It stands anywhere in its square, so no rows are visible. Roots reach down over a step, and plants that would hang in the air are left out.
 - Light treats plants as flat ground. They cast shadows on the ground, but not on each other.
 
-**Cost:** 2.9 ms in a meadow, at 2560×1440 and 60 %. The budget was 0.5 ms. Measurements showed what does not help: coarser models, fewer steps, and testing plants outside of the main loop. What is left is the work to set up each voxel with a plant. Drawing plants as triangles is the next thing to try.
+**Cost:** about 0.8 ms in a forest and 1.1 in a meadow, at 2560×1440 and 100 %. With rays it was 2.9 ms in a meadow at 60 %. They are drawn as rectangles now. Close by, they show all of their voxels of 1.25 cm.
 
 ### 6. Hand, inventory and building
 
@@ -175,10 +182,11 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 - **Voxels** are 7.5 cm wide, or from 5 to 20 cm by a setting. The generator counts in steps of 5 cm, and `Scale` in `brick-world` turns those into voxels. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
 - **Up to ten rings of detail** surround the viewer, each twice as wide and half as fine as the last. Nine of them reach 14 km. The finest voxels are shown up to 47 m away. New versions are copied to the GPU over several frames, so that no frame is late. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
-- **Rays:** one per traced pixel finds what is visible. Every second or third pixel in each direction is traced in full, and those between start just in front of what their neighbors hit. Light is traced at half the resolution. All of this runs in compute shaders.
+- **Rectangles:** when a ring arrives, the GPU covers everything that shows with rectangles, a cluster of them for each cell. It takes over what the last version of the ring had, spread over 16 frames. In every frame it picks the clusters in view, leaves out those that were hidden in the last image, draws the rest, and then looks at the hidden ones again. Each ring shows what lies between two distances. See `shaders/mesh.metal`.
+- **Sunlight** is found for fields of 2.5 cm, or larger ones where those are smaller than a pixel, see `shaders/sun.metal`. Each aims the same 32 rays at the sun and remembers them in a table of the world, so shadows only change when the sun or the world does. All fields use the same directions: random ones made neighbors differ, which showed as dots when the sun was low. Plants cast the shadow they have without wind. Bounced light has a quarter of the resolution along each axis, and is smoothed.
 - **Upscaling:** frames can be traced at less than the full resolution, each shifted by part of a pixel, and collected into a sharp image.
 - **Light cache:** bounced light is stored in the world, in patches of 4³ voxels, and refined by a fixed number of paths per frame. Caves are therefore smooth in motion.
-- **Tests** compare the GPU tracer with one on the CPU, the fast light with brute force, and upscaling with plain stretching.
+- **Tests** compare the GPU tracer and the rectangles with a tracer on the CPU, the fast light with brute force, and upscaling with plain stretching.
 
 ## Known problems
 

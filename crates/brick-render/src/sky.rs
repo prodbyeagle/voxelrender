@@ -159,6 +159,14 @@ impl Light {
             && close(&self.glow, &other.glow)
     }
 
+    /// Whether shadows are about where they were.
+    pub fn same_sun(&self, other: &Self) -> bool {
+        self.sun
+            .iter()
+            .zip(&other.sun)
+            .all(|(a, b)| (a - b).abs() < 5e-4)
+    }
+
     /// How much the eye adapts: 1 on a clear day, more when it gets dark. Only goes part of the
     /// way, so that nights still look like nights.
     pub fn adaptation(&self) -> f32 {

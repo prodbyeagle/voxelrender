@@ -103,8 +103,15 @@ selectors! {
     // MTLCommandQueue, MTLCommandBuffer, MTLComputeCommandEncoder
     command_buffer = "commandBuffer";
     commit = "commit";
-    compute_command_encoder = "computeCommandEncoder";
+    compute_command_encoder = "computeCommandEncoderWithDispatchType:";
+    memory_barrier = "memoryBarrierWithScope:";
     dispatch_threads = "dispatchThreads:threadsPerThreadgroup:";
+    dispatch_indirect =
+        "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:";
+    draw_indexed_indirect = "drawIndexedPrimitives:indexType:indexBuffer:indexBufferOffset:indirectBuffer:indirectBufferOffset:";
+    set_depth_stencil_state = "setDepthStencilState:";
+    set_fragment_buffer = "setFragmentBuffer:offset:atIndex:";
+    set_fragment_bytes = "setFragmentBytes:length:atIndex:";
     draw_primitives = "drawPrimitives:vertexStart:vertexCount:instanceCount:";
     end_encoding = "endEncoding";
     error = "error";
@@ -137,6 +144,13 @@ selectors! {
 
     // MTLRenderPipelineDescriptor, MTLRenderPassDescriptor and their attachments
     color_attachments = "colorAttachments";
+    depth_attachment = "depthAttachment";
+    new_depth_stencil_state = "newDepthStencilStateWithDescriptor:";
+    set_clear_color = "setClearColor:";
+    set_clear_depth = "setClearDepth:";
+    set_depth_attachment_format = "setDepthAttachmentPixelFormat:";
+    set_depth_compare = "setDepthCompareFunction:";
+    set_depth_write = "setDepthWriteEnabled:";
     new_render_pipeline = "newRenderPipelineStateWithDescriptor:error:";
     object_at_indexed_subscript = "objectAtIndexedSubscript:";
     render_pass_descriptor = "renderPassDescriptor";

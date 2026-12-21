@@ -1,5 +1,6 @@
 //! The world in GPU memory.
 
+use crate::mesh::MeshStep;
 use brick_core::Pod;
 use brick_gpu::{Buffer, Device};
 use brick_world::{
@@ -10,11 +11,13 @@ use brick_world::{Voxel, WATER_SIDE, WaterTexel, locate};
 const CELLS: usize = RING_CELLS.pow(3);
 const WATER_TEXELS: usize = WATER_SIDE * WATER_SIDE;
 /// Room for new versions of rings while the GPU still reads the old ones.
-const SPARE_SLOTS: usize = 3;
+pub const SPARE_SLOTS: usize = 3;
 /// Frames until the GPU is certainly done with something. At most three are in flight.
 const RETIRE_FRAMES: u32 = 4;
 /// Bytes copied per frame while the game runs. A whole ring at once would make a frame late.
 const COPY_BYTES: usize = 5 << 20;
+/// Layers of cells that get their rectangles per frame.
+const MESH_LAYERS: usize = 12;
 
 /// `Ring` in `shaders/common.metal`.
 #[repr(C)]
@@ -40,6 +43,10 @@ pub struct Rings {
     released: Vec<u32>,
     frame: u32,
     incoming: Option<Incoming>,
+    /// Rings in use that have no rectangles yet.
+    unmeshed: Vec<MeshStep>,
+    /// Slots that start over with their rectangles.
+    pub fresh: Vec<usize>,
 }
 
 /// A ring that is being copied.
@@ -49,6 +56,47 @@ struct Incoming {
     /// How many bricks and cells are done.
     bricks: usize,
     cells: usize,
+    /// Up to which layer of cells there are rectangles.
+    layer: usize,
+}
+
+impl Incoming {
+    fn is_copied(&self) -> bool {
+        self.cells == CELLS && self.bricks == self.update.bricks.len()
+    }
+}
+
+fn mesh_step(
+    update: &RingUpdate,
+    old: Option<&Loaded>,
+    slot: usize,
+    (start, layers): (usize, usize),
+) -> MeshStep {
+    let cell = (BRICK_SIZE as i32) << update.level;
+    let mut old_box = [[0, 0, 0, -1], [0; 4]];
+    let mut moved = [0; 4];
+    if let Some(old) = old {
+        for a in 0..3 {
+            moved[a] = (old.origin[a] - update.origin[a]) / cell;
+            (0..2).for_each(|i| old_box[i][a] = old.filled[i][a] + moved[a]);
+        }
+        old_box[0][3] = old.slot as i32;
+    }
+    let [first, end] = &update.filled;
+    let extend = |v: &[i32; 3]| [v[0], v[1], v[2], 0];
+    MeshStep {
+        slot: slot as u32,
+        start: start as u32,
+        layers: layers as u32,
+        level: update.level as u32,
+        // `Meshes` knows the squares.
+        origin: extend(&update.origin),
+        first: extend(first),
+        end: extend(end),
+        old_first: old_box[0],
+        old_end: old_box[1],
+        moved,
+    }
 }
 
 struct Loaded {
@@ -77,6 +125,8 @@ impl Rings {
             released: Vec::new(),
             frame: 0,
             incoming: None,
+            unmeshed: Vec::new(),
+            fresh: Vec::new(),
         }
     }
 
@@ -92,13 +142,15 @@ impl Rings {
             slot,
             bricks: 0,
             cells: 0,
+            layer: 0,
         });
+        self.fresh.push(slot);
     }
 
-    /// Copies a part of the ring that was applied last. Returns whether the world changed.
-    pub fn copy(&mut self, mut bytes: usize) -> bool {
+    /// Copies a part of the ring that was applied last.
+    fn copy(&mut self, mut bytes: usize) {
         let Some(incoming) = &mut self.incoming else {
-            return false;
+            return;
         };
         let update = &incoming.update;
         let count = (bytes / size_of::<Brick>()).min(update.bricks.len() - incoming.bricks);
@@ -114,10 +166,36 @@ impl Rings {
             &update.cells[incoming.cells..][..count],
         );
         incoming.cells += count;
-        if incoming.cells < CELLS || incoming.bricks < update.bricks.len() {
-            return false;
-        }
-        let Incoming { update, slot, .. } = self.incoming.take().expect("it was just there");
+    }
+
+    /// What has to be done before the next frame can show the world.
+    pub fn missing_meshes(&mut self) -> Vec<MeshStep> {
+        let mut steps = std::mem::take(&mut self.unmeshed);
+        steps.retain(|step| {
+            let is_used = |ring: &Loaded| ring.slot == step.slot as usize;
+            self.loaded.iter().flatten().any(is_used)
+        });
+        steps
+    }
+
+    /// The next part of the ring that was copied last.
+    pub fn next_mesh(&mut self) -> Option<MeshStep> {
+        let incoming = self.incoming.as_mut().filter(|i| i.is_copied())?;
+        let layers = MESH_LAYERS.min(RING_CELLS - incoming.layer);
+        let old = self.loaded[incoming.update.level].as_ref();
+        let layer = incoming.layer;
+        incoming.layer += layers;
+        Some(mesh_step(
+            &incoming.update,
+            old,
+            incoming.slot,
+            (layer, layers),
+        ))
+    }
+
+    /// Replaces the old version of a ring by the one that was copied.
+    fn swap(&mut self) {
+        let Incoming { update, slot, .. } = self.incoming.take().expect("a ring was copied");
         self.water.write(slot * WATER_TEXELS, &update.water);
         let new = Loaded {
             origin: update.origin,
@@ -130,12 +208,18 @@ impl Rings {
             slot: old.map(|old| old.slot),
             bricks: update.freed,
         });
-        true
     }
 
     /// Call once per frame. Returns brick slots that nothing uses anymore.
     pub fn advance(&mut self) -> Vec<u32> {
         self.copy(COPY_BYTES);
+        if self
+            .incoming
+            .as_ref()
+            .is_some_and(|i| i.layer == RING_CELLS)
+        {
+            self.swap();
+        }
         self.frame = self.frame.wrapping_add(1);
         for old in self
             .retired
@@ -150,6 +234,11 @@ impl Rings {
     /// Reclaims everything that was replaced, without waiting. Only while the GPU is idle.
     pub fn retire_all(&mut self) -> Vec<u32> {
         self.copy(usize::MAX);
+        if let Some(incoming) = &self.incoming {
+            let step = mesh_step(&incoming.update, None, incoming.slot, (0, RING_CELLS));
+            self.unmeshed.push(step);
+            self.swap();
+        }
         for old in self.retired.drain(..) {
             self.free_slots.extend(old.slot);
             self.released.extend(old.bricks);

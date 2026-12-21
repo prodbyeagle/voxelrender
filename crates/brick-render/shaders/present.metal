@@ -18,58 +18,63 @@ static float3 srgb(float3 c) {
 
 // Light is known for some of the pixels. Blends the closest ones that lie on the same surface.
 static float3 spread_light(Cache cache, World world, constant Frame &frame,
-                           texture2d<float, access::read> light,
+                           texture2d<half, access::read> light,
                            texture2d<uint, access::read> surfaces, uint2 pixel, Surface surface,
                            float3 position) {
-    float3 n = face_normal(surface.face);
     float tolerance = surface_tolerance(surface);
     bool is_plant = surface.face == PLANT_FACE;
     int2 size = int2(light.get_width(), light.get_height());
     int2 corner = int2(pixel / frame.light_step);
     float2 f = float2(pixel % frame.light_step) / float(frame.light_step);
+    Planes planes = planes_around(frame, corner, surface.face);
+    float own_plane = position[planes.axis];
+
+    // The four around the pixel usually do. All of them are read at once, as waiting for one after
+    // the other takes longer.
+    int2 far = min(corner + 1, size - 1);
+    uint2 others[4] = {surfaces.read(uint2(corner)).xy, surfaces.read(uint2(far.x, corner.y)).xy,
+                       surfaces.read(uint2(corner.x, far.y)).xy, surfaces.read(uint2(far)).xy};
+    half3 lights[4] = {light.read(uint2(corner)).rgb, light.read(uint2(far.x, corner.y)).rgb,
+                       light.read(uint2(corner.x, far.y)).rgb, light.read(uint2(far)).rgb};
+    uint4 kinds = uint4(others[0].y, others[1].y, others[2].y, others[3].y);
+    float4 distances = as_type<float4>(uint4(others[0].x, others[1].x, others[2].x, others[3].x));
+    uint4 faces = kinds & 15;
+    // Plants also take the light of the ground around them.
+    bool4 fits =
+        (faces == surface.face || (is_plant && faces == UP_FACE)) && (kinds >> 8 & 0xFFFF) != 0;
+    float4 near = planes.at(float4(0, 1, 0, 1), float4(0, 0, 1, 1), distances);
+    fits = fits && abs(near - own_plane) <= tolerance;
+    half4 shares =
+        half4(half2(1.0 - f.x, f.x) * half(1.0 - f.y), half2(1.0 - f.x, f.x) * half(f.y));
+    shares = select(half4(0.0h), shares, fits);
+    half whole = shares.x + shares.y + shares.z + shares.w;
+    if (whole > 0.0h) {
+        return float3((lights[0] * shares.x + lights[1] * shares.y + lights[2] * shares.z +
+                       lights[3] * shares.w) /
+                      whole);
+    }
+
     float3 sum = 0.0;
     float total = 0.0;
-    // The four around the pixel usually do. Otherwise look one further.
-    for (int ring = 0; ring < 2 && total == 0.0; ring++) {
-        for (int y = -ring; y <= 1 + ring; y++) {
-            for (int x = -ring; x <= 1 + ring; x++) {
-                int2 tap = corner + int2(x, y);
-                float2 distance = abs(float2(x, y) - f);
-                float weight = ring == 0 ? (1.0 - distance.x) * (1.0 - distance.y)
-                                         : 1.0 / (1.0 + dot(distance, distance));
-                if (weight <= 0.0 || any(tap < 0) || any(tap >= size)) continue;
-                Surface other = unpack_surface(surfaces.read(uint2(tap)).xy);
-                // Plants also take the light of the ground around them.
-                bool matches = other.face == surface.face || (is_plant && other.face == UP_FACE);
-                if (other.material == 0 || !matches) continue;
-                float3 place = surface_position(
-                    frame.camera, pixel_uv(uint2(tap) * frame.light_step, frame), other.t);
-                if (abs(dot(place - position, n)) > tolerance) continue;
-                sum += light.read(uint2(tap)).rgb * weight;
-                total += weight;
-            }
-        }
-    }
-    if (total > 0.0) return sum / total;
     // A detail too small for the half resolution, like the side of a distant step. Use what lies
     // right next to it, whichever way it faces, made darker or brighter like the cache says.
     float4 cached = 0.0;
+    float3 n = face_normal(surface.face);
     float open = 1.0;
     if (frame.mode != MODE_SIMPLE) {
-        uint seed = hash(int3(position * 64.0)) + frame.index;
+        // The same one in every frame, or the light would flicker.
+        uint seed = hash(int3(position * 64.0));
         cached = cached_light(cache, world, surface.level, position, surface.face, open, seed);
     }
-    float facing = sunlight_share(n, frame);
     if (any(cached.rgb > 0.0)) {
-        return cached.rgb * mix(NEAR_SHADE, 1.0, open) +
-               frame.light.sunlight.rgb * facing * (frame.shadows ? cached.w : 1.0);
+        return cached.rgb * mix(NEAR_SHADE, 1.0, open);
     }
     for (int i = 0; i < 4; i++) {
         uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
         float3 place = surface_position(frame.camera, pixel_uv(tap * frame.light_step, frame),
                                         unpack_surface(surfaces.read(tap).xy).t);
         if (distance(place, position) > 4.0 * float(1 << surface.level)) continue;
-        sum += light.read(tap).rgb;
+        sum += float3(light.read(tap).rgb);
         total += 1.0;
     }
     return total > 0.0 ? sum / total * 0.7 : ambient(n, frame.light) * 0.5;
@@ -104,8 +109,9 @@ kernel void
 compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
         const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
         device Patch *patches [[buffer(4)]], const device uchar *cloud_pattern [[buffer(5)]],
-        const device packed_uint2 *water_map [[buffer(6)]], constant Frame &frame [[buffer(7)]],
-        texture2d<float, access::read> light [[texture(0)]],
+        const device packed_uint2 *water_map [[buffer(6)]],
+        const device SunField *sun_fields [[buffer(7)]], constant Frame &frame [[buffer(8)]],
+        texture2d<half, access::read> light [[texture(0)]],
         texture2d<uint, access::read> surfaces [[texture(1)]],
         texture2d<uint, access::read> half_surfaces [[texture(2)]],
         texture2d<float, access::read> images [[texture(3)]],
@@ -114,7 +120,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         texture2d<float, access::write> motions [[texture(6)]],
         texture2d<float, access::write> reactive [[texture(7)]],
         texture2d<float, access::sample> wave_picture [[texture(8)]],
-        uint2 at [[thread_position_in_grid]]) {
+        texture2d<uint, access::read> sun [[texture(9)]], uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
     constant Light &sky_light = frame.light;
@@ -131,14 +137,15 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     } else {
         t = surface.t;
         bool is_water = surface.material == WATER && surface.face == UP_FACE;
-        if (is_water) {
-            // Its surface is flat, so even a guess can be made exact.
-            float flat = -(frame.camera.position.y + float(frame.base.y)) / d.y;
-            if (abs(flat - t) < 0.25 * t) t = flat;
-        }
         float3 position = frame.camera.position.xyz + d * t;
         float3 n = face_normal(surface.face);
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
+        if (frame.mode != MODE_REFERENCE) {
+            float facing = sunlight_share(n, frame);
+            // The sides of blades catch light from a low sun, too.
+            if (surface.face == PLANT_FACE && frame.shadows) facing = mix(facing, 1.0, 0.2);
+            color += sky_light.sunlight.rgb * (facing * sun_share(sun_fields, sun.read(at).x));
+        }
         float3 arriving = color;
         float3 seen = float3(0.0);
         float mirrors = materials[surface.material].reflectance;
@@ -176,13 +183,14 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     bool moves =
         cloud.a > 0.0 || surface.material == 0 ||
         ((surface.face == PLANT_FACE || surface.material == WATER || frame.water.x > 0.0) &&
-         frame.wind.z > 0.0) ||
-        light.read(at / frame.light_step).w < 0.0;
-    // The same for MetalFX, which trusts the past less there.
-    reactive.write(float4(moves && surface.material != 0 ? 0.4 : 0.0), at);
-    bool is_guess = surfaces.read(at).y & GUESSED;
-    colors.write(float4(min(color, 100.0), (moves ? 0.0 : 1.0) + (is_guess ? 2.0 : 0.0)), at);
+         frame.wind.z > 0.0);
+    color = min(color, 100.0);
+    if (frame.air.z == 1.0) color = tone_down(color);
+    colors.write(float4(color, moves ? 0.0 : 1.0), at);
     depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);
+    if (frame.air.z != 2.0) return;
+    // MetalFX trusts the past less where things move.
+    reactive.write(float4(moves && surface.material != 0 ? 0.4 : 0.0), at);
     float2 here = float2(at) + 0.5 + frame.jitter.xy;
     float2 before = project(frame.previous, frame.camera.position.xyz + d * t) * float2(frame.size);
     motions.write(float4(before - here, 0.0, 0.0), at);
