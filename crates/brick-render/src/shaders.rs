@@ -48,6 +48,11 @@ pub struct Pipelines {
     pub bloom_down: Pipeline,
     pub bloom_up: Pipeline,
     pub polish: Pipeline,
+    pub shore_land: Pipeline,
+    pub shore_rows: Pipeline,
+    pub water_columns: Pipeline,
+    pub pack_tops: Pipeline,
+    pub find_waves: Pipeline,
 }
 
 impl Pipelines {
@@ -67,6 +72,11 @@ impl Pipelines {
             bloom_down: library.pipeline("bloom_down")?,
             bloom_up: library.pipeline("bloom_up")?,
             polish: library.pipeline("polish")?,
+            shore_land: library.pipeline("shore_land")?,
+            shore_rows: library.pipeline("shore_rows")?,
+            water_columns: library.pipeline("water_columns")?,
+            pack_tops: library.pipeline("pack_tops")?,
+            find_waves: library.pipeline("find_waves")?,
         })
     }
 }

@@ -256,11 +256,23 @@ fn render_to_file(
             }
             ui.render(&mut commands, &output);
         }
-        for (i, (name, ms)) in commands.times().iter().enumerate() {
-            if i == passes.len() {
-                passes.push((name.clone(), FrameStats::default()));
-            }
-            passes[i].1.push(*ms);
+        // By name and how often it came before in this frame, as some steps do not run in every
+        // frame.
+        let times = commands.times();
+        for (i, (name, ms)) in times.iter().enumerate() {
+            let nth = times[..i].iter().filter(|(other, _)| other == name).count();
+            let mut same = passes
+                .iter()
+                .enumerate()
+                .filter(|(_, (other, _))| other == name);
+            let index = match same.nth(nth) {
+                Some((index, _)) => index,
+                None => {
+                    passes.push((name.clone(), FrameStats::default()));
+                    passes.len() - 1
+                }
+            };
+            passes[index].1.push(*ms);
         }
         let ms = commands.commit().wait()?;
         gpu.push(ms);

@@ -39,6 +39,10 @@ const PATCH_BYTES: usize = 32;
 const PATCH_SUM_BYTES: usize = 24;
 /// Shaders count positions from a point that moves in steps of this many voxels.
 const BASE_STEP: i32 = 256;
+/// Voxels along each edge of the map of waves around the camera. Same as in `shaders/water.metal`.
+const WATER_MAP_SIDE: usize = 768;
+/// Tops of waves are packed in blocks of this many columns squared. As in `shaders/water.metal`.
+const TOP_BLOCK: usize = 4;
 /// How far the finest voxels reach at full quality, in voxels. Rings must be filled this far.
 const LOD_DISTANCE: f32 = 630.0;
 /// Voxels per pixel of the screen, up to which the finest ones are shown.
@@ -173,6 +177,8 @@ struct Targets {
     depth: [Texture; 2],
     motion: Texture,
     reactive: Texture,
+    /// Where pixels of water meet waves. See `shaders/water.metal`.
+    wave_hits: Texture,
     /// As big as the screen. Our own upscaler needs the last one for the next.
     upscaled: [Texture; 2],
     surfaces: Texture,
@@ -214,6 +220,7 @@ impl Targets {
             depth: [(); 2].map(|_| texture(Format::R32Float, size)),
             motion: texture(Format::Rg16Float, size),
             reactive: texture(Format::R8, size),
+            wave_hits: texture(Format::R32Float, size),
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
             light: texture(Format::Rgba16Float, half),
@@ -260,6 +267,17 @@ pub struct Renderer {
     /// See [`waves::picture`].
     wave_picture: Texture,
     wave_height: f32,
+    /// Around the camera: how far it is to land along x, and then the waves and shores of
+    /// `shaders/water.metal`.
+    shore_land: Texture,
+    shore_rows: Texture,
+    water_columns: Texture,
+    wave_tops: Texture,
+    /// The highest top of each block.
+    wave_highest: Texture,
+    /// Whether the last frames saw water near enough for waves, one number each for even and odd
+    /// ones. Without it, the map of waves is not made.
+    water_seen: Buffer,
     /// Models of plants. See `shaders/plants.metal`.
     plants: Buffer,
     targets: Option<Targets>,
@@ -291,6 +309,20 @@ impl Renderer {
             cloud_pattern: device.new_buffer(&clouds::pattern()),
             wave_picture: device.new_picture(&wave_picture),
             wave_height,
+            water_seen: device.new_zeroed_buffer(2 * size_of::<u32>()),
+            shore_land: device.new_texture(Format::R8, WATER_MAP_SIDE, WATER_MAP_SIDE),
+            shore_rows: device.new_texture(Format::R8, WATER_MAP_SIDE, WATER_MAP_SIDE),
+            water_columns: device.new_texture(Format::Rgba16Float, WATER_MAP_SIDE, WATER_MAP_SIDE),
+            wave_tops: device.new_texture(
+                Format::Rg32Uint,
+                WATER_MAP_SIDE / TOP_BLOCK,
+                WATER_MAP_SIDE / TOP_BLOCK,
+            ),
+            wave_highest: device.new_texture(
+                Format::R8,
+                WATER_MAP_SIDE / TOP_BLOCK,
+                WATER_MAP_SIDE / TOP_BLOCK,
+            ),
             targets: None,
             previous: None,
             previous_light: None,
@@ -444,6 +476,10 @@ impl Renderer {
             && !is_still
             && scale >= GUESS_SCALE;
         let submerged = self.rings.find(camera.voxel()) == Some(materials::WATER);
+        // What the frame two before marks for this one, or the last one if it is done.
+        let slot = self.index as usize % 2;
+        let has_waves = (0..2).any(|i| self.water_seen.read_at::<u32>(i) != 0);
+        self.water_seen.write(slot, &[0u32]);
         let wind = self.wind.of(config);
         let waves = Waves::new(
             [wind[0], wind[1]],
@@ -497,7 +533,7 @@ impl Renderer {
                 // Waves wash up the shore every few seconds.
                 (self.wind.drift * 0.9).rem_euclid(std::f64::consts::TAU) as f32,
                 foam(self.wind.over_water(config)),
-                0.0,
+                f32::from(u8::from(has_waves)),
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
@@ -520,6 +556,12 @@ impl Renderer {
             cloud_pattern,
             wave_picture,
             plants,
+            shore_land,
+            shore_rows,
+            water_columns,
+            wave_tops,
+            wave_highest,
+            water_seen,
             ..
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
@@ -614,6 +656,49 @@ impl Renderer {
                 },
             );
         }
+        if has_waves {
+            let water_map = (WATER_MAP_SIDE, WATER_MAP_SIDE);
+            commands.dispatch(
+                &pipelines.shore_land,
+                water_map,
+                &[cells, bricks],
+                &[shore_land],
+                &frame,
+            );
+            commands.dispatch(
+                &pipelines.shore_rows,
+                water_map,
+                &[],
+                &[shore_land, shore_rows],
+                &0u32,
+            );
+            commands.dispatch(
+                &pipelines.water_columns,
+                water_map,
+                &[water],
+                &[shore_rows, wave_picture, water_columns],
+                &frame,
+            );
+            commands.dispatch(
+                &pipelines.pack_tops,
+                (WATER_MAP_SIDE / TOP_BLOCK, WATER_MAP_SIDE / TOP_BLOCK),
+                &[],
+                &[water_columns, wave_tops, wave_highest],
+                &0u32,
+            );
+            commands.dispatch(
+                &pipelines.find_waves,
+                size,
+                &[],
+                &[
+                    &targets.surfaces,
+                    wave_tops,
+                    wave_highest,
+                    &targets.wave_hits,
+                ],
+                &frame,
+            );
+        }
         commands.dispatch(
             &pipelines.compose,
             size,
@@ -625,6 +710,7 @@ impl Renderer {
                 &cache.patches,
                 cloud_pattern,
                 water,
+                water_seen,
             ],
             &[
                 &targets.blur[blurs % 2],
@@ -636,6 +722,8 @@ impl Renderer {
                 &targets.motion,
                 &targets.reactive,
                 wave_picture,
+                water_columns,
+                &targets.wave_hits,
             ],
             &frame,
         );
