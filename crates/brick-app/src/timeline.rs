@@ -3,7 +3,12 @@
 
 use brick_core::trace::{self, Lane, Span};
 use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
-use std::time::{Duration, Instant};
+use std::fmt::Write as _;
+use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+/// Where the last export was written, shown until the next one.
 
 /// How much time the timeline shows, up to now.
 const WINDOW: Duration = Duration::from_millis(2000);
@@ -15,6 +20,7 @@ const LISTED: usize = 14;
 /// Bars shorter than this get no text.
 const LABELED: f32 = 56.0;
 const GPU: Color = [0.56, 0.80, 1.0, 1.0];
+static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
 fn color(lane: Lane) -> Color {
     match lane {
@@ -35,10 +41,63 @@ fn name_of(span: &Span) -> String {
     }
 }
 
+/// The spans as semicolon-separated lines, with decimal commas for a German spreadsheet. Times are
+/// in milliseconds, counted from `now`.
+fn csv(now: Instant, spans: &[Span]) -> String {
+    let mut text = String::from("Spur;Vorgang;Ring;Beginn vor Export (ms);Dauer (ms)\n");
+    for span in spans {
+        let level = span.level.map_or(String::new(), |l| l.to_string());
+        let ago = now.saturating_duration_since(span.start).as_secs_f64() * 1000.0;
+        let duration = span.end.duration_since(span.start).as_secs_f64() * 1000.0;
+        let _ = writeln!(
+            text,
+            "{};{};{};{:.2};{:.2}",
+            span.lane.name(),
+            span.name,
+            level,
+            ago,
+            duration
+        );
+    }
+    text.replace('.', ",")
+}
+
+/// Writes every span that is kept as a CSV file on the desktop.
+fn export(now: Instant) -> std::io::Result<PathBuf> {
+    let since = now.checked_sub(trace::KEEP).unwrap_or(now);
+    let text = csv(now, &trace::spans_since(since));
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let folder = std::env::var_os("HOME")
+        .map(|home| PathBuf::from(home).join("Desktop"))
+        .filter(|desktop| desktop.is_dir())
+        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let path = folder.join(format!("brickstorm-ablauf-{seconds}.csv"));
+    std::fs::write(&path, text)?;
+    Ok(path)
+}
+
 pub fn show(ui: &mut Ui) {
     let now = Instant::now();
     let earliest = now.checked_sub(WINDOW).unwrap_or(now);
     let spans = trace::spans_since(earliest);
+
+    if ui.button("Bericht als CSV speichern") {
+        let result = match export(now) {
+            Ok(path) => format!("{}", path.display()),
+            Err(error) => format!("Fehler: {error}"),
+        };
+        *LAST_EXPORT.lock().unwrap_or_else(PoisonError::into_inner) = Some(result);
+    }
+    if let Some(last) = LAST_EXPORT
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+    {
+        ui.line("Zuletzt gespeichert", &last);
+    }
 
     let area = ui.reserve(LANE_HEIGHT * Lane::ALL.len() as f32 + 6.0);
     let bars = Rect::new(area.x + LABEL, area.y, area.width - LABEL, area.height);
@@ -103,5 +162,33 @@ pub fn show(ui: &mut Ui) {
             ms(span.end.duration_since(span.start))
         );
         ui.line(&left, &right);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn export_lists_each_span_with_its_timing() {
+        let now = Instant::now();
+        let span = Span {
+            lane: Lane::Generation,
+            name: "Füllen",
+            level: Some(3),
+            start: now - Duration::from_millis(40),
+            end: now - Duration::from_millis(10),
+        };
+        let text = csv(now, &[span]);
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some("Spur;Vorgang;Ring;Beginn vor Export (ms);Dauer (ms)")
+        );
+        let row = lines.next().unwrap();
+        assert!(
+            row.starts_with("Welt erzeugen;Füllen;3;40,00;30,00"),
+            "{row}"
+        );
     }
 }

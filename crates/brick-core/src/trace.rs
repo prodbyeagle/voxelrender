@@ -8,7 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How long finished spans are kept.
-const KEEP: Duration = Duration::from_secs(10);
+pub const KEEP: Duration = Duration::from_secs(10);
 
 /// Where work happens.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
