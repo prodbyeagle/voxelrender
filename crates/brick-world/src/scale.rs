@@ -18,15 +18,22 @@ impl Scale {
     /// Sizes in the generator are written down in steps of 5 cm. This many parts are one step.
     const STEP: i32 = 4;
 
-    /// Rounds to a multiple of 2.5 cm, from 5 to 20 cm.
+    /// Rounds to a multiple of 1.25 cm, from 1.25 to 20 cm. Plants need a multiple of 2.5 cm, and
+    /// at least 5 cm.
     pub fn from_centimeters(size: f32) -> Self {
-        let parts = (size / 2.5).round() as i32 * 2;
+        let parts = (size / (Self::PART_METERS * 100.0)).round() as i32;
         Self {
-            parts: parts.clamp(4, 16),
+            parts: parts.clamp(1, 16),
         }
     }
 
-    /// Tiny voxels along the edge of a voxel. Always even.
+    /// Whether plants fit into voxels of this size. Their models are only placed on a grid of
+    /// 2.5 cm, and have no more than 16 layers.
+    pub fn has_plants(self) -> bool {
+        self.parts >= 4 && self.parts % 2 == 0
+    }
+
+    /// Tiny voxels along the edge of a voxel. Even wherever there are plants.
     pub fn parts(self) -> i32 {
         self.parts
     }
@@ -60,7 +67,9 @@ mod tests {
 
     #[test]
     fn sizes_stay_the_same_in_meters() {
-        for centimeters in [5.0, 7.5, 10.0, 12.5, 15.0, 17.5, 20.0] {
+        for centimeters in [
+            1.25, 2.5, 3.75, 5.0, 6.25, 7.5, 10.0, 12.5, 15.0, 17.5, 20.0,
+        ] {
             let scale = Scale::from_centimeters(centimeters);
             assert!((scale.meters() * 100.0 - centimeters).abs() < 1e-4);
             let wide = scale.size(96) as f32 * scale.meters();
