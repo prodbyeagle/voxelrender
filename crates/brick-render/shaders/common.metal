@@ -73,6 +73,9 @@ struct Frame {
     uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world.
     uint light_step; // Light is found for every so many pixels along each axis.
     uint sun_moves;  // 1 while the sun does.
+    uint
+        show_all_levels; // 1 to draw every level of detail in full, without distance-based choices.
+    uint spare[3];
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.

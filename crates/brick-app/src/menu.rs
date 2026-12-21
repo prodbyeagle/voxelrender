@@ -90,6 +90,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "antialiasing",
             "lod",
             "view",
+            "lod_off",
             "vsync",
             "max_fps",
         ],

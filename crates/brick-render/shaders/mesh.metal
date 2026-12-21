@@ -421,8 +421,11 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
         // Each ring shows what lies between two distances.
         float3 nearest = max(abs(middle) - 4.0 * scale, 0.0);
         float3 furthest = abs(middle) + 4.0 * scale;
-        if (ring.low.w != 2.0 && length(nearest) > frame.lod_distance * scale) return;
-        if (level > 0 && frame.rings[level - 1].low.w != 0.0 &&
+        // With every level drawn in full, nothing is left out by distance.
+        bool all_levels = frame.show_all_levels != 0;
+        if (!all_levels && ring.low.w != 2.0 && length(nearest) > frame.lod_distance * scale)
+            return;
+        if (!all_levels && level > 0 && frame.rings[level - 1].low.w != 0.0 &&
             length(furthest) < frame.lod_distance * scale * 0.5) {
             // Unless the finer ring is not filled up to here.
             constant Ring &finer = frame.rings[level - 1];

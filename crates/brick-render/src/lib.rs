@@ -118,6 +118,9 @@ struct Frame {
     is_still: u32,
     light_step: u32,
     sun_moves: u32,
+    /// 1 to draw every level of detail in full, without distance-based choices.
+    show_all_levels: u32,
+    spare: [u32; 3],
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -553,7 +556,11 @@ impl Renderer {
             },
             mode: lighting as u32,
             shadows: u32::from(config.shadows > 0.0),
-            lod_distance: (LOD_DISTANCE * config.lod).min(finest),
+            lod_distance: if config.lod_off > 0.0 {
+                f32::INFINITY
+            } else {
+                (LOD_DISTANCE * config.lod).min(finest)
+            },
             cache_history: if light_changes {
                 CACHE_HISTORY_CHANGING
             } else {
@@ -563,6 +570,8 @@ impl Renderer {
             is_still: u32::from(is_still),
             light_step: targets.light_step as u32,
             sun_moves: u32::from(sun_moves),
+            show_all_levels: u32::from(config.lod_off > 0.0),
+            spare: [0; 3],
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),

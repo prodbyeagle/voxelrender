@@ -1,6 +1,6 @@
 [package]
 name = "brick-core"
-version = "26.12.5"
+version = "26.12.6"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true

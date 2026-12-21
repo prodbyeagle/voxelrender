@@ -131,6 +131,9 @@ settings! {
     view = 10.0, "Sichtweite", 4.0..10.0 / 1.0, None, &[
         "", "", "", "", "200 m", "400 m", "800 m", "1,6 km", "3,3 km", "6,5 km", "13 km",
     ];
+    /// Draws every ring of detail in full, instead of only the part that its distance calls for.
+    /// Sichtweite still sets how far the rings reach. Far more is drawn, so it is slow.
+    lod_off = 0.0, "LODs aus", 0.0..1.0 / 1.0, None, SWITCH;
     /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
     debug_view = 0.0, "Ansicht", 0.0..5.0 / 1.0, None, &[
         "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand",
