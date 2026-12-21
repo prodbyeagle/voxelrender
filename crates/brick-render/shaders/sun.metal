@@ -16,7 +16,12 @@ constant uint SUN_START = 2;        // Rays at once for fields that nothing is k
 constant uint SUN_PACE = 4;         // Frames between two rays of a field while the sun moves.
 constant float SUN_COARSEN = 160.0; // See `trace`.
 constant uint SUN_BUSY = 300000;    // Rays that a frame has time for.
-constant float SUN_FIELD = 2.0;     // Width of the finest fields, in tiny voxels of plants.
+// Frames between two notes of when a field was seen. A note in every frame costs more than finding
+// the fields, as every visible field writes to the table.
+constant uint SUN_SEEN_EVERY = 4;
+// Fields seen this many frames ago may still be in view, and are not replaced.
+constant uint SUN_IN_VIEW = SUN_SEEN_EVERY + 1;
+constant float SUN_FIELD = 2.0; // Width of the finest fields, in tiny voxels of plants.
 // What pixels have instead of a slot in the table.
 constant uint SUN_DARK = 0xFFFFFFFF;
 constant uint SUN_LIT = 0xFFFFFFFE;
@@ -106,7 +111,7 @@ static uint find_sun_field(device SunField *fields, SunSpot spot, uint now) {
             }
         }
         // All of them are in view.
-        if (best_age < 3) return SUN_DARK;
+        if (best_age < SUN_IN_VIEW) return SUN_DARK;
         device SunField &field = fields[best];
         if (atomic_compare_exchange_weak_explicit(&field.key, &best_key, spot.key,
                                                   memory_order_relaxed, memory_order_relaxed)) {
@@ -149,7 +154,8 @@ kernel void find_sun(device SunField *fields [[buffer(0)]], device SunWork &work
     sun.write(uint4(slot), at);
     if (slot != SUN_DARK) {
         device SunField &field = fields[slot];
-        if (atomic_load_explicit(&field.seen, memory_order_relaxed) != frame.index) {
+        uint seen = atomic_load_explicit(&field.seen, memory_order_relaxed);
+        if (frame.index - seen >= SUN_SEEN_EVERY) {
             atomic_store_explicit(&field.seen, frame.index, memory_order_relaxed);
         }
         uint known = atomic_load_explicit(&field.known, memory_order_relaxed);

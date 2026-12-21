@@ -67,6 +67,9 @@ const BLOOM_LEVELS: usize = 5;
 const BLOOM_SHARE: f32 = 0.1;
 /// Frames without any change after which the image only gets more exact.
 const STILL_FRAMES: u32 = 16;
+/// Frames without any change after which the light cache is close enough to the truth that a
+/// quarter of its paths keep it there.
+const RESTED_FRAMES: u32 = 240;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
 /// Frames after which all that is known about sunlight is about the current sun. At least
@@ -651,7 +654,10 @@ impl Renderer {
                 .build(commands, pipelines, &self.rings, step, spacing);
         }
 
-        let share = (self.pace * 60.0).clamp(FEWEST_PATHS, 1.0).sqrt();
+        let rested = rests && self.unchanged >= RESTED_FRAMES;
+        // Halves paths along both axes.
+        let share =
+            (self.pace * 60.0).clamp(FEWEST_PATHS, 1.0).sqrt() * if rested { 0.5 } else { 1.0 };
         let paths = |count: usize| (count as f32 * share).round() as usize;
         let cache_paths = (paths(CACHE_PATHS.0), paths(CACHE_PATHS.1));
 
