@@ -45,7 +45,7 @@ dependencies = [
 
 [[package]]
 name = "brick-gpu"
-version = "26.12.7"
+version = "26.12.8"
 dependencies = [
  "brick-core",
  "brick-sys",

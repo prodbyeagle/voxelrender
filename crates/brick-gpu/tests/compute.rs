@@ -57,7 +57,11 @@ fn compile_errors_are_reported() {
 fn timed_commands_measure_each_step() {
     let _pool = AutoreleasePool::new();
     let device = Device::system_default().expect("no Metal device");
-    let mut timer = Timer::new(&device).expect("no GPU timestamps");
+    // Some GPUs, such as the virtual ones of CI runners, take no timestamps between encoders.
+    let Some(mut timer) = Timer::new(&device) else {
+        eprintln!("skipped: this GPU takes no timestamps between encoders");
+        return;
+    };
     let library = device.compile(SOURCE, Math::Safe).unwrap();
     let spin = library.pipeline("spin").unwrap();
     let threads = 1 << 16;
