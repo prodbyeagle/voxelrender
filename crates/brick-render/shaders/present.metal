@@ -120,7 +120,10 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         texture2d<float, access::write> motions [[texture(6)]],
         texture2d<float, access::write> reactive [[texture(7)]],
         texture2d<float, access::sample> wave_picture [[texture(8)]],
-        texture2d<uint, access::read> sun [[texture(9)]], uint2 at [[thread_position_in_grid]]) {
+        texture2d<uint, access::read> sun [[texture(9)]],
+        texture2d<float, access::read> water_columns [[texture(10)]],
+        texture2d<float, access::read> wave_hits [[texture(11)]],
+        uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
     constant Light &sky_light = frame.light;
@@ -128,6 +131,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     Surface surface = unpack_surface(surfaces.read(at).xy);
     float3 color;
     float t = 1e7;
+    float3 n = face_normal(surface.face);
     if (surface.material == 0) {
         color = visible_sky(d, frame) + sun_disk(d, frame);
         // Looking up, fog ends soon. Towards the horizon, it hides the sky.
@@ -137,8 +141,10 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     } else {
         t = surface.t;
         bool is_water = surface.material == WATER && surface.face == UP_FACE;
+        if (is_water) {
+            t = water_distance(frame, d, t);
+        }
         float3 position = frame.camera.position.xyz + d * t;
-        float3 n = face_normal(surface.face);
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
         if (frame.mode != MODE_REFERENCE) {
             float facing = sunlight_share(n, frame);
@@ -151,6 +157,8 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         float mirrors = materials[surface.material].reflectance;
         if (is_water) {
             color = water_surface(world, materials, water_map, frame, images, wave_picture,
+                                  water_columns,
+                                  frame.water.w > 0.0 ? unpack_hit(wave_hits.read(at).r) : 0.0,
                                   position, d, t, surface.level, pixel_uv(at, frame), arriving);
         } else {
             int3 voxel = int3(floor(voxel_position(world, surface.level, position, n)));
@@ -178,7 +186,8 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     }
     float4 cloud = clouds(frame.camera.position.xyz, d, t, frame, cloud_pattern);
     color = mix(color, cloud.rgb, cloud.a);
-    if (frame.water.x > 0.0) color = under_water(water_map, frame, color, wave_picture, d, t, at);
+    if (frame.water.x > 0.0)
+        color = under_water(water_map, frame, color, wave_picture, d, n, t, at);
     // Tells the upscaler where things move on their own.
     bool moves =
         cloud.a > 0.0 || surface.material == 0 ||
