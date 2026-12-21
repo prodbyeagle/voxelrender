@@ -113,11 +113,14 @@ In this order:
 - **Waves:** one picture of 256² pixels, made of 220 waves when the game starts. The shader lays it over itself at four sizes, each drifting another way, and once more, much wider, for gusts. Foam and the lines of light on the bed come from the same picture. Twelve waves worked out per pixel looked like rows from above, and cost twice as much.
 - **Wind:** makes waves higher, and only a little faster. A breeze is the normal state. Even at 30 m/s in a storm, they roll instead of racing. Without wind, water stands still.
 - **Color map:** every ring comes with a map of 49² points that holds color, clarity, depth, room for waves and glow. It takes 2 to 3 ms on a background thread. `water`, `clarity` and `water_glow` in `assets/biomes.cfg` set them, and they blend between biomes. Out at sea, all water turns blue.
-- **Surface:** it stays flat for rays. Waves only bend what each pixel shows, so nothing else in the tracer had to change. What is mirrored is traced at the resolution of the light, and waves shift where a pixel looks it up.
+- **Surface:** it stays flat for rays of the tracer, so nothing else there had to change. What is mirrored is traced at the resolution of the light, and the long waves bend where a pixel looks it up.
+- **Waves as columns:** within 28 m, waves are columns one voxel wide whose tops sink below the still surface in steps of half a voxel, so that they move as terraces. They are higher than real ones: 1.5 voxels in a breeze, up to 5 in a storm. Each frame, a map of 768² voxels around the camera holds every column's top, how near it is to a crest, and how far it is to land. A separate pass then follows each pixel's ray down to the first top or side it hits, skipping 4×4 blocks it stays above. Inside `compose`, the same loop made the whole shader slower. Without water near the camera in the last frames, neither the map nor the pass is made.
+- **Style:** blocks, not a photo. Tops are flat and mirror, sides are a little darker, the sun lights up single squares, and water mirrors half of what real water would. Shading comes from the columns, not from patterns on top, so that open water does not show the repeating picture from afar. The lines of light on the bed come in three shades and fill whole sides of voxels, from above and from within the water.
+- **Foam:** a seam along the shore that waves push up and pull back every few seconds, broken up at its edge, and caps on crests in strong wind. Waves sink to nothing within 4 voxels of land.
 - **Bed:** it is a height field, so a ray needs one look per layer of voxels. Where the map says that it is too deep to see, there is no ray.
-- **From below:** a round window to the sky, and shafts of light. Rays go through water while the camera is in it.
+- **From below:** a round window to the sky with a blocky rim, and shafts of light. Rays go through water while the camera is in it.
 
-**Cost:** nothing without water in view. Budget: 1.5 ms at 2560×1440 and 100 %. Measured: 1.0 ms at a lake (9.0 to 10.0) and 0.75 at sea (5.8 to 6.5). Measure with nothing else on the GPU: a benchmark running next to it doubles all numbers.
+**Cost:** nothing without water in view. Budget: 1.5 ms at 2560×1440 and 100 %. Measured: 1.3 ms at a lake and at sea; before the columns, 1.0 and 0.75. Of that, the map takes 0.2 ms and following rays to columns 0.35 ms at sea, 0.5 ms in strong wind. Measure with nothing else on the GPU: a benchmark running next to it doubles all numbers.
 
 #### Plants
 
