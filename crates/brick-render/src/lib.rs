@@ -275,9 +275,6 @@ pub struct Renderer {
     wave_tops: Texture,
     /// The highest top of each block.
     wave_highest: Texture,
-    /// Whether the last frames saw water near enough for waves, one number each for even and odd
-    /// ones. Without it, the map of waves is not made.
-    water_seen: Buffer,
     /// Models of plants. See `shaders/plants.metal`.
     plants: Buffer,
     targets: Option<Targets>,
@@ -309,7 +306,6 @@ impl Renderer {
             cloud_pattern: device.new_buffer(&clouds::pattern()),
             wave_picture: device.new_picture(&wave_picture),
             wave_height,
-            water_seen: device.new_zeroed_buffer(2 * size_of::<u32>()),
             shore_land: device.new_texture(Format::R8, WATER_MAP_SIDE, WATER_MAP_SIDE),
             shore_rows: device.new_texture(Format::R8, WATER_MAP_SIDE, WATER_MAP_SIDE),
             water_columns: device.new_texture(Format::Rgba16Float, WATER_MAP_SIDE, WATER_MAP_SIDE),
@@ -476,10 +472,6 @@ impl Renderer {
             && !is_still
             && scale >= GUESS_SCALE;
         let submerged = self.rings.find(camera.voxel()) == Some(materials::WATER);
-        // What the frame two before marks for this one, or the last one if it is done.
-        let slot = self.index as usize % 2;
-        let has_waves = (0..2).any(|i| self.water_seen.read_at::<u32>(i) != 0);
-        self.water_seen.write(slot, &[0u32]);
         let wind = self.wind.of(config);
         let waves = Waves::new(
             [wind[0], wind[1]],
@@ -533,7 +525,8 @@ impl Renderer {
                 // Waves wash up the shore every few seconds.
                 (self.wind.drift * 0.9).rem_euclid(std::f64::consts::TAU) as f32,
                 foam(self.wind.over_water(config)),
-                f32::from(u8::from(has_waves)),
+                // The map of waves is made in every frame, so it is never stale.
+                1.0,
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
@@ -561,7 +554,6 @@ impl Renderer {
             water_columns,
             wave_tops,
             wave_highest,
-            water_seen,
             ..
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
@@ -656,7 +648,7 @@ impl Renderer {
                 },
             );
         }
-        if has_waves {
+        {
             let water_map = (WATER_MAP_SIDE, WATER_MAP_SIDE);
             commands.dispatch(
                 &pipelines.shore_land,
@@ -710,7 +702,6 @@ impl Renderer {
                 &cache.patches,
                 cloud_pattern,
                 water,
-                water_seen,
             ],
             &[
                 &targets.blur[blurs % 2],

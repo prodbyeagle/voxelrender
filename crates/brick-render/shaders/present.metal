@@ -92,8 +92,8 @@ kernel void
 compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
         const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
         device Patch *patches [[buffer(4)]], const device uchar *cloud_pattern [[buffer(5)]],
-        const device packed_uint2 *water_map [[buffer(6)]], device uint *water_seen [[buffer(7)]],
-        constant Frame &frame [[buffer(8)]], texture2d<float, access::read> light [[texture(0)]],
+        const device packed_uint2 *water_map [[buffer(6)]], constant Frame &frame [[buffer(7)]],
+        texture2d<float, access::read> light [[texture(0)]],
         texture2d<uint, access::read> surfaces [[texture(1)]],
         texture2d<uint, access::read> half_surfaces [[texture(2)]],
         texture2d<float, access::read> images [[texture(3)]],
@@ -126,10 +126,6 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
             t = water_distance(frame, d, t);
         }
         float3 position = frame.camera.position.xyz + d * t;
-        // Tells the next frames whether there is water near enough for waves.
-        if (is_water && all(abs(position.xz - frame.camera.position.xz) < WATER_MAP_SIDE / 2)) {
-            water_seen[frame.index & 1] = 1;
-        }
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
         float3 arriving = color;
         float mirrors = materials[surface.material].reflectance;
