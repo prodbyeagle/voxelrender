@@ -60,7 +60,7 @@ dependencies = [
 
 [[package]]
 name = "brick-render"
-version = "26.12.16"
+version = "26.12.17"
 dependencies = [
  "brick-core",
  "brick-gen",

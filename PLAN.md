@@ -46,7 +46,7 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 **What we know**
 
 - **Rectangles beat rays** for what the camera sees. Exact rays for every pixel took about 7 ms in a forest without plants. Drawing it takes 1.4, once everything hidden is left out. Rays are still right for shadows and bounced light.
-- **One ray per thing, not per pixel.** Sunlight belongs to fields of 2.5 cm on surfaces. Pixels of the same field share one ray, and fields keep their answer between frames. That cut the rays towards the sun to a fifth of their time.
+- **One ray per thing, not per pixel.** Sunlight belongs to the sides of voxels. Pixels of the same side share one ray, and sides keep their answer between frames. That cut the rays towards the sun to a fifth of their time.
 - **What belongs to the world is stored in the world.** Shadows that were carried along from pixel to pixel got dragged over the ground by slow movement.
 - **Collect work before doing it.** Rays that only a few pixels of a tile need leave all others waiting. A list of them for the whole image does not.
 - What is behind the camera is not drawn. It stays in memory, for turning around and for the shadows it casts into view.
@@ -186,12 +186,14 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 - **Voxels** are 7.5 cm wide, or from 5 to 20 cm by a setting. The generator counts in steps of 5 cm, and `Scale` in `brick-world` turns those into voxels. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
 - **Up to ten rings of detail** surround the viewer, each twice as wide and half as fine as the last. Nine of them reach 14 km. The finest voxels are shown up to 47 m away. New versions are copied to the GPU over several frames, so that no frame is late. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
 - **Rectangles:** when a ring arrives, the GPU covers everything that shows with rectangles, a cluster of them for each cell. It takes over what the last version of the ring had, spread over 16 frames. In every frame it picks the clusters in view, leaves out those that were hidden in the last image, draws the rest, and then looks at the hidden ones again. Each ring shows what lies between two distances. See `shaders/mesh.metal`.
-- **Sunlight** is found for fields of 2.5 cm, or larger ones where those are smaller than a pixel, see `shaders/sun.metal`. Each aims the same 32 rays at the sun and remembers them in a table of the world, so shadows only change when the sun or the world does. All fields use the same directions: random ones made neighbors differ, which showed as dots when the sun was low. Plants cast the shadow they have without wind. Bounced light has a quarter of the resolution along each axis, and is smoothed.
+- **Sunlight** is found once for each side of a voxel, see `shaders/sun.metal`, so shadows have the same grid as colors. Each side aims 32 rays at the sun, spread over the side and over the sun, and is as bright as the share that arrives. It remembers them in a table of the world, so shadows only change when the sun or the world does. While the sun moves, only the newest rays count, up to 8. All sides use the same directions: random ones made neighbors differ, which showed as dots when the sun was low. Plants cast the shadow they have without wind. Bounced light has a quarter of the resolution along each axis, and is smoothed.
 - **Upscaling:** frames can be traced at less than the full resolution, each shifted by part of a pixel, and collected into a sharp image.
 - **Light cache:** bounced light is stored in the world, in patches of 4³ voxels, and refined by a fixed number of paths per frame. Caves are therefore smooth in motion.
 - **Tests** compare the GPU tracer and the rectangles with a tracer on the CPU, the fast light with brute force, and upscaling with plain stretching.
 
 ## Known problems
+
+What else is not good enough yet, and ideas that are not planned, are in `docs/ideen.md` (in German).
 
 - In fast motion, our own upscaler (TAA) is softer than MetalFX. Less smoothing there would bring back flicker, so this needs a better idea.
 - Clouds do not cast shadows yet.

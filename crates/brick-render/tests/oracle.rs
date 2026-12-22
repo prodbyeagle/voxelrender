@@ -7,7 +7,7 @@ use brick_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded
 use brick_sys::AutoreleasePool;
 use brick_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
 use brick_world::{WATER_SIDE, WaterTexel, cell_index, materials, measure_empty_space};
-use std::sync::Arc;
+use std::{collections::HashMap, sync::Arc};
 
 const RAYS: usize = 20_000;
 
@@ -126,25 +126,7 @@ fn gpu_and_cpu_tracers_agree() {
 #[test]
 fn rectangles_show_what_rays_hit() {
     let _pool = AutoreleasePool::new();
-    let settings = WorldSettings {
-        plants: 0.0,
-        ..WorldSettings::default()
-    };
-    let biomes = Terrain::with_seed(1).biomes().to_vec();
-    let terrain = Arc::new(Terrain::new(settings, biomes));
-    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
-    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
-    let camera = Camera {
-        position: [x, terrain.height(x, z) + 25, z].map(|p| f64::from(p) + 0.3),
-        yaw: 0.6,
-        pitch: -0.5,
-        fov: 1.0,
-    };
-    let scene = scene_at(terrain, camera);
-    let mut world = World::default();
-    for ring in &scene.rings {
-        world.apply(ring);
-    }
+    let scene = bare_forest();
     // A color for each side of voxels.
     let config = Config {
         debug_view: 3.0,
@@ -152,25 +134,11 @@ fn rectangles_show_what_rays_hit() {
         fog: 0.0,
         ..native()
     };
-    let image = scene.render(&config, Lighting::Simple, std::iter::once(camera));
+    let image = scene.render(&config, Lighting::Simple, std::iter::once(scene.camera));
 
     let (width, height) = scene.output.size();
-    let base = camera.voxel();
-    let origin: [f32; 3] =
-        std::array::from_fn(|a| (camera.position[a] - f64::from(base[a])) as f32);
-    let origin = vec3(origin[0], origin[1], origin[2]);
-    let (forward, right) = (camera.forward(), camera.right());
-    let half = (camera.fov * 0.5).tan();
-    let up = right.cross(forward) * half;
-    let right = right * (half * width as f32 / height as f32);
     let mut sides: [Vec<[u8; 4]>; 6] = Default::default();
-    for (i, color) in image.iter().enumerate() {
-        let spot = |i: usize, size: usize| (i as f32 + 0.5) / size as f32 * 2.0 - 1.0;
-        let aside = spot(i % width, width);
-        let above = -spot(i / width, height);
-        let direction = (forward + right * aside + up * above).normalized();
-        // Further away, the rasterizer shows coarser voxels.
-        let hit = trace(&world, base, origin, direction, 0.0).filter(|hit| hit.t < 300.0);
+    for (color, hit) in image.iter().zip(scene.hits()) {
         if let Some(hit) = hit {
             sides[hit.face as usize].push(*color);
         }
@@ -237,6 +205,31 @@ impl Scene {
         self.output.read()
     }
 
+    /// What rays hit in each pixel, up to where the renderer shows coarser voxels.
+    fn hits(&self) -> impl Iterator<Item = Option<Hit>> {
+        let mut world = World::default();
+        for ring in &self.rings {
+            world.apply(ring);
+        }
+        let camera = self.camera;
+        let (width, height) = self.output.size();
+        let base = camera.voxel();
+        let origin: [f32; 3] =
+            std::array::from_fn(|a| (camera.position[a] - f64::from(base[a])) as f32);
+        let origin = vec3(origin[0], origin[1], origin[2]);
+        let (forward, right) = (camera.forward(), camera.right());
+        let half = (camera.fov * 0.5).tan();
+        let up = right.cross(forward) * half;
+        let right = right * (half * width as f32 / height as f32);
+        (0..width * height).map(move |i| {
+            let spot = |i: usize, size: usize| (i as f32 + 0.5) / size as f32 * 2.0 - 1.0;
+            let aside = spot(i % width, width);
+            let above = -spot(i / width, height);
+            let direction = (forward + right * aside + up * above).normalized();
+            trace(&world, base, origin, direction, 0.0).filter(|hit| hit.t < 300.0)
+        })
+    }
+
     fn render_resting(&self, lighting: Lighting, frames: usize) -> Vec<[u8; 4]> {
         let cameras = std::iter::repeat_n(self.camera, frames);
         self.render(&native(), lighting, cameras)
@@ -275,6 +268,25 @@ fn outdoors(above: f64, yaw: f32, pitch: f32) -> Scene {
         yaw,
         pitch,
         fov: 1.2,
+    };
+    scene_at(terrain, camera)
+}
+
+/// A forest without plants, from above.
+fn bare_forest() -> Scene {
+    let settings = WorldSettings {
+        plants: 0.0,
+        ..WorldSettings::default()
+    };
+    let biomes = Terrain::with_seed(1).biomes().to_vec();
+    let terrain = Arc::new(Terrain::new(settings, biomes));
+    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+    let camera = Camera {
+        position: [x, terrain.height(x, z) + 25, z].map(|p| f64::from(p) + 0.3),
+        yaw: 0.6,
+        pitch: -0.5,
+        fov: 1.0,
     };
     scene_at(terrain, camera)
 }
@@ -655,6 +667,47 @@ fn clearly_different(a: &[[u8; 4]], b: &[[u8; 4]], by: u8) -> f64 {
     let pairs = a.iter().zip(b);
     let count = pairs.filter(|(a, b)| change(a, b) > Some(by)).count();
     count as f64 / a.len() as f64 * 100.0
+}
+
+/// Shadows are made of whole sides of voxels, like colors: no side is lit in one part and dark in
+/// another, also where the edges of shadows are soft.
+#[test]
+fn shadows_follow_the_voxels() {
+    let _pool = AutoreleasePool::new();
+    let scene = bare_forest();
+    // Only light, without anything that changes with the distance or from pixel to pixel.
+    let config = Config {
+        debug_view: 1.0,
+        clouds: 0.0,
+        haze: 0.0,
+        fog: 0.0,
+        ..native()
+    };
+    let cameras = std::iter::repeat_n(scene.camera, 200);
+    let image = scene.render(&config, Lighting::Simple, cameras);
+    let mut sides: HashMap<_, Vec<u8>> = HashMap::new();
+    for (color, hit) in image.iter().zip(scene.hits()) {
+        if let Some(hit) = hit {
+            let side = (hit.level, hit.voxel, hit.face);
+            sides.entry(side).or_default().push(color[1]);
+        }
+    }
+    let (mut seen, mut uneven, mut soft) = (0, 0, 0);
+    let brightest = image.iter().map(|c| c[1]).max().unwrap_or(0);
+    let darkest = image.iter().map(|c| c[1]).min().unwrap_or(0);
+    for side in sides.values_mut().filter(|side| side.len() >= 4) {
+        side.sort_unstable();
+        let usual = side[side.len() / 2];
+        seen += side.len();
+        // Rays and rectangles may disagree about pixels on the very edge.
+        uneven += side.iter().filter(|c| c.abs_diff(usual) > 8).count();
+        soft += usize::from(usual > darkest + 60 && usual < brightest - 30);
+    }
+    let share = uneven as f64 / seen as f64 * 100.0;
+    println!("{seen} pixels, {share:.2} % differ from their voxel, {soft} sides are half lit");
+    assert!(seen > 50_000, "{seen} pixels test little");
+    assert!(soft > 50, "only {soft} sides are at the edge of a shadow");
+    assert!(share < 1.0, "{share} % of pixels differ from their voxel");
 }
 
 /// Flying sideways, by less than a pixel per frame, must not drag shadows along.
