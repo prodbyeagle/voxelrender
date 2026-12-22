@@ -16,7 +16,8 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting from brickstorm.cfg
   --menu                   draw the debug menu into the screenshot
-  --menu-page NAME         the same, open at a page: welt, biome, himmel, bild, spieler, ton, info
+  --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
+                           info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
                            controls, hearing
   --profile                with --screenshot, measure each step of a frame

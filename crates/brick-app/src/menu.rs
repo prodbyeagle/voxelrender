@@ -1,6 +1,7 @@
 //! The debug menu: every setting, and tools to look into the world, on pages.
 
-use crate::presets::Preset;
+use crate::presets::{LAND_GROUP, Preset};
+use crate::relief::{self, Relief};
 use crate::sound;
 use crate::timeline;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
@@ -22,33 +23,79 @@ const LOOK_METERS: f32 = 60.0;
 /// How far "higher" lifts the camera, in meters.
 const RISE_METERS: f32 = 50.0;
 
-pub const PAGES: [&str; 8] = [
-    "Welt", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info", "Ablauf",
+pub const PAGES: [&str; 9] = [
+    "Welt", "Land", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info", "Ablauf",
 ];
 const WORLD: usize = 0;
-const BIOMES: usize = 1;
-const SKY: usize = 2;
-const IMAGE: usize = 3;
-const PLAYER: usize = 4;
-const SOUND: usize = 5;
-const INFO: usize = 6;
-pub const TIMELINE: usize = 7;
+const LAND: usize = 1;
+const BIOMES: usize = 2;
+const SKY: usize = 3;
+const IMAGE: usize = 4;
+const PLAYER: usize = 5;
+const SOUND: usize = 6;
+const INFO: usize = 7;
+pub const TIMELINE: usize = 8;
 
 /// Settings by key, under their headings, and the page they are on.
 pub const SECTIONS: &[(usize, &str, &[&str])] = &[
     (
         WORLD,
         "Welt",
+        &["voxel_size", "trees", "landmarks", "plants", "biome_size"],
+    ),
+    (
+        LAND,
+        "Land",
         &[
-            "voxel_size",
-            "mountains",
-            "hills",
-            "caves",
-            "trees",
-            "plants",
-            "biome_size",
+            "land_size",
+            "continent_size",
+            "ocean",
+            "land_height",
+            "warp",
         ],
     ),
+    (
+        LAND,
+        "Berge",
+        &[
+            "mountain_height",
+            "mountain_share",
+            "mountain_size",
+            "ridges",
+            "erosion",
+            "peaks",
+            "terraces",
+        ],
+    ),
+    (
+        LAND,
+        "Hügel und Täler",
+        &[
+            "hill_height",
+            "hill_size",
+            "plains",
+            "cliffs",
+            "mesas",
+            "valleys",
+            "bumps",
+        ],
+    ),
+    (
+        LAND,
+        "Wasser",
+        &[
+            "rivers",
+            "river_width",
+            "river_depth",
+            "meanders",
+            "lakes",
+            "beaches",
+            "sea_depth",
+            "water_world",
+        ],
+    ),
+    (LAND, "Boden", &["rock_slope", "snow_line", "dunes"]),
+    (LAND, "Höhlen", &["caves", "cave_size", "crystals"]),
     (
         SKY,
         "Himmel",
@@ -168,12 +215,14 @@ pub struct Menu {
     /// Hides the statistics, the hints and the sound panel.
     pub hide_overlays: bool,
     map: Option<Map>,
+    relief: Relief,
 }
 
 impl Menu {
     /// For when the world was built anew.
     pub fn forget_map(&mut self) {
         self.map = None;
+        self.relief.forget();
     }
 }
 
@@ -218,6 +267,7 @@ pub fn show(
         ui.space(6.0);
         action = match menu.page {
             WORLD => world_page(ui, menu, config, world),
+            LAND => land_page(ui, menu, config, world),
             BIOMES => biomes_page(ui, world),
             SKY => {
                 sky_tools(ui, config);
@@ -243,6 +293,9 @@ pub fn show(
             sound::show_controls(ui, sound);
         }
     });
+    if menu.page == LAND {
+        menu.relief.show(ui, world.terrain, world.camera, area);
+    }
     action
 }
 
@@ -263,6 +316,45 @@ fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> O
     let mut action = clicked.map(|i| actions[i]);
     ui.switch("Welt einfrieren", &mut menu.frozen, false);
     ui.line("Seed", &format!("{:.0}", config.seed));
+    if let Some(chosen) = preset_buttons(ui, world, |group| group != LAND_GROUP) {
+        action = Some(chosen);
+    }
+    if ui
+        .buttons(&["Aktuelle Einstellungen als Preset speichern"])
+        .is_some()
+    {
+        action = Some(Action::SavePreset);
+    }
+    action
+}
+
+/// The shape of the land. A map of it is shown next to the menu.
+fn land_page(ui: &mut Ui, menu: &mut Menu, config: &mut Config, world: &World) -> Option<Action> {
+    let mut action = None;
+    match ui.buttons(&["Neue Welt", "Land auf Standard"]) {
+        Some(0) => action = Some(Action::NewWorld),
+        Some(_) => {
+            let defaults = Config::default();
+            let land = SECTIONS.iter().filter(|(page, ..)| *page == LAND);
+            for key in land.flat_map(|(_, _, keys)| *keys) {
+                if let Some(setting) = find(key) {
+                    setting.set(config, setting.get(&defaults));
+                }
+            }
+        }
+        None => {}
+    }
+    let zooms = relief::ZOOMS.map(|(name, _)| name);
+    ui.choice("Karte", &zooms, &mut menu.relief.zoom, relief::DEFAULT_ZOOM);
+    if let Some(chosen) = preset_buttons(ui, world, |group| group == LAND_GROUP) {
+        action = Some(chosen);
+    }
+    action
+}
+
+/// Buttons for the presets of the groups that `shown` picks, under a heading per group.
+fn preset_buttons(ui: &mut Ui, world: &World, shown: impl Fn(&str) -> bool) -> Option<Action> {
+    let mut action = None;
     let mut first = 0;
     let same_group = |a: &Preset, b: &Preset| a.group == b.group;
     for group in world
@@ -270,6 +362,10 @@ fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> O
         .iter()
         .flat_map(|list| list.chunk_by(same_group))
     {
+        if !shown(&group[0].group) {
+            first += group.len();
+            continue;
+        }
         ui.heading(&format!("Presets: {}", group[0].group));
         for row in group.chunks(PRESETS_PER_ROW) {
             let names: Vec<&str> = row.iter().map(|preset| preset.name.as_str()).collect();
@@ -278,12 +374,6 @@ fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> O
             }
             first += row.len();
         }
-    }
-    if ui
-        .buttons(&["Aktuelle Einstellungen als Preset speichern"])
-        .is_some()
-    {
-        action = Some(Action::SavePreset);
     }
     action
 }

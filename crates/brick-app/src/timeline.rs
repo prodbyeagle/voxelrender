@@ -37,10 +37,9 @@ fn color(span: &Span) -> Color {
         Lane::Generation => theme::WARNING,
         Lane::Gpu => GPU,
         Lane::GpuSteps => {
-            let hash = span
-                .name
-                .bytes()
-                .fold(0usize, |h, b| h * 31 + usize::from(b));
+            let hash = span.name.bytes().fold(0usize, |h, b| {
+                h.wrapping_mul(31).wrapping_add(usize::from(b))
+            });
             STEP_COLORS[hash % STEP_COLORS.len()]
         }
     }

@@ -1,0 +1,738 @@
+//! The shape of the land: seas, coasts, plains, hills, mountains, rivers and lakes.
+//!
+//! Everything here is in meters, and the sea is at height 0. Maps that change slowly over the land
+//! are worked out on a coarse grid and blended in between, see [`Slow`]. The rest is worked out
+//! for every column of voxels, see [`Land::surface`].
+//!
+//! Mountains are noise whose finer octaves fade where the coarser ones are steep, like the
+//! terrain in Inigo Quilez's "Elevated". Slopes stay smooth that way, while ridges, valleys and
+//! flat land keep their detail, which looks as if water had worn the land down.
+
+use crate::noise::Octaves;
+
+/// How the land is shaped. Factors are 1 for normal.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landform {
+    /// Size of everything below at once, heights included.
+    pub land_size: f32,
+    /// Size of land masses and seas.
+    pub continent_size: f32,
+    /// Share of the world under the sea, from 0 to 1.
+    pub ocean: f32,
+    /// Height of land away from mountains and hills.
+    pub land_height: f32,
+    /// How winding coasts, mountain ranges and rivers are.
+    pub warp: f32,
+    /// Height of the highest mountains, in meters.
+    pub mountain_height: f32,
+    /// Share of the land with mountains, from 0 to 1.
+    pub mountain_share: f32,
+    /// How wide mountains are, and how far apart their peaks.
+    pub mountain_size: f32,
+    /// From round tops at 0 to sharp ridges at 1.
+    pub ridges: f32,
+    /// How much slopes wear away detail.
+    pub erosion: f32,
+    /// Crags at the top of mountains.
+    pub peaks: f32,
+    /// Steps in mountains, from 0 to 1. Biomes add their own.
+    pub terraces: f32,
+    pub hill_height: f32,
+    pub hill_size: f32,
+    /// Share of the lowland without hills, from 0 to 1.
+    pub plains: f32,
+    /// Height of cliffs in the lowland, which rise steeply on one side and sink gently on the other.
+    pub cliffs: f32,
+    /// Height of mesas, where biomes have them.
+    pub mesas: f32,
+    /// How wide and gentle valleys around rivers are.
+    pub valleys: f32,
+    /// Small bumps in the ground.
+    pub bumps: f32,
+    /// How many rivers there are.
+    pub rivers: f32,
+    pub river_width: f32,
+    pub river_depth: f32,
+    /// How much rivers wind.
+    pub meanders: f32,
+    pub lakes: f32,
+    /// How wide and flat beaches and shallows by the sea are.
+    pub beaches: f32,
+    pub sea_depth: f32,
+    /// Slopes steeper than this are bare rock, in degrees.
+    pub rock_slope: f32,
+    /// Height above which snow lies, in meters, where it is neither warm nor cold.
+    pub snow_line: f32,
+    /// Height of dunes, where biomes have them.
+    pub dunes: f32,
+}
+
+impl Default for Landform {
+    fn default() -> Self {
+        Self {
+            land_size: 1.0,
+            continent_size: 1.0,
+            ocean: 0.3,
+            land_height: 1.0,
+            warp: 1.0,
+            mountain_height: 45.0,
+            mountain_share: 0.3,
+            mountain_size: 1.0,
+            ridges: 0.3,
+            erosion: 0.35,
+            peaks: 0.6,
+            terraces: 0.0,
+            hill_height: 1.0,
+            hill_size: 1.0,
+            plains: 0.25,
+            cliffs: 1.0,
+            mesas: 1.0,
+            valleys: 1.0,
+            bumps: 1.0,
+            rivers: 1.0,
+            river_width: 1.0,
+            river_depth: 1.0,
+            meanders: 1.0,
+            lakes: 1.0,
+            beaches: 1.0,
+            sea_depth: 1.0,
+            rock_slope: 46.0,
+            snow_line: 38.0,
+            dunes: 1.0,
+        }
+    }
+}
+
+/// Sizes in meters, for shapes with all factors at 1.
+mod size {
+    /// Of continents and seas.
+    pub const CONTINENT: f64 = 1500.0;
+    /// Bends in everything.
+    pub const WARP: f64 = 670.0;
+    pub const WARP_REACH: f64 = 145.0;
+    /// Of chains of mountains, and of the areas that have them.
+    pub const CHAIN: f64 = 780.0;
+    pub const RANGE: f64 = 1250.0;
+    /// Of the largest single mountain.
+    pub const MOUNTAIN: f64 = 140.0;
+    /// Of crags at the top.
+    pub const CRAG: f64 = 22.0;
+    pub const HILL: f64 = 60.0;
+    pub const HILLY: f64 = 450.0;
+    pub const BUMP: f64 = 14.0;
+    /// Between neighboring rivers, more or less.
+    pub const RIVERS: f64 = 580.0;
+    /// Rivers bend at each of these sizes, one after the other. A single move that is far for its
+    /// size would fold the land over itself. Several small ones wind as much without that.
+    pub const BENDS: [f64; 3] = [380.0, 210.0, 115.0];
+    pub const BEND_REACH: f64 = 0.24;
+    /// Rivers get wider and narrower over this distance.
+    pub const STREAM: f64 = 140.0;
+    pub const LAKES: f64 = 280.0;
+    pub const CLIFF: f64 = 120.0;
+    pub const MESA: f64 = 110.0;
+    pub const DUNE: f64 = 19.0;
+
+    /// Heights.
+    pub const INLAND: f32 = 4.6;
+    pub const SEA: f32 = 11.0;
+    pub const HILLS: f32 = 5.2;
+    pub const BUMPS: f32 = 0.14;
+    pub const DUNES: f32 = 1.8;
+    pub const CLIFFS: f32 = 4.8;
+    pub const MESAS: f32 = 10.5;
+    pub const TERRACE: f32 = 2.4;
+    pub const LAKE: f32 = 2.4;
+    /// Rivers: half the width of the water, and the depth.
+    pub const RIVER: f32 = 2.6;
+    pub const RIVER_DEPTH: f32 = 1.2;
+    /// Banks rise this steeply from the water to this height, and the sides of the valley from
+    /// there.
+    pub const BANK_SLOPE: f32 = 0.4;
+    pub const BANK: f32 = 0.35;
+    /// Steepest slope of the sides of a valley, at the factor 1.
+    pub const VALLEY_SLOPE: f32 = 0.6;
+    pub const BEACH: f32 = 0.8;
+}
+
+/// Maps that change slowly from place to place. Blending between points where they are worked
+/// out gives nearly the same as working them out everywhere.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Slow {
+    /// How far inland: the coast is at 0, the sea below and land above. Goes to about ±1.
+    pub inland: f32,
+    /// Height of the mountains here, in meters.
+    pub mountains: f32,
+    /// Rivers run where this noise is 0. It comes with how fast it changes along x and z, per meter.
+    pub river: [f32; 3],
+    /// How wide a river here would be, from 0 to 1.
+    pub stream: f32,
+    /// From 0 on land to 1 in a lake.
+    pub lake: f32,
+    /// Height of hills, and of dunes, in meters.
+    pub hills: f32,
+    pub dunes: f32,
+    /// Height of cliffs, and of mesas, in meters.
+    pub cliffs: f32,
+    pub mesas: f32,
+    /// Share of the steps, from 0 to 1.
+    pub terraces: f32,
+    pub temperature: f32,
+    pub moisture: f32,
+    pub magic: f32,
+    /// The same as `magic`, but changing over a longer distance.
+    pub soft_magic: f32,
+    /// Caves are open to the surface where this is above 0.
+    pub entrance: f32,
+}
+
+impl Slow {
+    pub fn mix(a: &Self, b: &Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            inland: mix(a.inland, b.inland),
+            mountains: mix(a.mountains, b.mountains),
+            river: std::array::from_fn(|i| mix(a.river[i], b.river[i])),
+            stream: mix(a.stream, b.stream),
+            lake: mix(a.lake, b.lake),
+            hills: mix(a.hills, b.hills),
+            dunes: mix(a.dunes, b.dunes),
+            cliffs: mix(a.cliffs, b.cliffs),
+            mesas: mix(a.mesas, b.mesas),
+            terraces: mix(a.terraces, b.terraces),
+            temperature: mix(a.temperature, b.temperature),
+            moisture: mix(a.moisture, b.moisture),
+            magic: mix(a.magic, b.magic),
+            soft_magic: mix(a.soft_magic, b.soft_magic),
+            entrance: mix(a.entrance, b.entrance),
+        }
+    }
+
+    /// Distance to the middle of the nearest river, in meters, if there are rivers.
+    pub fn river_distance(&self) -> f32 {
+        let [value, dx, dz] = self.river;
+        value.abs() / dx.hypot(dz).max(1e-7)
+    }
+}
+
+/// A place, moved by noise so that lines on the maps wind, and how the move stretches the land
+/// around it. The stretch is needed to know how fast maps change at the place itself.
+struct Warped {
+    at: [f64; 2],
+    /// Rows are the change of the moved place along x and z.
+    stretch: [[f32; 2]; 2],
+}
+
+impl Warped {
+    fn new(x: f64, z: f64) -> Self {
+        Self {
+            at: [x, z],
+            stretch: [[1.0, 0.0], [0.0, 1.0]],
+        }
+    }
+
+    /// Moves the place further, by `reach` times the noise.
+    fn by(&self, noise: &[Octaves; 2], reach: f64) -> Self {
+        let [x, z] = self.at;
+        let [u, v] = noise.map(|n| n.sum(x, z, 0.0));
+        let r = reach as f32;
+        let s = &self.stretch;
+        // The chain rule: the new place changes with the old one, which changes with the world.
+        let through = |row: usize| {
+            let [ax, az] = [u[1 + row] * r, v[1 + row] * r];
+            [ax, az]
+        };
+        let [ux, vx] = through(0);
+        let [uz, vz] = through(1);
+        let local = [[1.0 + ux, vx], [uz, 1.0 + vz]];
+        Self {
+            at: [x + f64::from(u[0]) * reach, z + f64::from(v[0]) * reach],
+            stretch: std::array::from_fn(|row| {
+                std::array::from_fn(|col| s[row][0] * local[0][col] + s[row][1] * local[1][col])
+            }),
+        }
+    }
+
+    /// How fast a map at the moved place changes along x and z of the world.
+    fn slope(&self, [dx, dz]: [f32; 2]) -> [f32; 2] {
+        let s = &self.stretch;
+        [s[0][0] * dx + s[0][1] * dz, s[1][0] * dx + s[1][1] * dz]
+    }
+
+    /// How much the move squeezes the land: 1 where it keeps sizes, 0 or less where it folds the
+    /// land over itself.
+    fn squeeze(&self) -> f32 {
+        let s = &self.stretch;
+        s[0][0] * s[1][1] - s[0][1] * s[1][0]
+    }
+}
+
+/// Goes from 0 to 1 between the edges, which may be in either order.
+pub fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Everything that does not change while a world exists.
+pub struct Land {
+    shape: Landform,
+    /// Meters in the world per meter here.
+    scale: f32,
+    warp: [Octaves; 2],
+    warp_reach: f64,
+    continent: Octaves,
+    /// Added to the continent map, so that the wanted share of it is below 0.
+    continent_offset: f32,
+    chains: Octaves,
+    ranges: Octaves,
+    /// Mountains start to rise where their map is above the first, and are at their full height
+    /// above the second.
+    mountain_threshold: [f32; 2],
+    mountain: Octaves,
+    /// What the sum of the octaves of mountains is in valleys and on the highest peaks.
+    mountain_range: [f32; 2],
+    crags: Octaves,
+    hilly: Octaves,
+    /// Hills rise where their map is above this.
+    hill_threshold: f32,
+    hills: Octaves,
+    bumps: Octaves,
+    dunes: Octaves,
+    cliffs: Octaves,
+    mesas: Octaves,
+    rivers: Option<Octaves>,
+    bends: [[Octaves; 2]; 3],
+    streams: Octaves,
+    lakes: Octaves,
+    climate: [Octaves; 3],
+    /// Meters per unit of temperature, higher up.
+    lapse: f32,
+}
+
+impl Land {
+    pub fn new(seed: u32, shape: Landform, biome_size: f32) -> Self {
+        let octaves = |salt: u32, wavelength: f64, count: u32, gain: f32| Octaves {
+            seed: seed ^ salt,
+            wavelength,
+            count,
+            gain,
+        };
+        let size = |s: f32| f64::from(s.max(0.05));
+        let continent = size(shape.continent_size);
+        let mountain = size(shape.mountain_size);
+        let biome = size(biome_size);
+        let mut land = Self {
+            shape,
+            scale: shape.land_size.max(0.05),
+            warp: [
+                octaves(0x3A7C, size::WARP * continent.sqrt(), 3, 0.45),
+                octaves(0x9E1B, size::WARP * continent.sqrt(), 3, 0.45),
+            ],
+            warp_reach: size::WARP_REACH * continent.sqrt() * f64::from(shape.warp.max(0.0)),
+            continent: octaves(0xC047, size::CONTINENT * continent, 5, 0.5),
+            continent_offset: 0.0,
+            chains: octaves(0x51D6, size::CHAIN * mountain, 2, 0.35),
+            ranges: octaves(0x9EA4, size::RANGE * mountain.sqrt(), 2, 0.5),
+            mountain_threshold: [f32::INFINITY; 2],
+            mountain: octaves(0x6C1F, size::MOUNTAIN * mountain, 8, 0.5),
+            mountain_range: [0.0, 1.0],
+            crags: octaves(0xC4A6, size::CRAG * mountain.sqrt(), 2, 0.35),
+            hilly: octaves(0x4111, size::HILLY, 2, 0.5),
+            hill_threshold: 0.0,
+            hills: octaves(0x4E11, size::HILL * size(shape.hill_size), 4, 0.5),
+            bumps: octaves(0xB0B5, size::BUMP, 2, 0.5),
+            dunes: octaves(0xD07E, size::DUNE, 2, 0.3),
+            cliffs: octaves(0xC11F, size::CLIFF, 5, 0.45),
+            mesas: octaves(0x3E5A, size::MESA, 5, 0.45),
+            rivers: (shape.rivers > 0.01)
+                .then(|| octaves(0x7171, size::RIVERS / f64::from(shape.rivers), 1, 0.4)),
+            bends: std::array::from_fn(|i| {
+                [0x3E4B, 0x5C2D].map(|salt| octaves(salt + i as u32, size::BENDS[i], 1, 0.5))
+            }),
+            streams: octaves(0x5743, size::STREAM, 2, 0.5),
+            lakes: octaves(0x1A4E, size::LAKES, 2, 0.45),
+            climate: [
+                octaves(0x7E39, 430.0 * biome, 2, 0.5),
+                octaves(0x4D01, 340.0 * biome, 2, 0.5),
+                octaves(0x3A61, 300.0 * biome, 2, 0.5),
+            ],
+            lapse: (shape.snow_line - 11.0).max(1.0) / 0.78,
+        };
+        land.calibrate();
+        land
+    }
+
+    /// Meters per unit of temperature. Above 11 m, it gets colder by one for each of them.
+    pub fn lapse(&self) -> f32 {
+        self.lapse
+    }
+
+    /// Finds thresholds that give the shares of sea, mountains and plains that the shape asks for,
+    /// by looking at many places far apart.
+    fn calibrate(&mut self) {
+        const SIDE: i32 = 56;
+        let spacing = self.continent.wavelength * 0.413;
+        let mut continents = Vec::new();
+        let mut places = Vec::new();
+        for i in 0..SIDE * SIDE {
+            let [x, z] = [i % SIDE, i / SIDE].map(|c| f64::from(c - SIDE / 2) * spacing);
+            let warped = Warped::new(x, z).by(&self.warp, self.warp_reach);
+            continents.push(self.continent.sum(warped.at[0], warped.at[1], 0.0)[0]);
+            places.push(warped);
+        }
+        let quantile = |values: &mut Vec<f32>, share: f32| {
+            values.sort_by(f32::total_cmp);
+            let i = (share.clamp(0.0, 1.0) * values.len() as f32) as usize;
+            values.get(i).copied().unwrap_or(f32::INFINITY)
+        };
+        let mut sorted = continents.clone();
+        self.continent_offset = -quantile(&mut sorted, self.shape.ocean);
+        // Only the land counts for the rest.
+        let land = places
+            .iter()
+            .zip(&continents)
+            .filter(|(_, c)| **c + self.continent_offset > 0.05);
+        let (mut mountains, mut hills): (Vec<f32>, Vec<f32>) = land
+            .map(|(place, _)| {
+                let [x, z] = place.at;
+                (self.mountain_map(x, z), self.hilly.sum(x, z, 0.0)[0])
+            })
+            .unzip();
+        let share = self.shape.mountain_share;
+        if share > 0.0 {
+            let start = quantile(&mut mountains, 1.0 - share);
+            let full = quantile(&mut mountains, 1.0 - share * 0.6);
+            self.mountain_threshold = [start, full.max(start + 0.05)];
+        }
+        self.hill_threshold = quantile(&mut hills, self.shape.plains);
+        // Whatever the ridges and erosion, valleys are at 0 and the highest peaks at 1.
+        let mut shapes: Vec<f32> = (0..2500)
+            .map(|i| {
+                let [x, z] =
+                    [i % 50, i / 50].map(|c| f64::from(c) * self.mountain.wavelength * 0.29);
+                self.mountain_sum(x, z, 0.0)
+            })
+            .collect();
+        self.mountain_range = [quantile(&mut shapes, 0.03), quantile(&mut shapes, 0.995)];
+    }
+
+    /// Where mountains are: along lines in a noise, where another one allows them.
+    fn mountain_map(&self, x: f64, z: f64) -> f32 {
+        let chain = 1.0 - self.chains.sum(x, z, 0.0)[0].abs() * 1.6;
+        let range = self.ranges.sum(x, z, 0.0)[0];
+        chain * 0.55 + range * 0.8
+    }
+
+    /// The maps at a place.
+    pub fn slow(&self, x: f64, z: f64) -> Slow {
+        let shape = &self.shape;
+        let [x, z] = [x, z].map(|c| c / f64::from(self.scale));
+        let warped = Warped::new(x, z).by(&self.warp, self.warp_reach);
+        let [wx, wz] = warped.at;
+        let inland = self.continent.sum(wx, wz, 0.0)[0] + self.continent_offset;
+
+        let mountain_map = self.mountain_map(wx, wz);
+        let [start, full] = self.mountain_threshold;
+        let rise = smoothstep(start, full, mountain_map);
+        let mountains = shape.mountain_height.max(0.0) * rise * smoothstep(-0.08, 0.22, inland);
+
+        let hilly = self.hilly.sum(wx, wz, 0.0)[0];
+        let hilly = smoothstep(
+            self.hill_threshold - 0.08,
+            self.hill_threshold + 0.22,
+            hilly,
+        );
+        // Hills gather at the foot of mountains, too.
+        let foothills = smoothstep(0.0, 0.5, rise);
+        let hills = size::HILLS * shape.hill_height.max(0.0) * hilly.max(foothills);
+
+        let mut river = [0.0, 0.0, 1.0];
+        let mut stream = 0.0;
+        if let Some(rivers) = &self.rivers {
+            let place = self.bend(warped);
+            let [value, dx, dz] = rivers.sum(place.at[0], place.at[1], 0.0);
+            // Where the moves fold the land over itself, a river would show up several times, as
+            // pieces of rings. It fades out there instead, by seeming further away.
+            let fade = smoothstep(0.08, 0.3, place.squeeze());
+            let [dx, dz] = place.slope([dx, dz]).map(|d| d * fade);
+            river = [value, dx, dz];
+            stream = 0.5 + 0.5 * self.streams.sum(wx, wz, 0.0)[0] * 1.4;
+        }
+
+        let lake = if shape.lakes > 0.0 {
+            let map = self.lakes.sum(wx, wz, 0.0)[0];
+            let threshold = 0.6 - 0.13 * shape.lakes;
+            smoothstep(threshold, threshold + 0.16, map)
+                * smoothstep(0.02, 0.12, inland)
+                * smoothstep(14.0, 4.0, mountains)
+        } else {
+            0.0
+        };
+
+        // Noise rarely gets past 0.6. Stretch it to about -1 to 1.
+        let [temperature, moisture, magic] = self.climate.map(|map| map.sum(wx, wz, 0.0)[0] * 1.7);
+        Slow {
+            inland,
+            mountains,
+            river,
+            stream: stream.clamp(0.0, 1.0),
+            lake,
+            hills,
+            dunes: size::DUNES * shape.dunes.max(0.0),
+            // Not where the land sinks into the sea, or beaches would end at walls.
+            cliffs: size::CLIFFS * shape.cliffs.max(0.0) * smoothstep(0.03, 0.14, inland),
+            mesas: size::MESAS * shape.mesas.max(0.0) * smoothstep(0.03, 0.14, inland),
+            terraces: shape.terraces,
+            temperature,
+            moisture,
+            magic: smoothstep(0.34, 0.46, magic),
+            soft_magic: smoothstep(0.1, 0.7, magic),
+            entrance: 0.0,
+        }
+    }
+
+    /// Height of the ground without rivers, lakes and beaches, which do not depend on it.
+    fn base(&self, inland: f32) -> f32 {
+        if inland >= 0.0 {
+            size::INLAND * self.shape.land_height.max(0.0) * inland / (inland + 0.25)
+        } else {
+            -size::SEA * self.shape.sea_depth.max(0.0) * (1.0 - (inland * 4.0).exp())
+        }
+    }
+
+    /// From 0 in valleys to 1 on the highest peaks.
+    fn mountain_shape(&self, x: f64, z: f64, detail: f64) -> f32 {
+        let [low, high] = self.mountain_range;
+        ((self.mountain_sum(x, z, detail) - low) / (high - low)).clamp(0.0, 1.0)
+    }
+
+    /// Octaves of noise, of which the finer ones fade where the coarser ones are steep.
+    fn mountain_sum(&self, x: f64, z: f64, detail: f64) -> f32 {
+        let shape = &self.shape;
+        let ridges = shape.ridges.clamp(0.0, 1.0);
+        // Ridges are rounded off: |n| is √(n² + k²).
+        let soft = 0.04 + 0.3 * (1.0 - ridges);
+        let [low, high] = [1.0 - (1.0 + soft * soft).sqrt(), 1.0 - soft];
+        let erosion = shape.erosion.max(0.0) * 0.6;
+        let mut sum = 0.0;
+        let mut worn = [0.0f32; 2];
+        // Only the middle octaves have ridges. In the largest, they would run in rings around
+        // basins, and in the smallest they look like cracks.
+        let mut sharpness = [0.0, 0.8, 1.0, 0.7, 0.35]
+            .into_iter()
+            .chain(std::iter::repeat(0.0));
+        self.mountain.each(x, z, detail, |octave| {
+            let ridges = ridges * sharpness.next().unwrap_or(1.0);
+            let n = octave.value;
+            let round = (n + 1.0) * 0.5;
+            let length = (n * n + soft * soft).sqrt();
+            let sharp = (1.0 - length - low) / (high - low);
+            let value = round + (sharp - round) * ridges;
+            // How fast this octave changes, in its own size.
+            let change = (0.5 + (-n / length / (high - low) - 0.5) * ridges) * octave.strength;
+            worn[0] += octave.shape[0] * change;
+            worn[1] += octave.shape[1] * change;
+            let wear = 1.0 + erosion * (worn[0] * worn[0] + worn[1] * worn[1]);
+            sum += value * octave.strength / wear;
+        });
+        sum
+    }
+
+    /// Height of the ground at a place, in meters. Features smaller than `detail` are left out.
+    pub fn surface(&self, slow: &Slow, x: f64, z: f64, detail: f64) -> f32 {
+        self.finish(slow, self.rough(slow, x, z, detail))
+    }
+
+    /// The part of [`Land::surface`] that takes time: mountains, hills and bumps. It changes
+    /// smoothly enough to be blended between points about half a meter apart.
+    pub fn rough(&self, slow: &Slow, x: f64, z: f64, detail: f64) -> f32 {
+        let shape = &self.shape;
+        let [x, z, detail] = [x, z, detail].map(|c| c / f64::from(self.scale));
+        let mut raised = 0.0;
+        if slow.mountains > 0.05 {
+            let peak = self.mountain_shape(x, z, detail);
+            // Full, rounded mountains that rise as a whole, as in games, with jagged tops.
+            let mut height = (0.12 + 0.88 * peak.powf(1.25)) * slow.mountains;
+            if shape.peaks > 0.0 && peak > 0.4 {
+                let crags = self.crags.sum(x, z, detail)[0];
+                let spikes = (1.0 - crags.abs() * 1.6).max(0.0);
+                let top = smoothstep(0.4, 0.85, peak);
+                height += spikes * spikes * top * slow.mountains * 0.1 * shape.peaks;
+            }
+            // Only mountains break into steps. On low hills, single steps look like cracks.
+            if slow.terraces > 0.01 {
+                height = terrace(height, size::TERRACE, slow.terraces.min(1.0));
+            }
+            raised += height;
+        }
+        let mut rolling = 0.0;
+        if slow.hills > 0.02 || slow.cliffs > 0.05 {
+            rolling = smoothstep(-0.55, 0.55, self.hills.sum(x, z, detail)[0]);
+            raised += slow.hills * rolling;
+        }
+        if slow.cliffs > 0.05 {
+            // Steep where the noise gets above 0, and gently down again further on. Hills decide
+            // where along the line the cliff is high, so that it starts and ends somewhere.
+            let line = self.cliffs.sum(x, z, detail)[0];
+            let ledges = smoothstep(0.0, 0.012, line) * 0.6 + smoothstep(0.022, 0.032, line) * 0.4;
+            let cliff = ledges * smoothstep(0.5, 0.05, line);
+            raised += slow.cliffs * cliff * smoothstep(0.35, 0.75, rolling);
+        }
+        if slow.mesas > 0.05 {
+            // Two storeys with flat tops.
+            let mesa = self.mesas.sum(x, z, detail)[0];
+            let storeys = smoothstep(0.16, 0.185, mesa) * 0.6 + smoothstep(0.31, 0.335, mesa) * 0.4;
+            raised += slow.mesas * storeys;
+        }
+        let mut height = self.base(slow.inland) + raised;
+        if shape.bumps > 0.0 {
+            height += self.bumps.sum(x, z, detail)[0] * size::BUMPS * shape.bumps;
+        }
+        if slow.dunes > 0.01 && detail < size::DUNE {
+            // Long dunes across the wind.
+            let wind = self.dunes.sum(x + z * 0.4, z * 0.45, detail)[0];
+            // Crests are rounded, or they would be steep enough to be bare rock.
+            let away = (wind * wind + 0.02).sqrt() * 1.6;
+            height += smoothstep(1.0, 0.1, away) * slow.dunes;
+        }
+        height
+    }
+
+    /// Adds lakes, rivers and beaches to the height from [`Land::rough`]. In meters.
+    pub fn finish(&self, slow: &Slow, rough: f32) -> f32 {
+        let mut height = rough;
+        if slow.lake > 0.0 && height > -size::LAKE {
+            height += (-size::LAKE - height) * slow.lake;
+        }
+        // Also out at sea: where hills rise from it, the river goes on through them.
+        if self.rivers.is_some() {
+            height = height.min(self.river_bed(slow, height));
+        }
+        // Only the sea has wide, flat beaches. Rivers and lakes have banks.
+        let coast = self.coast(slow);
+        if coast > 0.0 {
+            height = self.beach(height, coast);
+        }
+        height * self.scale
+    }
+
+    /// From 1 at the coast of the sea to 0 some way inland.
+    pub fn coast(&self, slow: &Slow) -> f32 {
+        smoothstep(0.14, 0.04, slow.inland)
+    }
+
+    /// Moves a place so that straight lines wind like rivers.
+    fn bend(&self, place: Warped) -> Warped {
+        let reach = size::BEND_REACH * f64::from(self.shape.meanders.max(0.0));
+        (self.bends.iter().zip(size::BENDS))
+            .fold(place, |place, (noise, size)| place.by(noise, reach * size))
+    }
+
+    /// Half the width of the water of a river.
+    fn river_half(&self, slow: &Slow) -> f32 {
+        size::RIVER * self.shape.river_width.max(0.05) * (0.55 + 0.45 * slow.stream)
+    }
+
+    /// Height of the ground where rivers have cut into it, which is lower than `height`
+    /// only close to them. Banks rise from the water, and then the sides of the valley, which
+    /// get wider where the land is higher, so that they are never too steep.
+    fn river_bed(&self, slow: &Slow, height: f32) -> f32 {
+        let shape = &self.shape;
+        let half = self.river_half(slow);
+        let distance = slow.river_distance();
+        if distance < half {
+            let t = distance / half;
+            return -size::RIVER_DEPTH * shape.river_depth * (1.0 - t * t);
+        }
+        let bank = ((distance - half) * size::BANK_SLOPE).min(size::BANK);
+        let shore = half + size::BANK / size::BANK_SLOPE;
+        let above = (height - size::BANK).max(0.0);
+        let side = shape.valleys.max(0.05) * (above / size::VALLEY_SLOPE + 4.0);
+        if distance > shore + side {
+            return height;
+        }
+        // Steepest at the bank, and level where it meets the land.
+        let t = ((distance - shore) / side).clamp(0.0, 1.0);
+        bank + above * t * (2.0 - t)
+    }
+
+    /// Land just above the sea, and the sea just below it, gets flat, by a share of `coast`.
+    fn beach(&self, height: f32, coast: f32) -> f32 {
+        let width = size::BEACH * self.shape.beaches.max(0.0);
+        if width <= 0.0 {
+            return height;
+        }
+        let flat = if height >= 0.0 {
+            height * smoothstep(0.0, width, height)
+        } else {
+            height * smoothstep(0.0, width * 0.6, -height)
+        };
+        height + (flat - height) * coast
+    }
+
+    /// Whether a place is on a river, rather than a lake, if it is under water.
+    pub fn is_river(&self, slow: &Slow) -> bool {
+        self.rivers.is_some() && slow.river_distance() < self.river_half(slow) * 1.5
+    }
+}
+
+/// Steps of some height that are flat for most of their width.
+fn terrace(height: f32, step: f32, amount: f32) -> f32 {
+    let steps = height / step;
+    let floor = steps.floor();
+    let rise = smoothstep(0.6, 1.0, steps - floor);
+    height + ((floor + rise) * step - height) * amount
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn warped_slopes_match_the_change_of_the_map() {
+        let land = Land::new(5, Landform::default(), 1.0);
+        let rivers = land.rivers.unwrap();
+        let map = |x: f64, z: f64| {
+            let warped = Warped::new(x, z).by(&land.warp, land.warp_reach);
+            let bent = land.bend(warped);
+            let [value, dx, dz] = rivers.sum(bent.at[0], bent.at[1], 0.0);
+            (value, bent.slope([dx, dz]))
+        };
+        for i in 0..300 {
+            let [x, z] = [f64::from(i) * 37.3 - 5000.0, f64::from(i) * -21.7 + 800.0];
+            let (_, [dx, dz]) = map(x, z);
+            // Meters are small against the smallest bends.
+            let step = 0.25;
+            let along_x = (map(x + step, z).0 - map(x - step, z).0) / (2.0 * step) as f32;
+            let along_z = (map(x, z + step).0 - map(x, z - step).0) / (2.0 * step) as f32;
+            let scale = dx.abs().max(dz.abs());
+            assert!(
+                (along_x - dx).abs() < scale * 0.03,
+                "{along_x} instead of {dx}"
+            );
+            assert!(
+                (along_z - dz).abs() < scale * 0.03,
+                "{along_z} instead of {dz}"
+            );
+        }
+    }
+
+    #[test]
+    fn shares_are_what_the_shape_asks_for() {
+        for ocean in [0.1, 0.3, 0.6] {
+            let shape = Landform {
+                ocean,
+                ..Landform::default()
+            };
+            let land = Land::new(2, shape, 1.0);
+            let wet = (0..4000)
+                .filter(|i| {
+                    let [x, z] = [i % 63, i / 63].map(|c| f64::from(c) * 997.0 - 30_000.0);
+                    land.slow(x, z).inland < 0.0
+                })
+                .count() as f32
+                / 4000.0;
+            assert!((wet - ocean).abs() < 0.08, "{wet} instead of {ocean}");
+        }
+    }
+}

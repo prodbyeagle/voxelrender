@@ -1,6 +1,6 @@
 [package]
 name = "brick-gen"
-version = "26.12.7"
+version = "26.12.8"
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true

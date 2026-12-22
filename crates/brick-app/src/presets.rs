@@ -2,7 +2,7 @@
 //! a file of the player's own that the menu adds to.
 
 use crate::menu::SECTIONS;
-use brick_core::{Config, config::SETTINGS, error};
+use brick_core::{Config, config::SETTINGS, error, warn};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -10,8 +10,22 @@ use std::path::Path;
 pub const INCLUDED: &str = include_str!("../../../assets/presets.cfg");
 const OWN_PATH: &str = "presets.cfg";
 const OWN_GROUP: &str = "Eigene";
+/// Presets of this group are on the page about the land, all others on the first page.
+pub const LAND_GROUP: &str = "Gelände";
 /// The parts of the menu that presets of one's own keep.
-const SAVED_SECTIONS: [&str; 5] = ["Welt", "Himmel", "Licht", "Bild", "Grafik"];
+const SAVED_SECTIONS: [&str; 11] = [
+    "Welt",
+    "Land",
+    "Berge",
+    "Hügel und Täler",
+    "Wasser",
+    "Boden",
+    "Höhlen",
+    "Himmel",
+    "Licht",
+    "Bild",
+    "Grafik",
+];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preset {
@@ -68,6 +82,12 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
         let preset = presets
             .last_mut()
             .ok_or_else(|| fail("expected `[Group / Name]` first"))?;
+        // Settings come and go. Presets saved with older versions should still work.
+        let key = line.split('=').next().unwrap_or("").trim();
+        if line.contains('=') && !SETTINGS.iter().any(|s| s.key == key) {
+            warn!("presets, line {}: skipped unknown key `{key}`", index + 1);
+            continue;
+        }
         Config::default().assign(line).map_err(|e| fail(&e))?;
         preset.values.push(line.into());
     }
@@ -137,7 +157,13 @@ mod tests {
     #[test]
     fn mistakes_are_reported_with_their_line() {
         assert!(parse("time = 3").unwrap_err().contains("line 1"));
-        assert!(parse("[A / B]\ntme = 3").unwrap_err().contains("line 2"));
+        assert!(parse("[A / B]\ntime = x").unwrap_err().contains("line 2"));
         assert!(parse("[A]").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn keys_that_are_gone_are_skipped() {
+        let presets = parse("[A / B]\nmountains = 2\ntime = 3").unwrap();
+        assert_eq!(presets[0].values, ["time = 3"]);
     }
 }

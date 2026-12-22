@@ -26,6 +26,10 @@ pub struct Tree {
     spots: Voxel,
     seed: u32,
     scale: Scale,
+    /// Levels with trunks, with fine shapes, and with spots on mushrooms. See `Scale::levels`.
+    trunk_levels: u8,
+    fine_levels: u8,
+    spot_levels: u8,
 }
 
 impl Tree {
@@ -66,6 +70,9 @@ impl Tree {
             spots: *biome.leaves.last().expect("biomes have leaves"),
             seed,
             scale,
+            trunk_levels: scale.levels(TRUNK_VOXELS) as u8,
+            fine_levels: scale.levels(FINE_VOXELS) as u8,
+            spot_levels: scale.levels(1.2) as u8,
         }
     }
 
@@ -95,7 +102,7 @@ impl Tree {
             TreeKind::Pine => self.trunk * 4 / 5,
             _ => self.trunk,
         };
-        if level < self.scale.levels(TRUNK_VOXELS) && dy < trunk && self.is_trunk(level, dy, flat) {
+        if level < usize::from(self.trunk_levels) && dy < trunk && self.is_trunk(level, dy, flat) {
             return self.trunk_material;
         }
         let noise = |size: f64| {
@@ -103,7 +110,7 @@ impl Tree {
             perlin(self.seed ^ 0x1EAF, x, y, z)
         };
         // Clumps and holes blur into their average at a distance.
-        let is_fine = level < self.scale.levels(FINE_VOXELS);
+        let is_fine = level < usize::from(self.fine_levels);
         let clumps = || if is_fine { noise(11.0) } else { 0.0 };
         let holes = || {
             if level > 1 {
@@ -196,7 +203,7 @@ impl Tree {
         let rim = self.trunk as f32 - height * 0.35;
         let up = (dy as f32 - rim) / height;
         let out = flat as f32 / (self.radius * self.radius) as f32;
-        let shell = if level < self.scale.levels(FINE_VOXELS) {
+        let shell = if level < usize::from(self.fine_levels) {
             0.72
         } else {
             0.4
@@ -205,7 +212,7 @@ impl Tree {
         if up < 0.0 || out + up * up > 1.0 || out / shell + inner * inner < 1.0 {
             return AIR;
         }
-        let spotted = level < self.scale.levels(1.2) && noise(13.0) > 0.28;
+        let spotted = level < usize::from(self.spot_levels) && noise(13.0) > 0.28;
         if spotted { self.spots } else { self.leaves }
     }
 }

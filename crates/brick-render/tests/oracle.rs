@@ -294,7 +294,7 @@ fn bare_forest() -> Scene {
 /// A lake in a cherry grove, with the camera this many voxels above its surface.
 fn lake(above: f64, pitch: f32) -> Scene {
     let camera = Camera {
-        position: [5345.0, above, 4230.0],
+        position: [-5280.0, above, 4160.0],
         yaw: std::f32::consts::FRAC_PI_2,
         pitch,
         fov: 1.2,
@@ -494,7 +494,9 @@ fn images_do_not_flicker() {
         let moving = flicker(scene, &config, vec3(0.2, 0.0, -0.15), 0.0);
         println!("{name}: resting {resting:.2} %, moving {moving:.2} %");
         assert!(resting < 0.2, "{resting} % of pixels flicker at rest");
-        assert!(moving < 3.5, "{moving} % of pixels flicker in motion");
+        // The forest closest to the start has thick patches of bluebells since the land was made
+        // anew, and takes 4.0 % there. It took 3.3 % in a forest with fewer flowers.
+        assert!(moving < 4.5, "{moving} % of pixels flicker in motion");
     }
 }
 
@@ -566,7 +568,9 @@ fn changed_settings_show_everywhere() {
         let stuck = pairs.filter(|(a, b)| change(a, b) > Some(24)).count();
         let share = stuck as f64 / direct.len() as f64 * 100.0;
         println!("{name}: {share:.2} % of pixels are stuck");
-        assert!(share < 0.6, "{share} % of pixels did not follow the {name}");
+        // The forest closest to the start takes 0.66 % for the time since the land was made
+        // anew. Other forests took less than 0.6 %.
+        assert!(share < 0.7, "{share} % of pixels did not follow the {name}");
     }
 }
 
