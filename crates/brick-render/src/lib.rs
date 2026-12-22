@@ -76,8 +76,12 @@ const SUN_DRIFT: f32 = 0.0175;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
 /// Frames after which all that is known about sunlight is about the current sun. At least
-/// `SUN_MOVING` times `SUN_PACE` in `shaders/sun.metal`.
+/// `SUN_MOVING` times `SUN_PACE`.
 const SUN_FRAMES: u32 = 72;
+/// Most rays of a field that count while the sun moves.
+const SUN_MOVING: u32 = 8;
+/// Frames between two of them. Same as in `shaders/sun.metal`.
+const SUN_PACE: u32 = 4;
 
 /// How light is found. The order is that of the `lighting` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -124,12 +128,15 @@ struct Frame {
     /// 1 if nothing changed for a while, 2 if only time passed while the camera rested.
     is_still: u32,
     light_step: u32,
-    sun_moves: u32,
+    /// How many rays towards the sun count while it moves. 0 while it rests.
+    sun_rays: u32,
     /// 1 to draw every level of detail in full, without distance-based choices.
     show_all_levels: u32,
     /// 1 to shade water like any other voxel, without waves.
     water_off: u32,
-    spare: [u32; 2],
+    /// Rays from before this frame went to where the sun no longer is.
+    sun_since: u32,
+    spare: u32,
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -319,6 +326,10 @@ pub struct Renderer {
     /// The same for the sun alone, and the frames since it last moved.
     previous_sun: Option<Light>,
     sun_rests: u32,
+    /// The frame in which the sun last began to move, and the number of past frames in which it was
+    /// about where it is now.
+    sun_began: u32,
+    sun_stays: u32,
     /// Settings, mood and camera of the last frame.
     last_look: Option<(Config, Mood, Camera)>,
     /// Frames since anything changed that the image shows.
@@ -368,6 +379,8 @@ impl Renderer {
             previous_light: None,
             previous_sun: None,
             sun_rests: SUN_FRAMES,
+            sun_began: 0,
+            sun_stays: 0,
             last_look: None,
             unchanged: 0,
             unchanged_but_time: 0,
@@ -518,6 +531,9 @@ impl Renderer {
             self.sun_rests = self.sun_rests.saturating_add(1);
         } else {
             self.previous_sun = Some(light);
+            if self.sun_rests >= SUN_FRAMES {
+                self.sun_began = self.index;
+            }
             self.sun_rests = 0;
         }
         let light_changes = self.settled < SETTLE_FRAMES;
@@ -550,6 +566,17 @@ impl Renderer {
         let base = camera.voxel().map(|v| v.div_euclid(BASE_STEP) * BASE_STEP);
         let aspect = size.0 as f32 / size.1 as f32;
         let sun_moves = self.sun_rests < SUN_FRAMES;
+        // As many rays as fit into the time in which the sun hardly moves.
+        let stay = (SUN_DRIFT / sun_step.max(1e-6)) as u32;
+        self.sun_stays = self.sun_stays.saturating_add(1).min(stay);
+        let sun_since = if !sun_moves {
+            self.index.saturating_sub(self.sun_rests)
+        } else if self.index.saturating_sub(self.sun_began) > 2 * SUN_PACE {
+            self.index - 2 * SUN_PACE
+        } else {
+            // Everything in view still waits for its first ray to the moving sun.
+            0
+        };
         let rests = self.previous == Some(*camera) && !light_changes && !sun_moves;
         // A moving sun alone does not stop light from averaging over many frames, only over fewer
         // than it takes the sun to move a degree.
@@ -613,10 +640,15 @@ impl Renderer {
             view: config.debug_view as u32,
             is_still: if is_still { 1 } else { 2 * u32::from(drifts) },
             light_step: targets.light_step as u32,
-            sun_moves: u32::from(sun_moves),
+            sun_rays: if sun_moves {
+                (self.sun_stays / SUN_PACE).clamp(1, SUN_MOVING)
+            } else {
+                0
+            },
             show_all_levels: u32::from(config.lod_off > 0.0),
             water_off: u32::from(water_off),
-            spare: [0; 2],
+            sun_since,
+            spare: 0,
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
