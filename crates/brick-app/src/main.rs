@@ -4,6 +4,7 @@ mod input;
 mod menu;
 mod player;
 mod presets;
+mod relief;
 mod screens;
 mod sound;
 mod stats;
@@ -14,7 +15,7 @@ use args::{Args, USAGE};
 use assets::Assets;
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
-use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
+use brick_gen::{Biome, Focus, Landform, Streamer, Terrain, WorldSettings};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Camera, Lighting, Renderer, rings_for};
 use brick_sys::AutoreleasePool;
@@ -138,15 +139,49 @@ fn run(args: &Args) -> Result<(), String> {
 
 /// The part of the settings that decides what the world is like.
 fn world_settings(config: &Config) -> WorldSettings {
+    let c = config;
     WorldSettings {
-        seed: config.seed as u32,
-        mountains: config.mountains,
-        hills: config.hills,
-        caves: config.caves,
-        trees: config.trees,
-        plants: config.plants,
-        biome_size: config.biome_size,
-        scale: Scale::from_centimeters(config.voxel_size),
+        seed: c.seed as u32,
+        shape: Landform {
+            land_size: c.land_size,
+            continent_size: c.continent_size,
+            ocean: c.ocean,
+            land_height: c.land_height,
+            warp: c.warp,
+            mountain_height: c.mountain_height,
+            mountain_share: c.mountain_share,
+            mountain_size: c.mountain_size,
+            ridges: c.ridges,
+            erosion: c.erosion,
+            peaks: c.peaks,
+            terraces: c.terraces,
+            hill_height: c.hill_height,
+            hill_size: c.hill_size,
+            plains: c.plains,
+            cliffs: c.cliffs,
+            mesas: c.mesas,
+            valleys: c.valleys,
+            bumps: c.bumps,
+            rivers: c.rivers,
+            river_width: c.river_width,
+            river_depth: c.river_depth,
+            meanders: c.meanders,
+            lakes: c.lakes,
+            beaches: c.beaches,
+            sea_depth: c.sea_depth,
+            rock_slope: c.rock_slope,
+            snow_line: c.snow_line,
+            dunes: c.dunes,
+        },
+        water: c.water_world > 0.0,
+        caves: c.caves,
+        cave_size: c.cave_size,
+        crystals: c.crystals,
+        trees: c.trees,
+        landmarks: c.landmarks,
+        plants: c.plants,
+        biome_size: c.biome_size,
+        scale: Scale::from_centimeters(c.voxel_size),
     }
 }
 
@@ -445,6 +480,9 @@ struct Session {
     screen: Screen,
     /// The debug menu.
     menu_open: bool,
+    /// How far the view is zoomed in, as a factor, and where it is heading while R is held.
+    zoom: f32,
+    zoom_goal: f32,
     debug: Menu,
     /// All biomes, also those that the debug menu switched off, and which of them are on.
     all_biomes: Vec<Biome>,
@@ -502,6 +540,8 @@ impl Session {
             config,
             screen: Screen::Title,
             menu_open: false,
+            zoom: 1.0,
+            zoom_goal: 1.0,
             debug: Menu::default(),
             biomes_on: vec![true; all_biomes.len()],
             all_biomes,
@@ -861,6 +901,24 @@ impl Session {
             view.pitch = -0.12;
         }
         view
+    }
+
+    /// The field of view, zoomed in while R is held. The mouse wheel zooms further in or out.
+    fn zoomed_fov(&mut self, seconds: f32) -> f32 {
+        let input = &self.input;
+        let zooming = self.screen == Screen::Game && !self.menu_open && input.held(key::R);
+        if zooming {
+            if self.zoom_goal < 2.0 {
+                self.zoom_goal = 3.0;
+            }
+            // A wheel scrolled up is positive in `Input`, and zooms in.
+            self.zoom_goal = (self.zoom_goal * 1.15f32.powf(-input.scroll as f32)).clamp(1.0, 40.0);
+        } else {
+            self.zoom_goal = 1.0;
+        }
+        self.zoom += (self.zoom_goal - self.zoom) * (1.0 - (-12.0 * seconds).exp());
+        let half = (self.config.fov.to_radians() * 0.5).tan();
+        2.0 * (half / self.zoom).atan()
     }
 
     /// Builds the interface for this frame, which may change settings. `scale` is the number of
@@ -1247,7 +1305,7 @@ impl Session {
         };
         self.build_interface((width, height), scale as f32, seconds)?;
         self.update_world(seconds)?;
-        self.camera.fov = self.config.fov.to_radians();
+        self.camera.fov = self.zoomed_fov(seconds);
         if self.screen != Screen::Pause {
             self.renderer.blow(seconds, &self.config);
         }

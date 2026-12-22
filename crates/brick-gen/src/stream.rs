@@ -535,8 +535,14 @@ mod tests {
     use brick_core::bytes_of;
     use brick_world::World;
 
+    /// With caves, which are off by default.
     fn world() -> Arc<Terrain> {
-        Arc::new(Terrain::with_seed(1))
+        let settings = crate::WorldSettings {
+            caves: 1.0,
+            ..Default::default()
+        };
+        let biomes = Terrain::with_seed(1).biomes().to_vec();
+        Arc::new(Terrain::new(settings, biomes))
     }
 
     /// 64-bit FNV-1a.
@@ -556,7 +562,7 @@ mod tests {
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0x5109_5a04_1ad4_df58, 0x0e35_2a8e_1c7e_ae84],
+            [0x3852_8755_ddb1_2c07, 0xa410_66b0_19c6_84be],
             "new hashes: {hash:#018x?}"
         );
     }

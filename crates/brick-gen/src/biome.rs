@@ -1,5 +1,6 @@
 //! Biomes, as described in `assets/biomes.cfg`.
 
+use crate::landmarks::LandmarkKind;
 use brick_core::{Mood, mood::parse_color};
 use brick_world::{Voxel, find_material, materials};
 
@@ -41,9 +42,18 @@ pub struct Biome {
     pub ground: Voxel,
     pub soil: Voxel,
     pub rock: Voxel,
+    /// Rock lies in layers of these. All the same where biomes have none.
+    pub layers: [Voxel; 4],
     pub shore: Voxel,
     pub hills: f32,
     pub dunes: f32,
+    /// Share of the steps that mountains are cut into, from 0 to 1.
+    pub terraces: f32,
+    /// How high cliffs and mesas are, 1 for normal.
+    pub cliffs: f32,
+    pub mesas: f32,
+    /// Each with the share of possible places that have it.
+    pub landmarks: Vec<(LandmarkKind, f32)>,
     /// Share of possible places that have a tree.
     pub trees: f32,
     pub kinds: Vec<TreeKind>,
@@ -70,9 +80,14 @@ impl Biome {
             ground: materials::GRASS,
             soil: materials::DIRT,
             rock: materials::STONE,
+            layers: [materials::STONE; 4],
             shore: materials::SAND,
             hills: 1.0,
             dunes: 0.0,
+            terraces: 0.0,
+            cliffs: 1.0,
+            mesas: 0.0,
+            landmarks: Vec::new(),
             trees: 0.3,
             kinds: vec![TreeKind::Round],
             trunk: materials::WOOD,
@@ -106,10 +121,21 @@ impl Biome {
             "magic" => self.climate.magic = number(0.0, 1.0)?,
             "ground" => self.ground = find_material(value)?,
             "soil" => self.soil = find_material(value)?,
-            "rock" => self.rock = find_material(value)?,
+            "rock" => {
+                // One material, or several in layers.
+                let rocks = list().map(find_material).collect::<Result<Vec<_>, _>>()?;
+                self.rock = rocks[0];
+                self.layers = std::array::from_fn(|i| rocks[i % rocks.len()]);
+            }
             "shore" => self.shore = find_material(value)?,
             "hills" => self.hills = number(0.0, 5.0)?,
             "dunes" => self.dunes = number(0.0, 5.0)?,
+            "terraces" => self.terraces = number(0.0, 1.0)?,
+            "cliffs" => self.cliffs = number(0.0, 5.0)?,
+            "mesas" => self.mesas = number(0.0, 5.0)?,
+            "landmarks" => {
+                self.landmarks = list().map(parse_landmark).collect::<Result<_, _>>()?;
+            }
             "trees" => self.trees = number(0.0, 1.0)?,
             "kinds" => self.kinds = list().map(parse_kind).collect::<Result<_, _>>()?,
             "trunk" => self.trunk = find_material(value)?,
@@ -141,6 +167,16 @@ fn parse_plant(text: &str) -> Result<(usize, f32), String> {
     let share = share.filter(|share| (0.0..=1.0).contains(share));
     let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
     Ok((plant, share))
+}
+
+/// Reads the name of a landmark and how common it is, like `arch 0.05`.
+fn parse_landmark(text: &str) -> Result<(LandmarkKind, f32), String> {
+    let (name, share) = text.split_once(' ').unwrap_or((text, ""));
+    let kind = LandmarkKind::parse(name).ok_or_else(|| format!("unknown landmark `{name}`"))?;
+    let share = share.trim().parse().ok();
+    let share = share.filter(|share| (0.0..=1.0).contains(share));
+    let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
+    Ok((kind, share))
 }
 
 /// Reads the name of a sound and how often it is heard, like `owl 2`.
@@ -233,6 +269,10 @@ mod tests {
             (
                 "[A]\nsounds = owl 2, bird",
                 "line 2: `bird` needs a number per minute, up to 120",
+            ),
+            (
+                "[A]\nlandmarks = castle 1",
+                "line 2: unknown landmark `castle`",
             ),
             ("[A]\ncolour = 1", "line 2: unknown key `colour`"),
             ("", "there are no biomes"),

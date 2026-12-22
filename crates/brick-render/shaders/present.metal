@@ -85,8 +85,14 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
 // The color of a surface for the views that explain the image.
 // `meters` is the distance to the surface.
 static float3 view_color(uint view, float3 color, float3 albedo, float3 light, float3 n, int level,
-                         float meters) {
+                         float meters, float3 sun) {
     if (view == VIEW_LIGHT) return light * 0.6;
+    if (view == VIEW_SUN) {
+        // Yellow where the sun shines on a surface, blue where it is turned away.
+        float facing = dot(n, sun);
+        return facing > 0.0 ? float3(1.0, 0.82, 0.35) * (0.4 + 0.6 * facing)
+                            : float3(0.2, 0.35, 0.8) * (0.5 + 0.5 * facing + 0.5);
+    }
     if (view == VIEW_ALBEDO) return albedo;
     if (view == VIEW_DISTANCE) {
         // From red at a meter through the rainbow to violet at 4 km. Every doubling of the
@@ -103,6 +109,33 @@ static float3 view_color(uint view, float3 color, float3 albedo, float3 light, f
     }
     if (view == VIEW_SURFACES) return (n * 0.5 + 0.5) * 1.5;
     return color;
+}
+
+// An arrow in the top right corner that points where the sun is, as seen from the camera. A ring
+// means the sun is behind the camera, and the arrow then points where it would be on screen.
+static float3 sun_arrow(float2 uv, constant Frame &frame, float3 color) {
+    float3 sun = frame.light.sun.xyz;
+    float3 right = normalize(frame.camera.right.xyz);
+    float3 up = normalize(frame.camera.up.xyz);
+    float2 direction = float2(dot(sun, right), -dot(sun, up));
+    float aspect = float(frame.size.x) / float(frame.size.y);
+    float2 origin = float2(0.9, 0.12);
+    // Distances in units of the screen height, so that the arrow keeps its shape.
+    float2 p = (uv - origin) * float2(aspect, 1.0);
+    float2 tip = normalize(direction + 1e-6) * 0.07;
+    float along = saturate(dot(p, tip) / dot(tip, tip));
+    float line = length(p - tip * along) - 0.004;
+    float head = length(p - tip) - 0.012;
+    float base = length(p) - 0.012;
+    float ring = abs(length(p) - 0.075) - 0.003;
+    float3 ink = sun.y > 0.0 ? float3(1.0, 0.9, 0.3) : float3(0.4, 0.45, 0.6);
+    float3 result = color;
+    bool behind = dot(sun, frame.camera.forward.xyz) < 0.0;
+    if (behind && ring < 0.0) result = ink;
+    if (!behind && (line < 0.0 || head < 0.0)) result = ink;
+    if (behind && (line < 0.0 || head < 0.0)) result = ink;
+    if (base < 0.0) result = float3(0.05);
+    return result;
 }
 
 kernel void
@@ -179,7 +212,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         if (frame.view != 0) {
             if (is_water) seen = float3(materials[surface.material].albedo);
             color = view_color(frame.view, color, seen, arriving, n, surface.level,
-                               t * voxel_meters(frame));
+                               t * voxel_meters(frame), frame.light.sun.xyz);
         }
         color =
             mix(air_color(d, sky_light), color, clear_air(frame.camera.position.xyz, d, t, frame));
@@ -194,6 +227,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         ((surface.face == PLANT_FACE || surface.material == WATER || frame.water.x > 0.0) &&
          frame.wind.z > 0.0);
     color = min(color, 100.0);
+    if (frame.view == VIEW_SUN) color = sun_arrow(pixel_uv(at, frame), frame, color);
     if (frame.air.z == 1.0) color = tone_down(color);
     colors.write(float4(color, moves ? 0.0 : 1.0), at);
     depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);

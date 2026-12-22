@@ -100,12 +100,57 @@ settings! {
     /// Width of a voxel. Plants always have the finest one.
     /// Plants only grow on multiples of 2.5 cm from 5 cm on. Small voxels also see less far.
     voxel_size = 7.5, "Voxelgröße", 1.25..20.0 / 1.25, Centimeters;
-    mountains = 1.0, "Berge", 0.0..3.0 / 0.05, Percent;
-    hills = 1.0, "Hügel", 0.0..3.0 / 0.05, Percent;
-    caves = 1.0, "Höhlen", 0.0..3.0 / 0.05, Percent;
     trees = 1.0, "Bäume", 0.0..3.0 / 0.05, Percent;
     plants = 1.0, "Pflanzen", 0.0..1.6 / 0.05, Percent;
+    /// Rocks, arches, stone circles, giant trees and crystals.
+    landmarks = 1.0, "Wahrzeichen", 0.0..3.0 / 0.05, Percent;
     biome_size = 1.0, "Biomgröße", 0.2..4.0 / 0.05, Percent;
+    /// The shape of the land. See `Landform` in `brick-gen`.
+    land_size = 1.0, "Landschaftsgröße", 0.3..4.0 / 0.05, Percent;
+    continent_size = 1.0, "Kontinentgröße", 0.25..4.0 / 0.05, Percent;
+    /// Share of the world under the sea.
+    ocean = 0.3, "Meeresanteil", 0.0..0.9 / 0.01, Percent;
+    land_height = 1.0, "Landhöhe", 0.0..3.0 / 0.05, Percent;
+    /// How winding coasts, mountain ranges and rivers are.
+    warp = 1.0, "Verwirbelung", 0.0..2.5 / 0.05, Percent;
+    mountain_height = 45.0, "Berghöhe", 0.0..200.0 / 1.0, Meters;
+    /// Share of the land with mountains.
+    mountain_share = 0.3, "Gebirgsanteil", 0.0..1.0 / 0.01, Percent;
+    mountain_size = 1.0, "Bergbreite", 0.3..3.0 / 0.05, Percent;
+    /// From round tops to sharp ridges.
+    ridges = 0.3, "Grate", 0.0..1.0 / 0.05, Percent;
+    /// How much slopes wear away detail.
+    erosion = 0.35, "Erosion", 0.0..3.0 / 0.05, Percent;
+    /// Crags at the top of mountains.
+    peaks = 0.6, "Zacken", 0.0..3.0 / 0.05, Percent;
+    terraces = 0.0, "Terrassen", 0.0..1.0 / 0.05, Percent;
+    hill_height = 1.0, "Hügelhöhe", 0.0..4.0 / 0.05, Percent;
+    hill_size = 1.0, "Hügelbreite", 0.3..3.0 / 0.05, Percent;
+    /// Share of the lowland without hills.
+    plains = 0.25, "Ebenen", 0.0..1.0 / 0.01, Percent;
+    /// Steep steps in the lowland.
+    cliffs = 1.0, "Klippen", 0.0..3.0 / 0.05, Percent;
+    /// In deserts and savannas.
+    mesas = 1.0, "Tafelberge", 0.0..3.0 / 0.05, Percent;
+    valleys = 1.0, "Talbreite", 0.2..3.0 / 0.05, Percent;
+    bumps = 1.0, "Unebenheit", 0.0..4.0 / 0.05, Percent;
+    rivers = 1.0, "Flüsse", 0.0..3.0 / 0.05, Percent;
+    river_width = 1.0, "Flussbreite", 0.3..4.0 / 0.05, Percent;
+    river_depth = 1.0, "Flusstiefe", 0.2..4.0 / 0.05, Percent;
+    /// How much rivers wind.
+    meanders = 1.0, "Flusswindungen", 0.0..2.5 / 0.05, Percent;
+    lakes = 1.0, "Seen", 0.0..3.0 / 0.05, Percent;
+    beaches = 1.0, "Strände", 0.0..3.0 / 0.05, Percent;
+    sea_depth = 1.0, "Meerestiefe", 0.2..3.0 / 0.05, Percent;
+    /// Slopes steeper than this are bare rock.
+    rock_slope = 46.0, "Fels ab Steigung", 15.0..85.0 / 1.0, Degrees;
+    /// Height above which snow lies where it is neither warm nor cold.
+    snow_line = 38.0, "Schneegrenze", 12.0..200.0 / 1.0, Meters;
+    dunes = 1.0, "Dünen", 0.0..3.0 / 0.05, Percent;
+    /// Off for now.
+    caves = 0.0, "Höhlen", 0.0..3.0 / 0.05, Percent;
+    cave_size = 1.0, "Höhlengröße", 0.4..3.0 / 0.05, Percent;
+    crystals = 1.0, "Kristalle", 0.0..3.0 / 0.05, Percent;
     /// Below 0 is bluish, above is yellowish.
     warmth = 0.0, "Farbwärme", -1.0..1.0 / 0.05, Percent;
     saturation = 1.0, "Sättigung", 0.0..2.0 / 0.05, Percent;
@@ -137,14 +182,16 @@ settings! {
     /// Skips the waves and the shading of water surfaces. Water looks like plain voxels. For
     /// measuring what water costs.
     water_off = 0.0, "Wasser aus", 0.0..1.0 / 1.0, None, SWITCH;
+    /// Whether the world has water at all. Without it, seas and lakes are bare ground under air.
+    water_world = 1.0, "Wasser in der Welt", 0.0..1.0 / 1.0, None, SWITCH;
     /// Skips blurring the noise out of light. For measuring what it costs.
     denoise_off = 0.0, "Entrauschen aus", 0.0..1.0 / 1.0, None, SWITCH;
     /// Stops updating the light cache. Light stays as it was, and is missing where nothing was
     /// seen before. For measuring what the cache costs.
     cache_off = 0.0, "Licht-Cache anhalten", 0.0..1.0 / 1.0, None, SWITCH;
     /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
-    debug_view = 0.0, "Ansicht", 0.0..5.0 / 1.0, None, &[
-        "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand",
+    debug_view = 0.0, "Ansicht", 0.0..6.0 / 1.0, None, &[
+        "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand", "Sonne",
     ];
     vsync = 1.0, "VSync", 0.0..1.0 / 1.0, None, SWITCH;
     max_fps = 260.0, "Maximale Bildrate", 30.0..260.0 / 10.0, FramesPerSecond;
@@ -193,6 +240,7 @@ impl Setting {
             }
             Unit::HoursPerSecond => format!("{value:.2} h/s").replace('.', ","),
             Unit::MetersPerSecond => format!("{value:.0} m/s"),
+            Unit::Meters if value.abs() >= 10.0 => format!("{value:.0} m"),
             Unit::Meters => format!("{value:.2} m").replace('.', ","),
             Unit::Centimeters => format!("{value:.1} cm").replace('.', ","),
             Unit::FramesPerSecond if value >= self.max => "Unbegrenzt".into(),

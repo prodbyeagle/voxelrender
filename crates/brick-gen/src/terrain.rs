@@ -1,15 +1,14 @@
-//! The shape of the land, and what it is made of.
-//!
-//! Several slow maps lie on top of each other, much like in Minecraft: how far inland a place is,
-//! how worn down the land is, where ridges and valleys run, and the climate. Together they decide
-//! the height of the ground and the biome.
+//! What the land is made of: ground, biomes, caves, trees and plants. Its shape comes from
+//! `land`.
 //!
 //! Positions are in world voxels, and the sea is at height 0. Sizes are written down in steps of
 //! 5 cm, and `Scale` turns them into voxels. Every function can produce the world
 //! at any level of detail, where a voxel is `1 << level` world voxels wide.
 
 use crate::biome::{Biome, Climate, DEFAULT_BIOMES, parse_biomes};
-use crate::noise::{fbm, hash, perlin};
+use crate::land::{Land, Landform, Slow, smoothstep};
+use crate::landmarks::{Landmark, layer};
+use crate::noise::{gradient, hash, perlin};
 use crate::trees::Tree;
 use brick_core::Mood;
 use brick_plants::{Footprints, Habitat, Look, Shape};
@@ -25,23 +24,24 @@ const SEA_LEVEL: i32 = 0;
 /// Caves reach down to this height, and are filled with lava up to another.
 const CAVE_BOTTOM: i32 = -320;
 const LAVA_LEVEL: i32 = -256;
-/// Water belongs to the sea where the map of how far inland a place is has less than this.
-const COAST: f32 = -0.12;
-/// Rivers run where the map of ridges is closer to zero than this.
-const RIVER_WIDTH: f32 = 0.045;
 /// The open sea: its color, and how far one can see in it, in meters.
 const SEA_COLOR: [f32; 3] = [0.008, 0.075, 0.165];
 const SEA_CLARITY: f32 = 2.0;
 /// Caves stay this far below the ground, except where there are entrances.
 const CAVE_COVER: i32 = 30;
+/// Caves reach no deeper than this below the ground. Mountains would otherwise be full of them,
+/// which takes room and time to draw, as every wall of a cave is drawn.
+const CAVE_DEPTH: i32 = 480;
 /// Cave walls are where the cave field crosses this value.
 const CAVE_RADIUS: f32 = 0.022;
 /// Crystals grow in rock where the field is below this multiple of the radius...
 const CRYSTAL_REACH: f32 = 1.35;
-/// ...and another noise is above this.
+/// ...and another noise is above this, for the normal amount of crystals.
 const CRYSTAL_NOISE: f32 = 0.52;
 /// Trees stand on a jittered grid with cells this wide. No tree reaches past a neighboring cell.
 const TREE_SPACING: i32 = 96;
+/// The same for landmarks.
+const LANDMARK_SPACING: i32 = 280;
 /// Trees are there where voxels are no wider than this, in meters. Further away the ground is
 /// speckled in their color instead.
 const TREE_VOXELS: f32 = 3.2;
@@ -54,19 +54,23 @@ const CAVE_VOXELS: f32 = 0.4;
 const PLANT_VOXELS: f32 = 0.16;
 /// Water lilies grow where it is at most this deep.
 const LILY_DEPTH: i32 = 14;
-/// Slopes steeper than this are bare rock.
-const STEEP: f32 = 1.05;
 /// Biomes end at ragged lines. This is how far their edges are moved, in units of climate.
 const RAGGED: f32 = 0.12;
 
-/// What can be changed about a world without touching code. 1 is normal for all of them.
+/// What can be changed about a world without touching code. Factors are 1 for normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WorldSettings {
     pub seed: u32,
-    pub mountains: f32,
-    pub hills: f32,
+    pub shape: Landform,
     pub caves: f32,
+    /// Width of tunnels and caves.
+    pub cave_size: f32,
+    pub crystals: f32,
     pub trees: f32,
+    /// Whether there is water. Without it, seas and lakes are bare ground under air.
+    pub water: bool,
+    /// How many landmarks there are, like arches and giant trees.
+    pub landmarks: f32,
     pub plants: f32,
     pub biome_size: f32,
     pub scale: Scale,
@@ -76,10 +80,13 @@ impl Default for WorldSettings {
     fn default() -> Self {
         Self {
             seed: 1,
-            mountains: 1.0,
-            hills: 1.0,
-            caves: 1.0,
+            shape: Landform::default(),
+            caves: 0.0,
+            cave_size: 1.0,
+            crystals: 1.0,
             trees: 1.0,
+            water: true,
+            landmarks: 1.0,
             plants: 1.0,
             biome_size: 1.0,
             scale: Scale::default(),
@@ -94,6 +101,11 @@ pub struct Terrain {
     scale: Scale,
     sizes: Sizes,
     footprints: Footprints,
+    land: Land,
+    /// Slopes steeper than this are bare rock, as height per width.
+    steep: f32,
+    /// Crystals grow where their noise is above this.
+    crystal_noise: f32,
 }
 
 /// Some of the sizes above, in voxels.
@@ -101,55 +113,14 @@ struct Sizes {
     cave_bottom: i32,
     lava_level: i32,
     cave_cover: i32,
+    cave_depth: i32,
     tree_spacing: i32,
     tree_radius: i32,
     tree_levels: usize,
+    landmark_spacing: i32,
+    landmark_radius: i32,
     cave_levels: usize,
     plant_levels: usize,
-}
-
-/// Maps that change slowly from place to place.
-#[derive(Clone, Copy, Debug, Default)]
-struct Slow {
-    /// From -1, deep sea, over about -0.15, the coast, to 1.
-    inland: f32,
-    /// Height of mountains, in voxels.
-    relief: f32,
-    /// Zero along the lines where rivers run.
-    ridge: f32,
-    temperature: f32,
-    moisture: f32,
-    magic: f32,
-    hills: f32,
-    dunes: f32,
-    /// Caves are open to the surface where this is above 0.
-    entrance: f32,
-}
-
-impl Slow {
-    fn mix(a: &Self, b: &Self, t: f32) -> Self {
-        let mix = |get: fn(&Self) -> f32| get(a) + (get(b) - get(a)) * t;
-        Self {
-            inland: mix(|s| s.inland),
-            relief: mix(|s| s.relief),
-            ridge: mix(|s| s.ridge),
-            temperature: mix(|s| s.temperature),
-            moisture: mix(|s| s.moisture),
-            magic: mix(|s| s.magic),
-            hills: mix(|s| s.hills),
-            dunes: mix(|s| s.dunes),
-            entrance: mix(|s| s.entrance),
-        }
-    }
-
-    /// Climate on the ground at some height, in steps of 5 cm. It gets colder higher up.
-    fn climate(&self, height: f32) -> Climate {
-        Climate {
-            temperature: self.temperature - (height - 220.0).max(0.0) / 620.0,
-            moisture: self.moisture,
-            magic: self.magic,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -183,6 +154,7 @@ pub struct Column {
     top: i32,
     has_entrance: bool,
     trees: Vec<Tree>,
+    landmarks: Vec<Landmark>,
     plants: Vec<Plant>,
 }
 
@@ -203,6 +175,8 @@ struct Ground {
     steep: bool,
     snowy: bool,
     entrance: bool,
+    /// Sand on beds and beaches. Other shores are grass.
+    sand: bool,
 }
 
 /// The ground of a column of bricks.
@@ -217,33 +191,61 @@ pub struct Grounds {
     columns: Vec<OnceLock<ColumnGround>>,
     /// Voxels between points where the slow maps are worked out, and those points.
     slow_step: i32,
+    /// Voxels between points where mountains, hills and bumps are worked out.
+    rough_step: i32,
+    rough_side: i32,
+    roughs: Vec<OnceLock<f32>>,
     slow_side: i32,
     slows: Vec<OnceLock<Slow>>,
     /// One for every square that can have a tree.
     first_tree: [i32; 2],
     tree_side: i32,
     trees: Vec<OnceLock<Option<Tree>>>,
+    first_landmark: [i32; 2],
+    landmark_side: i32,
+    landmarks: Vec<OnceLock<Option<Landmark>>>,
 }
 
 impl Grounds {
     /// Further than any plant reaches.
     const MARGIN: i32 = 2;
+    /// More of the slow maps on every side, for points of the rough ones beyond the edge.
+    const SLOW_MARGIN: i32 = 2;
 
     /// For `side`² columns, of which the first is at `first`.
     pub fn new(terrain: &Terrain, level: usize, first: [i32; 2], side: i32) -> Self {
         let side = side + 2 * Self::MARGIN;
-        // Up to 10 m apart nearby. Far away, nobody sees the difference.
+        // Up to 5 m apart nearby. Far away, nobody sees the difference.
         let voxel = terrain.scale.meters() * (1 << level) as f32;
-        let slow_step = match 10.0 / voxel {
+        let slow_step = match 5.0 / voxel {
             8.0.. => 8,
             4.0.. => 4,
             _ => 2,
         };
-        let slow_side = side * SIZE / slow_step + 1;
+        let slow_side = side * SIZE / slow_step + 1 + 2 * Self::SLOW_MARGIN;
+        // Up to a third of a meter apart, or every voxel where voxels are wider.
+        let rough_step = match 0.31 / voxel {
+            8.0.. => 8,
+            4.0.. => 4,
+            2.0.. => 2,
+            _ => 1,
+        };
+        let rough_side = if rough_step > 1 {
+            side * SIZE / rough_step + 4
+        } else {
+            0
+        };
         // Trees reach into neighboring squares, and plants look a little further.
         let spacing = terrain.sizes.tree_spacing;
         let first_tree = first.map(|c| ((c * SIZE) << level).div_euclid(spacing) - 3);
         let tree_side = if level < terrain.sizes.tree_levels {
+            ((side * SIZE) << level) / spacing + 7
+        } else {
+            0
+        };
+        let spacing = terrain.sizes.landmark_spacing;
+        let first_landmark = first.map(|c| ((c * SIZE) << level).div_euclid(spacing) - 3);
+        let landmark_side = if level < terrain.sizes.tree_levels {
             ((side * SIZE) << level) / spacing + 7
         } else {
             0
@@ -255,9 +257,19 @@ impl Grounds {
             columns: (0..side * side).map(|_| OnceLock::new()).collect(),
             slow_step,
             slow_side,
+            rough_step,
+            rough_side,
+            roughs: (0..rough_side * rough_side)
+                .map(|_| OnceLock::new())
+                .collect(),
             first_tree,
             tree_side,
             trees: (0..tree_side * tree_side)
+                .map(|_| OnceLock::new())
+                .collect(),
+            first_landmark,
+            landmark_side,
+            landmarks: (0..landmark_side * landmark_side)
                 .map(|_| OnceLock::new())
                 .collect(),
             slows: (0..slow_side * slow_side)
@@ -273,17 +285,49 @@ impl Grounds {
 
     fn tree(&self, terrain: &Terrain, x: i32, z: i32) -> Option<Tree> {
         let index = x - self.first_tree[0] + (z - self.first_tree[1]) * self.tree_side;
-        *self.trees[index as usize].get_or_init(|| terrain.tree(x, z))
+        *self.trees[index as usize].get_or_init(|| {
+            let landmark = |x, z| self.landmark(terrain, x, z);
+            terrain.tree(x, z, landmark)
+        })
+    }
+
+    fn landmark(&self, terrain: &Terrain, x: i32, z: i32) -> Option<Landmark> {
+        let index = x - self.first_landmark[0] + (z - self.first_landmark[1]) * self.landmark_side;
+        *self.landmarks[index as usize].get_or_init(|| terrain.landmark(x, z))
     }
 
     /// The slow maps at one of the points that are worked out.
     fn slow(&self, terrain: &Terrain, [x, z]: [i32; 2]) -> &Slow {
-        let from = self.first.map(|c| c * SIZE / self.slow_step);
+        let from = self
+            .first
+            .map(|c| c * SIZE / self.slow_step - Self::SLOW_MARGIN);
         let index = x - from[0] + (z - from[1]) * self.slow_side;
         self.slows[index as usize].get_or_init(|| {
             let voxel = 1 << self.level;
             let [x, z] = [x, z].map(|c| c * self.slow_step * voxel + voxel / 2);
             terrain.slow(x, z)
+        })
+    }
+
+    /// The slow maps between those points, for a voxel of this level.
+    fn slow_between(&self, terrain: &Terrain, at: [i32; 2]) -> Slow {
+        let [x, z] = at.map(|c| c.div_euclid(self.slow_step));
+        let [tx, tz] = at.map(|c| c.rem_euclid(self.slow_step) as f32 / self.slow_step as f32);
+        let corner = |dx, dz| self.slow(terrain, [x + dx, z + dz]);
+        let near = Slow::mix(corner(0, 0), corner(1, 0), tx);
+        Slow::mix(&near, &Slow::mix(corner(0, 1), corner(1, 1), tx), tz)
+    }
+
+    /// [`Land::rough`] at one of the points where it is worked out.
+    fn rough(&self, terrain: &Terrain, [x, z]: [i32; 2], detail: f64) -> f32 {
+        let from = self.first.map(|c| c * SIZE / self.rough_step - 1);
+        let index = x - from[0] + (z - from[1]) * self.rough_side;
+        *self.roughs[index as usize].get_or_init(|| {
+            let at = [x, z].map(|c| c * self.rough_step);
+            let slow = self.slow_between(terrain, at);
+            let voxel = 1 << self.level;
+            let [x, z] = at.map(|c| c * voxel + voxel / 2);
+            terrain.rough(&slow, x, z, detail)
         })
     }
 
@@ -302,26 +346,6 @@ pub enum Filling {
     Mixed(Box<Voxels>),
 }
 
-/// Connects points with lines. They must be in order of their first values.
-fn spline(points: &[(f32, f32)], x: f32) -> f32 {
-    let after = points.partition_point(|(px, _)| *px <= x);
-    if after == 0 {
-        return points[0].1;
-    }
-    let (x0, y0) = points[after - 1];
-    let Some((x1, y1)) = points.get(after) else {
-        return y0;
-    };
-    let t = (x - x0) / (x1 - x0);
-    y0 + (y1 - y0) * t * t * (3.0 - 2.0 * t)
-}
-
-/// Goes from 0 to 1 between the edges, which may be in either order.
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
-}
-
 impl Terrain {
     pub fn new(settings: WorldSettings, biomes: Vec<Biome>) -> Self {
         assert!(!biomes.is_empty() && biomes.len() < 256);
@@ -335,13 +359,28 @@ impl Terrain {
                 cave_bottom: scale.size(CAVE_BOTTOM),
                 lava_level: scale.size(LAVA_LEVEL),
                 cave_cover: scale.size(CAVE_COVER),
+                cave_depth: scale.size(CAVE_DEPTH),
                 tree_spacing: scale.size(TREE_SPACING),
                 tree_radius: scale.size(Tree::MAX_RADIUS),
+                landmark_spacing: scale.size(LANDMARK_SPACING),
+                landmark_radius: scale.size(Landmark::MAX_RADIUS),
                 tree_levels: scale.levels(TREE_VOXELS),
                 cave_levels: scale.levels(CAVE_VOXELS),
                 plant_levels: scale.levels(PLANT_VOXELS),
             },
             footprints: Footprints::new(scale),
+            land: Land::new(settings.seed, settings.shape, settings.biome_size),
+            steep: settings
+                .shape
+                .rock_slope
+                .clamp(1.0, 89.0)
+                .to_radians()
+                .tan(),
+            crystal_noise: if settings.crystals > 0.0 {
+                CRYSTAL_NOISE + (1.0 - settings.crystals) * 0.12
+            } else {
+                f32::INFINITY
+            },
         }
     }
 
@@ -363,96 +402,77 @@ impl Terrain {
         &self.biomes
     }
 
+    /// The slow maps at a place in voxels.
     fn slow(&self, x: i32, z: i32) -> Slow {
-        let [x, z] = [x, z].map(|c| f64::from(c) / f64::from(self.scale.fine()));
-        // Noise rarely gets past 0.6. Stretch it to about -1 to 1.
-        let map = |salt: u32, wavelength: f64, octaves| {
-            fbm(self.seed ^ salt, x, z, wavelength, octaves, 0.0) * 1.7
-        };
-        let size = f64::from(self.settings.biome_size);
-        let inland = map(0x3A7C, 22_000.0, 4) + 0.22;
-        let erosion = map(0x51D6, 11_000.0, 3);
-        let relief = spline(
-            &[
-                (-0.9, 1150.0),
-                (-0.6, 820.0),
-                (-0.35, 430.0),
-                (-0.1, 150.0),
-                (0.2, 48.0),
-                (0.6, 18.0),
-            ],
-            erosion,
-        );
-        let mut slow = Slow {
-            inland,
-            relief: relief * smoothstep(-0.18, 0.2, inland) * self.settings.mountains,
-            ridge: map(0x9EA4, 4600.0, 4),
-            temperature: map(0x7E39, 15_000.0 * size, 2),
-            moisture: map(0x4D01, 11_000.0 * size, 2),
-            magic: smoothstep(0.34, 0.46, map(0x3A61, 9_000.0 * size, 2)),
-            ..Slow::default()
-        };
+        let meters = f64::from(self.scale.meters());
+        let mut slow = self.land.slow(f64::from(x) * meters, f64::from(z) * meters);
         // Only where there is rock. Holes in flat meadows look like mistakes.
-        let opening = perlin(self.seed ^ 0xE27, x / 900.0, 0.5, z / 900.0);
-        slow.entrance = (opening - 0.05).min((slow.relief - 220.0) / 400.0);
-        // Blend what biomes do to the ground, or there would be steps between them.
-        let climate = slow.climate(0.0);
-        let mut total = 0.0;
+        let [px, pz] = [x, z].map(|c| f64::from(c) / (900.0 * f64::from(self.scale.fine())));
+        let opening = perlin(self.seed ^ 0xE27, px, 0.5, pz);
+        // Rare, or tunnels just under the ground would lie open as trenches all over mountains.
+        slow.entrance = (opening - 0.55).min((slow.mountains - 25.0) / 25.0);
+        // Blend what biomes do to the ground, or there would be steps between them. Biomes with
+        // magic and those without are blended apart, and then over the wide edge of magic lands,
+        // as hills that shrink within a few meters would be cliffs.
+        let mut sums = [[0.0f32; 6]; 2];
         for biome in &self.biomes {
-            let weight = (-climate.distance(&biome.climate) * 14.0).exp() + 1e-9;
-            slow.hills += biome.hills * weight;
-            slow.dunes += biome.dunes * weight;
-            total += weight;
+            let t = slow.temperature - biome.climate.temperature;
+            let m = slow.moisture - biome.climate.moisture;
+            let weight = (-(t * t + m * m) * 5.0).exp() + 1e-9;
+            let sum = &mut sums[usize::from(biome.climate.magic > 0.5)];
+            let factors = [
+                biome.hills,
+                biome.dunes,
+                biome.terraces,
+                biome.cliffs,
+                biome.mesas,
+                1.0,
+            ];
+            for (sum, value) in sum.iter_mut().zip(factors) {
+                *sum += value * weight;
+            }
         }
-        slow.hills *= self.settings.hills / total;
-        slow.dunes *= self.settings.hills / total;
+        let [plain, magic] = sums
+            .map(|[factors @ .., total]| (total > 0.0).then(|| factors.map(|value| value / total)));
+        let [hills, dunes, terraces, cliffs, mesas] = match (plain, magic) {
+            (Some(plain), Some(magic)) => {
+                std::array::from_fn(|i| plain[i] + (magic[i] - plain[i]) * slow.soft_magic)
+            }
+            (Some(only), None) | (None, Some(only)) => only,
+            (None, None) => [1.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        slow.hills *= hills;
+        // Dunes have sharp crests. Low ones beyond deserts would run across the land as lines.
+        slow.dunes *= dunes * smoothstep(0.25, 0.6, dunes);
+        slow.cliffs *= cliffs;
+        // Low ones would be single steps in the ground.
+        slow.mesas *= mesas * smoothstep(0.2, 0.5, mesas);
+        slow.terraces = (slow.terraces + terraces).min(1.0);
         slow
     }
 
-    /// Ground height, leaving out features smaller than `detail`.
+    /// Climate on the ground at some height, in voxels. It gets colder higher up.
+    fn climate(&self, slow: &Slow, height: f32) -> Climate {
+        let meters = height * self.scale.meters();
+        Climate {
+            temperature: slow.temperature - (meters - 11.0).max(0.0) / self.land.lapse(),
+            moisture: slow.moisture,
+            magic: slow.magic,
+        }
+    }
+
+    /// Ground height in voxels, leaving out features smaller than `detail` voxels.
     fn surface(&self, slow: &Slow, x: i32, z: i32, detail: f64) -> f32 {
-        let [x, z, detail] =
-            [f64::from(x), f64::from(z), detail].map(|c| c / f64::from(self.scale.fine()));
-        let base = spline(
-            &[
-                (-1.0, -420.0),
-                (-0.55, -250.0),
-                (-0.32, -90.0),
-                (-0.2, -16.0),
-                (-0.13, 5.0),
-                (0.0, 26.0),
-                (0.35, 70.0),
-                (0.8, 140.0),
-            ],
-            slow.inland,
-        );
-        // Folding the map twice turns its zero lines into valleys, with ridges halfway between.
-        let fold = 1.0 - ((slow.ridge.abs() * 3.0).min(3.0) - 2.0).abs();
-        let peak = ((fold + 1.0) * 0.5).clamp(0.0, 1.0).powf(1.5);
+        let meters = self.scale.meters();
+        let [x, z, detail] = [f64::from(x), f64::from(z), detail].map(|c| c * f64::from(meters));
+        self.land.surface(slow, x, z, detail) / meters
+    }
 
-        let rough = fbm(self.seed ^ 0x6C1F, x, z, 1500.0, 7, detail);
-        let crests = (1.0 - rough.abs() * 2.2).max(0.0).powi(2);
-        let mountains = slow.relief * (peak * (0.5 + 0.5 * crests) + rough * 0.16);
-
-        let hills = fbm(self.seed, x, z, 640.0, 6, detail) * 26.0 * slow.hills;
-        let mut height = base + mountains + hills;
-        if slow.dunes > 0.01 {
-            let wind = fbm(self.seed ^ 0xD07E, x + z * 0.4, z * 0.45, 420.0, 3, detail);
-            height += (1.0 - wind.abs() * 2.4).max(0.0).powi(2) * 46.0 * slow.dunes;
-        }
-
-        // Rivers follow the valleys, with gentle banks, but do not cut through mountains.
-        let distance = slow.ridge.abs();
-        let lowland = smoothstep(260.0, 90.0, slow.relief) * smoothstep(-0.16, -0.05, slow.inland);
-        let bank = smoothstep(0.2, 0.03, distance) * lowland;
-        if bank > 0.0 && height > 4.0 {
-            height += (4.0 + (height - 4.0) * 0.12 - height) * bank;
-        }
-        let bed = smoothstep(RIVER_WIDTH, 0.012, distance) * lowland;
-        if height > -14.0 {
-            height += (-14.0 - height) * bed;
-        }
-        height * self.scale.fine()
+    /// See [`Land::rough`]. In meters.
+    fn rough(&self, slow: &Slow, x: i32, z: i32, detail: f64) -> f32 {
+        let meters = f64::from(self.scale.meters());
+        let [x, z, detail] = [f64::from(x), f64::from(z), detail].map(|c| c * meters);
+        self.land.rough(slow, x, z, detail)
     }
 
     /// Height of the topmost ground voxel plus one, at full detail.
@@ -481,17 +501,17 @@ impl Terrain {
     pub fn climate_at(&self, x: i32, z: i32) -> Climate {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, 0.0);
-        slow.climate(height / self.scale.fine())
+        self.climate(&slow, height)
     }
 
     /// What there is at a place, leaving out features of the ground smaller than `detail`, in voxels.
     pub fn site(&self, x: i32, z: i32, detail: f64) -> Site {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, detail);
-        let biome = self.pick_biome(&slow.climate(height / self.scale.fine()), 0.0) as usize;
-        let water = (height < SEA_LEVEL as f32).then_some(if slow.inland < COAST {
+        let biome = self.pick_biome(&self.climate(&slow, height), 0.0) as usize;
+        let water = (height < SEA_LEVEL as f32).then_some(if slow.inland < 0.0 {
             WaterKind::Sea
-        } else if slow.ridge.abs() < RIVER_WIDTH {
+        } else if self.land.is_river(&slow) {
             WaterKind::River
         } else {
             WaterKind::Lake
@@ -536,7 +556,7 @@ impl Terrain {
     }
 
     fn local_mood(&self, x: i32, z: i32) -> Mood {
-        let climate = self.slow(x, z).climate(0.0);
+        let climate = self.climate(&self.slow(x, z), 0.0);
         let mut mood = Mood::default();
         let mut total = 0.0;
         for biome in &self.biomes {
@@ -563,7 +583,7 @@ impl Terrain {
     fn water(&self, x: i32, z: i32, detail: f64) -> Water {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, detail);
-        let climate = slow.climate(0.0);
+        let climate = self.climate(&slow, 0.0);
         let mut water = Water::default();
         let mut total = 0.0;
         for biome in &self.biomes {
@@ -577,7 +597,7 @@ impl Terrain {
             total += weight;
         }
         // Far out, the sea looks the same everywhere, with only a touch of the closest land.
-        let open = smoothstep(-0.12, -0.34, slow.inland);
+        let open = smoothstep(-0.02, -0.25, slow.inland);
         let sea = |own: f32, sea: f32| own + (sea - own) * open * 0.85;
         Water {
             color: std::array::from_fn(|i| sea(water.color[i] / total, SEA_COLOR[i])),
@@ -596,16 +616,18 @@ impl Terrain {
             // Out of the sea, if need be.
             None => ring_search(from, self.scale.size(500), 130, |x, z| {
                 let slow = self.slow(x, z);
-                slow.inland > -0.08 && slow.relief < 420.0
+                slow.inland > 0.04 && slow.mountains < 20.0 && slow.lake < 0.5
             })?,
             Some(biome) => ring_search(from, self.scale.size(700), 130, |x, z| {
                 let slow = self.slow(x, z);
                 let around = [(0, 0), (500, 0), (-500, 0), (0, 500), (0, -500)]
                     .map(|(dx, dz)| (self.scale.size(dx), self.scale.size(dz)));
-                slow.inland > 0.0
-                    && slow.relief < 420.0
+                let ground = self.scale.size(60) as f32;
+                slow.inland > 0.06
+                    && slow.mountains < 20.0
+                    && slow.lake < 0.5
                     && around.iter().all(|(dx, dz)| {
-                        let climate = self.slow(x + dx, z + dz).climate(60.0);
+                        let climate = self.climate(&self.slow(x + dx, z + dz), ground);
                         self.pick_biome(&climate, 0.0) as usize == biome
                     })
             })?,
@@ -624,6 +646,7 @@ impl Terrain {
                 .all(|(dx, dz)| (self.height(x + dx, z + dz) - height).abs() <= 4)
             && !self.carved(x, height - 6, z, height)
             && !self.is_under_tree(x, z)
+            && !self.is_at_landmark(x, z, |x, z| self.landmark(x, z))
     }
 
     /// Whether a tree's crown is overhead or right in front of one's face.
@@ -636,8 +659,26 @@ impl Terrain {
         };
         cells(z)
             .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
-            .filter_map(|(cell_x, cell_z)| self.tree(cell_x, cell_z))
+            .filter_map(|(cell_x, cell_z)| self.tree(cell_x, cell_z, |x, z| self.landmark(x, z)))
             .any(|tree| (tree.x - x).pow(2) + (tree.z - z).pow(2) < (tree.radius + gap).pow(2))
+    }
+
+    /// Whether a place is within the reach of a landmark. `landmark` finds the one in a square.
+    fn is_at_landmark(
+        &self,
+        x: i32,
+        z: i32,
+        landmark: impl Fn(i32, i32) -> Option<Landmark>,
+    ) -> bool {
+        let spacing = self.sizes.landmark_spacing;
+        let cells = |at: i32| {
+            let reach = self.sizes.landmark_radius;
+            (at - reach).div_euclid(spacing)..=(at + reach).div_euclid(spacing)
+        };
+        cells(z)
+            .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
+            .filter_map(|(cell_x, cell_z)| landmark(cell_x, cell_z))
+            .any(|mark| (mark.x - x).pow(2) + (mark.z - z).pow(2) < mark.radius.pow(2))
     }
 
     /// `brick_x` and `brick_z` count bricks of this level.
@@ -669,13 +710,55 @@ impl Terrain {
             Slow::mix(&near, &Slow::mix(corner(0, 1), corner(1, 1), tx), tz)
         };
 
+        // Mountains, hills and bumps are worked out for points a third of a meter apart. Smooth
+        // curves lead through them: straight lines would show up as a pattern in crests and in
+        // the edges of rock, because slopes would jump at every point.
+        let rough_step = grounds.rough_step;
+        // Features narrower than three voxels would only flicker.
+        let detail = f64::from(voxel * (rough_step * 2).max(3));
+        let mut rough = [0.0; EDGE * EDGE];
+        if rough_step == 1 {
+            for (i, rough) in rough.iter_mut().enumerate() {
+                let (dx, dz) = ((i % EDGE) as i32, (i / EDGE) as i32);
+                let (x, z) = (x + dx * voxel + middle, z + dz * voxel + middle);
+                *rough = self.rough(&slow_at(dx, dz), x, z, detail);
+            }
+        } else {
+            let first = [brick_x, brick_z].map(|c| c * SIZE / rough_step - 1);
+            // One more than the points in a brick, and one on either side. At most 7.
+            let rows = SIZE / rough_step + 3;
+            let curve = |i: usize| {
+                let cell = (i as i32 / rough_step).min(SIZE / rough_step - 1);
+                let t = (i as i32 - cell * rough_step) as f32 / rough_step as f32;
+                (cell, curve_weights(t))
+            };
+            let mut lines = [[0.0; EDGE]; 7];
+            for (dz, line) in (0..rows).zip(&mut lines) {
+                let mut points = [0.0; 7];
+                for (dx, point) in (0..rows).zip(&mut points) {
+                    *point = grounds.rough(self, [first[0] + dx, first[1] + dz], detail);
+                }
+                for (dx, value) in line.iter_mut().enumerate() {
+                    let (cell, weights) = curve(dx);
+                    *value = (0..4).map(|i| points[cell as usize + i] * weights[i]).sum();
+                }
+            }
+            for (dz, row) in rough.as_chunks_mut::<EDGE>().0.iter_mut().enumerate() {
+                let (cell, weights) = curve(dz);
+                for (dx, value) in row.iter_mut().enumerate() {
+                    *value = (0..4)
+                        .map(|i| lines[cell as usize + i][dx] * weights[i])
+                        .sum();
+                }
+            }
+        }
+
         // Sample in the middle of voxels, with one more row to measure slopes.
+        let meters = self.scale.meters();
         let samples: [(Slow, f32); EDGE * EDGE] = std::array::from_fn(|i| {
             let (dx, dz) = ((i % EDGE) as i32, (i / EDGE) as i32);
             let slow = slow_at(dx, dz);
-            let (x, z) = (x + dx * voxel + middle, z + dz * voxel + middle);
-            let height = self.surface(&slow, x, z, f64::from(voxel) * 2.0);
-            (slow, height)
+            (slow, self.land.finish(&slow, rough[i]) / meters)
         });
         std::array::from_fn(|i| {
             let (dx, dz) = (i % BRICK_SIZE, i / BRICK_SIZE);
@@ -728,8 +811,25 @@ impl Terrain {
                 }
             }
         }
+        let mut landmarks = Vec::new();
+        if level < self.sizes.tree_levels {
+            let reach = self.sizes.landmark_radius + 2 * brick_plants::spacing(self.scale);
+            let cells = |from: i32| {
+                (from - reach).div_euclid(self.sizes.landmark_spacing)
+                    ..=(from + width + reach).div_euclid(self.sizes.landmark_spacing)
+            };
+            for cell_z in cells(z) {
+                for cell_x in cells(x) {
+                    let near = |mark: &Landmark| {
+                        (x - reach..=x + width + reach).contains(&mark.x)
+                            && (z - reach..=z + width + reach).contains(&mark.z)
+                    };
+                    landmarks.extend(grounds.landmark(self, cell_x, cell_z).filter(near));
+                }
+            }
+        }
         let plants = if level < self.sizes.plant_levels {
-            self.plants(grounds, [x, z], &trees)
+            self.plants(grounds, [x, z], &trees, &landmarks)
         } else {
             Vec::new()
         };
@@ -739,6 +839,7 @@ impl Terrain {
         });
         let ground_top = grown.fold((highest + 1).max(SEA_LEVEL), i32::max);
         let top = trees.iter().map(Tree::top).fold(ground_top, i32::max);
+        let top = landmarks.iter().map(Landmark::top).fold(top, i32::max);
         Column {
             level,
             x,
@@ -749,6 +850,7 @@ impl Terrain {
             top: top + voxel,
             has_entrance: ground.iter().any(|g| g.entrance),
             trees,
+            landmarks,
             plants,
         }
     }
@@ -762,30 +864,50 @@ impl Terrain {
         slope: f32,
     ) -> Ground {
         let speckle = (hash(self.seed ^ 0x5EED, x >> level, 0, z >> level) & 0xFF) as f32;
-        let blobs = perlin(
-            self.seed ^ 0xB10B,
-            f64::from(x) / (110.0 * f64::from(self.scale.fine())),
-            0.5,
-            f64::from(z) / (110.0 * f64::from(self.scale.fine())),
-        );
+        let noise = |salt: u32, steps: f64| {
+            let size = steps * f64::from(self.scale.fine());
+            gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
+        };
+        let blobs = noise(0xB10B, 110.0);
         let ragged = (speckle / 255.0 - 0.5) * 0.5 + blobs;
-        let climate = slow.climate(height / self.scale.fine());
+        let climate = self.climate(slow, height);
+        // Beds are sand, and so are beaches by the sea. Rivers and lakes have grass down to the
+        // water, with sand in places.
+        let above = height - SEA_LEVEL as f32;
+        let sand = above <= 0.0
+            || above <= self.scale.size(3) as f32 && {
+                if self.land.coast(slow) > 0.5 + ragged * 0.15 {
+                    true
+                } else {
+                    let bars = noise(0x5A4D, 230.0) + (speckle / 255.0 - 0.5) * 0.15;
+                    bars > 0.3 && above <= self.scale.size(1) as f32
+                }
+            };
+        let steep = slope > self.steep * (1.0 + ragged * 0.24);
         Ground {
             height: height.floor() as i32,
-            biome: self.pick_biome(&climate, ragged),
-            steep: slope > STEEP + ragged * 0.25,
+            // Two kinds of rock mixed column by column would be stripes on a wall.
+            biome: self.pick_biome(&climate, if steep { blobs } else { ragged }),
+            steep,
             snowy: climate.temperature + ragged * 0.06 < -0.78,
             entrance: slow.entrance > 0.0,
+            sand,
         }
     }
 
-    fn tree(&self, cell_x: i32, cell_z: i32) -> Option<Tree> {
+    /// The tree in one square of the land, if there is one. See [`Terrain::is_at_landmark`].
+    fn tree(
+        &self,
+        cell_x: i32,
+        cell_z: i32,
+        landmark: impl Fn(i32, i32) -> Option<Landmark>,
+    ) -> Option<Tree> {
         let h = hash(self.seed ^ 0x7EEE, cell_x, 0, cell_z);
         let jitter = |bits: u32| (bits & 0xFF) as i32 * (self.sizes.tree_spacing - 8) / 256;
         let x = cell_x * self.sizes.tree_spacing + jitter(h);
         let z = cell_z * self.sizes.tree_spacing + jitter(h >> 8);
         let slow = self.slow(x, z);
-        let climate = slow.climate(0.0);
+        let climate = self.climate(&slow, 0.0);
         let biome = &self.biomes[self.pick_biome(&climate, 0.0) as usize];
         if (h >> 16) as f32 / 65536.0 >= self.tree_density(biome, x, z) {
             return None;
@@ -794,12 +916,42 @@ impl Terrain {
         let base = height(x, z);
         let step = self.scale.size(8);
         let grows = base > SEA_LEVEL + 5
-            && slow.climate(base as f32 / self.scale.fine()).temperature > -1.25
+            && self.climate(&slow, base as f32).temperature > -1.25
             && (height(x + step, z) - base).abs() <= step
             && (height(x, z + step) - base).abs() <= step
-            && !self.carved(x, base - 4, z, base);
+            && !self.carved(x, base - 4, z, base)
+            && !self.is_at_landmark(x, z, landmark);
         let h = hash(self.seed ^ 0x71EE, cell_x, 1, cell_z);
         grows.then(|| Tree::new(biome, [x, base, z], h, self.seed, self.scale))
+    }
+
+    /// The landmark in one square of the land, if there is one.
+    fn landmark(&self, cell_x: i32, cell_z: i32) -> Option<Landmark> {
+        let h = hash(self.seed ^ 0x1A4D, cell_x, 0, cell_z);
+        let spacing = self.sizes.landmark_spacing;
+        let jitter = |bits: u32| (bits & 0xFF) as i32 * (spacing - 8) / 256;
+        let x = cell_x * spacing + jitter(h);
+        let z = cell_z * spacing + jitter(h >> 8);
+        let slow = self.slow(x, z);
+        let biome = &self.biomes[self.pick_biome(&self.climate(&slow, 0.0), 0.0) as usize];
+        let mut left = (h >> 16) as f32 / 65536.0;
+        let (kind, _) = biome.landmarks.iter().find(|(_, share)| {
+            let share = share * self.settings.landmarks;
+            left -= share;
+            left < 0.0
+        })?;
+        let height = |x, z| self.surface(&slow, x, z, 0.0).floor() as i32;
+        let base = height(x, z);
+        let h = hash(self.seed ^ 0x1A4E, cell_x, 1, cell_z);
+        let mark = Landmark::new(*kind, biome, [x, base, z], h, self.scale);
+        let reach = mark.radius * 3 / 4;
+        let slack = (kind.slack() / self.scale.meters()) as i32;
+        let stands = base > SEA_LEVEL + self.scale.size(8)
+            && [(reach, 0), (-reach, 0), (0, reach), (0, -reach)]
+                .iter()
+                .all(|(dx, dz)| (self.height(x + dx, z + dz) - base).abs() <= slack)
+            && !self.carved(x, base - 4, z, base);
+        stands.then_some(mark)
     }
 
     /// Distance from the center line of the nearest tunnel, in noise units. Tunnels run where two
@@ -808,14 +960,22 @@ impl Terrain {
         if y < self.sizes.cave_bottom || self.settings.caves <= 0.0 {
             return 1.0;
         }
-        let [x, y, z] = [
-            f64::from(x) / (250.0 * f64::from(self.scale.fine())),
-            f64::from(y) / (150.0 * f64::from(self.scale.fine())),
-            f64::from(z) / (250.0 * f64::from(self.scale.fine())),
-        ];
-        let a = perlin(self.seed ^ 0xCA5E, x, y, z);
-        let b = perlin(self.seed ^ 0x0CA5, x, y, z);
+        let [a, b] = self.cave_noise([x, y, z]);
         (a * a + b * b) / self.settings.caves
+    }
+
+    /// The two noises of [`Terrain::cave_field`].
+    fn cave_noise(&self, [x, y, z]: [i32; 3]) -> [f32; 2] {
+        let size = f64::from(self.scale.fine()) * f64::from(self.settings.cave_size.max(0.1));
+        let [x, y, z] = [
+            f64::from(x) / (250.0 * size),
+            f64::from(y) / (150.0 * size),
+            f64::from(z) / (250.0 * size),
+        ];
+        [
+            perlin(self.seed ^ 0xCA5E, x, y, z),
+            perlin(self.seed ^ 0x0CA5, x, y, z),
+        ]
     }
 
     /// Whether a cave opens to the surface here.
@@ -843,16 +1003,36 @@ impl Terrain {
                 && overlaps(tree.z, column.z)
         };
         let has_trees = column.trees.iter().any(|tree| reaches(&tree));
-        if low >= column.ground_top && !has_trees {
+        let width = SIZE * voxel;
+        let has_landmarks = column.landmarks.iter().any(|mark| {
+            let overlaps = |at: i32, start: i32| {
+                at + mark.radius >= start && at - mark.radius <= start + width
+            };
+            mark.bottom() <= high
+                && mark.top() >= low
+                && overlaps(mark.x, column.x)
+                && overlaps(mark.z, column.z)
+        });
+        if low >= column.ground_top && !has_trees && !has_landmarks {
             return Filling::Uniform(AIR);
         }
         let trees: &[Tree] = if has_trees { &column.trees } else { &[] };
+        let landmarks: &[Landmark] = if has_landmarks {
+            &column.landmarks
+        } else {
+            &[]
+        };
+        let things = (trees, landmarks);
 
         // Soil ends and caves start above this.
         let deep = high < column.bottom - self.sizes.cave_cover;
         let cave_top = column.top.min(column.ground_top);
+        let cave_floor = self
+            .sizes
+            .cave_bottom
+            .max(column.bottom - self.sizes.cave_depth);
         let has_caves = column.level < self.sizes.cave_levels
-            && high > self.sizes.cave_bottom
+            && high > cave_floor
             && low
                 < cave_top
                     - if column.has_entrance {
@@ -860,20 +1040,20 @@ impl Terrain {
                     } else {
                         self.sizes.cave_cover
                     };
-        let cave = has_caves.then(|| self.sample_cave(column, low));
-        let cave = cave.filter(|c| c.iter().any(|v| *v < CAVE_RADIUS * CRYSTAL_REACH));
+        let cave = has_caves.then(|| self.sample_cave(column, low)).flatten();
         let Some(cave) = cave else {
             return if deep {
                 Filling::Uniform(STONE)
             } else {
-                Filling::Mixed(Box::new(self.fill(grounds, column, low, trees, &[1.0; _])))
+                Filling::Mixed(Box::new(self.fill(grounds, column, low, things, &[1.0; _])))
             };
         };
-        let cave = interpolate(&cave);
+        let floor = (cave_floor - low).clamp(0, SIZE * voxel) >> column.level;
+        let cave = interpolate(&cave, self.settings.caves, floor as usize);
         Filling::Mixed(Box::new(if deep {
             self.fill_deep(column, low, &cave)
         } else {
-            self.fill(grounds, column, low, trees, &cave)
+            self.fill(grounds, column, low, things, &cave)
         }))
     }
 
@@ -898,7 +1078,7 @@ impl Terrain {
         });
         // Crystal noise changes slowly. Where it is low in the middle, it is nowhere high enough.
         let middle = [column.x, low, column.z].map(|c| c + SIZE / 2 * voxel);
-        if column.level == 0 && self.crystal_noise(middle) < 0.0 {
+        if column.level == 0 && self.crystal_noise(middle) < self.crystal_noise - 0.52 {
             return voxels;
         }
         for (i, material) in voxels.iter_mut().enumerate() {
@@ -909,7 +1089,7 @@ impl Terrain {
                 low + i / SIZE % SIZE * voxel + voxel / 2,
                 column.z + i / (SIZE * SIZE) * voxel + voxel / 2,
             ];
-            if is_wall && self.crystal_noise(at) > CRYSTAL_NOISE {
+            if is_wall && self.crystal_noise(at) > self.crystal_noise {
                 *material = CRYSTAL;
             }
         }
@@ -926,7 +1106,7 @@ impl Terrain {
         grounds: &Grounds,
         column: &Column,
         low: i32,
-        trees: &[Tree],
+        (trees, landmarks): (&[Tree], &[Landmark]),
         cave: &CaveField,
     ) -> Voxels {
         let voxel = 1 << column.level;
@@ -944,6 +1124,10 @@ impl Terrain {
                     let cave = cave[voxel_index(x, y, z)];
                     let mut material = self.voxel(column.level, at, ground, cave);
                     if material == AIR {
+                        let found = landmarks.iter().map(|mark| mark.voxel(column.level, at));
+                        material = found.into_iter().find(|m| *m != AIR).unwrap_or(AIR);
+                    }
+                    if material == AIR {
                         let found = trees.iter().map(|tree| tree.voxel(column.level, at));
                         material = found.into_iter().find(|m| *m != AIR).unwrap_or(AIR);
                     }
@@ -959,7 +1143,11 @@ impl Terrain {
         let depth = ground.height - y;
         let biome = &self.biomes[ground.biome as usize];
         if depth <= 0 {
-            return above_ground(level, y, ground);
+            return if self.settings.water {
+                above_ground(level, y, ground)
+            } else {
+                AIR
+            };
         }
         // Keep the beds of lakes closed, and the ground without entrances.
         let covered = !ground.entrance || ground.height <= SEA_LEVEL + self.scale.size(6);
@@ -967,7 +1155,7 @@ impl Terrain {
             return if y < self.sizes.lava_level { LAVA } else { AIR };
         }
         let is_wall = cave < CAVE_RADIUS * CRYSTAL_REACH && depth > self.sizes.cave_cover;
-        if is_wall && self.crystal_noise([x, y, z]) > CRYSTAL_NOISE {
+        if is_wall && self.crystal_noise([x, y, z]) > self.crystal_noise {
             return CRYSTAL;
         }
         // The topmost voxel shows what is on the surface, however far down its middle is. So does
@@ -975,16 +1163,20 @@ impl Terrain {
         let on_top = level > 0 && depth <= 2 << level;
         match depth {
             // The bed itself stays visible through the water.
-            _ if on_top && ground.height < SEA_LEVEL && y + (1 << level) >= SEA_LEVEL => {
-                if ground.snowy { ICE } else { WATER }
-            }
-            _ if ground.steep => biome.rock,
-            _ if ground.snowy && (on_top || depth <= self.scale.size(4)) => SNOW,
-            _ if ground.height <= SEA_LEVEL + self.scale.size(3)
-                && (on_top || depth <= self.scale.size(12)) =>
+            _ if self.settings.water
+                && on_top
+                && ground.height < SEA_LEVEL
+                && y + (1 << level) >= SEA_LEVEL =>
             {
-                biome.shore
+                if ground.snowy {
+                    ICE
+                } else {
+                    WATER
+                }
             }
+            _ if ground.steep => layer(&biome.layers, y as f32 * self.scale.meters()),
+            _ if ground.snowy && (on_top || depth <= self.scale.size(4)) => SNOW,
+            _ if ground.sand && (on_top || depth <= self.scale.size(12)) => biome.shore,
             _ if on_top && level >= self.sizes.tree_levels => {
                 self.distant_ground(level, x, z, biome)
             }
@@ -1006,14 +1198,20 @@ impl Terrain {
     }
 
     /// Looks for plants that reach into the column of bricks with this corner.
-    fn plants(&self, grounds: &Grounds, [x, z]: [i32; 2], trees: &[Tree]) -> Vec<Plant> {
+    fn plants(
+        &self,
+        grounds: &Grounds,
+        [x, z]: [i32; 2],
+        trees: &[Tree],
+        landmarks: &[Landmark],
+    ) -> Vec<Plant> {
         let spacing = brick_plants::spacing(self.scale);
         let width = SIZE << grounds.level;
         let squares =
             |from: i32| from.div_euclid(spacing) - 1..=(from + width - 1).div_euclid(spacing);
         let squares = squares(z).flat_map(|z| squares(x).map(move |x| [x, z]));
         let mut plants: Vec<Plant> = squares
-            .filter_map(|square| self.plant(grounds, square, trees))
+            .filter_map(|square| self.plant(grounds, square, trees, landmarks))
             .collect();
         // Where plants meet, the smallest one wins. It would be hidden otherwise.
         plants.sort_by_key(|plant| {
@@ -1024,7 +1222,13 @@ impl Terrain {
     }
 
     /// The plant in one square of the land, if there is one.
-    fn plant(&self, grounds: &Grounds, square: [i32; 2], trees: &[Tree]) -> Option<Plant> {
+    fn plant(
+        &self,
+        grounds: &Grounds,
+        square: [i32; 2],
+        trees: &[Tree],
+        landmarks: &[Landmark],
+    ) -> Option<Plant> {
         if !self.scale.has_plants() {
             return None;
         }
@@ -1044,6 +1248,10 @@ impl Terrain {
             -2..2 => Habitat::Shore,
             _ => Habitat::Land,
         };
+        // Without water there is nothing for water plants to float on.
+        if habitat == Habitat::Water && !self.settings.water {
+            return None;
+        }
         let biome = &self.biomes[ground.biome as usize];
         // Only plants that belong there poke through snow.
         if ground.snowy && (biome.ground != SNOW || habitat == Habitat::Water) {
@@ -1073,7 +1281,8 @@ impl Terrain {
         }
         let middle = (1 << level) / 2;
         let in_tree = |tree: &Tree| tree.voxel(level, [x, base + middle, z]) != AIR;
-        if trees.iter().any(in_tree) {
+        let in_landmark = |mark: &Landmark| mark.voxel(level, [x, base + middle, z]) != AIR;
+        if trees.iter().any(in_tree) || landmarks.iter().any(in_landmark) {
             return None;
         }
         Some(Plant {
@@ -1184,18 +1393,41 @@ impl Terrain {
         }
     }
 
-    /// Samples the cave field every four voxels. It is smooth enough to interpolate between.
-    fn sample_cave(&self, column: &Column, low: i32) -> [f32; 27] {
-        let spacing = 4 << column.level;
-        std::array::from_fn(|i| {
+    /// The noises of the cave field at the corners of a brick, or `None` where no part of it is
+    /// close enough to a tunnel for caves or crystals. The noises are smooth enough to blend.
+    fn sample_cave(&self, column: &Column, low: i32) -> Option<CaveCorners> {
+        if self.settings.caves <= 0.0 {
+            return None;
+        }
+        let span = SIZE << column.level;
+        let corners: CaveCorners = std::array::from_fn(|i| {
             let i = i as i32;
-            self.cave_field(
-                column.x + i % 3 * spacing,
-                low + i / 3 % 3 * spacing,
-                column.z + i / 9 * spacing,
-            )
-        })
+            self.cave_noise([
+                column.x + (i & 1) * span,
+                low + (i >> 1 & 1) * span,
+                column.z + (i >> 2) * span,
+            ])
+        });
+        // Blended, each noise stays between its values at the corners. Where one of them is far
+        // from zero at all corners, it is everywhere in between.
+        let reach = (CAVE_RADIUS * CRYSTAL_REACH * self.settings.caves).sqrt();
+        let far = |n: usize| {
+            corners.iter().all(|c| c[n] > reach) || corners.iter().all(|c| c[n] < -reach)
+        };
+        (!far(0) && !far(1)).then_some(corners)
     }
+}
+
+/// Shares of four neighboring points in a smooth curve through the middle two, `t` of the way from
+/// the second to the third.
+fn curve_weights(t: f32) -> [f32; 4] {
+    let [t2, t3] = [t * t, t * t * t];
+    [
+        (-t + 2.0 * t2 - t3) * 0.5,
+        (2.0 - 5.0 * t2 + 3.0 * t3) * 0.5,
+        (t + 4.0 * t2 - 3.0 * t3) * 0.5,
+        (t3 - t2) * 0.5,
+    ]
 }
 
 /// Height of the first voxel above the ground or water.
@@ -1231,23 +1463,30 @@ fn ring_search(
 /// The cave field at every voxel of a brick, in the order of `voxel_index`.
 type CaveField = [f32; BRICK_SIZE.pow(3)];
 
-/// Blends between 3³ samples that are four voxels apart.
-fn interpolate(samples: &[f32; 27]) -> CaveField {
-    const STEP: [f32; 8] = [0.0, 0.25, 0.5, 0.75, 0.0, 0.25, 0.5, 0.75];
-    let mut field = [0.0; _];
+/// Both noises of the cave field at the corners of a brick: x changes first, then y, then z.
+type CaveCorners = [[f32; 2]; 8];
+
+/// Blends the noises between the corners of a brick, at the middle of each voxel. Layers below
+/// `floor` have no caves.
+fn interpolate(corners: &CaveCorners, caves: f32, floor: usize) -> CaveField {
+    let lerp =
+        |a: [f32; 2], b: [f32; 2], t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let at = |i: usize| (i as f32 + 0.5) / BRICK_SIZE as f32;
+    let mut field = [1.0; _];
     for (z, plane) in field.as_chunks_mut::<64>().0.iter_mut().enumerate() {
-        let z0 = z / 4 * 9;
-        let layer: [f32; 9] = std::array::from_fn(|i| {
-            samples[z0 + i] + (samples[z0 + 9 + i] - samples[z0 + i]) * STEP[z]
-        });
-        for (y, row) in plane.as_chunks_mut::<8>().0.iter_mut().enumerate() {
-            let y0 = y / 4 * 3;
-            let line: [f32; 3] = std::array::from_fn(|i| {
-                layer[y0 + i] + (layer[y0 + 3 + i] - layer[y0 + i]) * STEP[y]
-            });
+        let edges: [[f32; 2]; 4] = std::array::from_fn(|k| lerp(corners[k], corners[k + 4], at(z)));
+        for (y, row) in plane
+            .as_chunks_mut::<8>()
+            .0
+            .iter_mut()
+            .enumerate()
+            .skip(floor)
+        {
+            let left = lerp(edges[0], edges[2], at(y));
+            let right = lerp(edges[1], edges[3], at(y));
             for (x, value) in row.iter_mut().enumerate() {
-                let x0 = x / 4;
-                *value = line[x0] + (line[x0 + 1] - line[x0]) * STEP[x];
+                let [a, b] = lerp(left, right, at(x));
+                *value = (a * a + b * b) / caves;
             }
         }
     }

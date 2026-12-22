@@ -56,6 +56,7 @@ constant uint VIEW_LEVELS = 2;   // A color for each level of detail.
 constant uint VIEW_SURFACES = 3; // A color for each direction that surfaces face.
 constant uint VIEW_ALBEDO = 4;   // Colors of surfaces without any light.
 constant uint VIEW_DISTANCE = 5; // A color for how far away a surface is.
+constant uint VIEW_SUN = 6;      // Surfaces facing the sun, and an arrow towards it.
 
 struct Frame {
     Camera camera;

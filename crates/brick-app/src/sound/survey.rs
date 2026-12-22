@@ -313,8 +313,8 @@ mod tests {
                     (distance, heard, [dx, dz])
                 });
                 let steps: Vec<_> = steps.collect();
-                // Straight towards the only coast around, 50 m before it.
-                if steps[12].1.gain < 0.02 {
+                // Straight towards the only coast around: nothing heard up to 50 m before it.
+                if steps[..=12].iter().all(|step| step.1.gain < 0.02) {
                     return Some(steps);
                 }
             }

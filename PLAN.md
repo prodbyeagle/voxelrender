@@ -65,6 +65,16 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 
 In this order.
 
+### 0. Right now
+
+- **Merged `origin/main`** (PR #19, shadows, light cache and the timeline) into the terrain branch. The terrain itself is still uncommitted.
+- **Timeline panic fixed:** the step colors overflowed a `usize` in debug builds. Release builds wrap silently, which is why it was not seen there.
+- **Sun view** (debug view "Sonne"): faces toward the sun are yellow, faces turned away are blue, and an arrow in the top right corner points to the sun as seen from the camera. A ring means the sun is behind the camera.
+- **Water in the world** ("Wasser in der Welt", page "Land"): without it, there are no water voxels, and seas and lakes are bare ground. Water plants are left out. Tested on the lake: the bed is sand. "Wasser aus" only turns off the shading of water and is kept.
+- **Zoom:** hold R in the game, the mouse wheel zooms further. Not yet tried in a window; the direction of the wheel may need flipping.
+- **Open:** at the sea spot of seed 1 (1600, 2240) nothing is drawn, not even the bed, while the world has 107 000 bricks there and the heights are right. The cause is in rendering or streaming. It is not known whether it comes from the terrain changes or from the merge.
+- **Open:** the benchmark numbers from before the merge (lake +63 %, sea +82 %) are not valid any more against `origin/main`. Measure again before any commit.
+
 ### 1. Performance: done
 
 The renderer finds what each pixel sees by drawing rectangles instead of tracing rays, and sunlight has the full resolution. `docs/renderer-bericht.md` tells (in German) why.
@@ -83,11 +93,37 @@ Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The pl
 
 Plants do not block the way.
 
-### 3. Biomes and terrain: done
+### 3. Biomes and terrain: done, land rebuilt 2026-12-22
 
-Slow maps of how far inland, how eroded and how close to a ridge a place is shape the land, as in Minecraft: plains, rivers, coasts, seas, and mountains up to about 50 m. Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Each has its own sky, light, haze and color grading, which blend over about 60 m.
+Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both.
 
-Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both. Sliders in the menu change mountains, hills, caves, trees and the size of biomes. Generating the world takes a quarter less time than before.
+**The player is half a meter tall**, so land in real sizes looks empty and far too large. Mountains are 140 m wide and 45 m high, hills 60 m wide, and biomes change every 200 m or so. The setting `land_size` scales all of it at once, heights included.
+
+**The shape of the land** comes from `brick-gen/src/land.rs`, in meters, and looks like a game rather than a photo, as in Minecraft. The old land had crests 75 m wide and up to 57 m high, and more with the slider, so mountains were patches of crumpled rock on flat plains.
+
+- A map of how far inland a place is makes seas, coasts and plains. Mountain ranges follow the lines of a second map where a third allows them. All maps bend along one warp, so coasts and ranges wind.
+- **Mountains** are full and rounded and rise as a whole, with jagged tops. Their finer octaves fade a little where coarser ones are steep, and only the middle octaves have ridges: in the largest, ridges ran in rings around basins, in the smallest they looked like cracks. They are 45 m high by default, and rock shows from 46° on.
+- **Each biome has its kind of land:** meadows are plains, forests, taiga, cherry groves and magic forests are hilly, savannas and deserts have mesas in layers of rock, and deserts dunes (`hills`, `cliffs`, `mesas`, `dunes` and `terraces` in `assets/biomes.cfg`). Biomes with magic and those without are blended apart and then over the wide edge of magic lands: blended like biomes, hills changed height within a few meters, which looked like cracks.
+- **Cliffs** cross the lowland: steep on one side, with a ledge, and gentle on the other. Hills decide where along the line they are high, so they start and end somewhere.
+- **Landmarks** (`brick-gen/src/landmarks.rs`) stand in up to one of two squares of 14 m: boulders, rock spires and arches, stone circles, giant trees, fallen trunks, ice and crystals. Each biome has its own mix in `assets/biomes.cfg`.
+- **Rivers** run along the zero lines of a fourth map, which three small warps bend one after the other. One warp of the same strength would fold the land over itself. Its slope turns the noise into a distance in meters, so rivers have the same width everywhere. Banks rise from the water, and then the sides of the valley, which get wider where the land is higher. Where the warp folds the land over itself, rivers fade out, as they would show up there several times. Lakes lie in basins of the lowland.
+- **Shores:** grass reaches down to rivers and lakes, with sand only in places, and beds are sand. Only the sea has wide, flat beaches.
+- **Caves** are off by default for now. When on, they reach no deeper than 24 m below the ground. In mountains they would otherwise fill 80 m of rock, and the walls of all of them are drawn: rings ran out of room for rectangles and showed holes. Entrances are rare, or tunnels just under the ground would lie open as trenches.
+- **Shares are exact:** when a world is made, thresholds are taken from 3000 places far apart, so 30 % sea means 30 % sea, whatever the other settings.
+- **The page "Land" in the debug menu** has 32 sliders: land, mountains, hills and valleys, water, ground and caves. Ten presets of the group "Gelände" set the first four at once. A map of 1 to 20 km sits next to the menu and shows changes at once, also far away. The world is built anew when a slider is let go.
+- **Pictures without the game:** `PREVIEW_OUT=folder cargo test --release -p brick-gen preview -- --ignored` draws maps and a view.
+
+**Generating is faster.** The maps use 2D gradient noise, which brings its slope along and needs half the work of the 3D noise before. Mountains, hills and bumps are worked out every third of a meter, once for all bricks around, with smooth curves in between. Straight lines in between showed as a pattern of bare rock along the crests of dunes. Caves look up their two noises at the corners of a brick only and blend those, which also makes tunnels rounder. Trees no longer work out their levels of detail for every voxel.
+
+**Open:** measure generation and rendering of this land with `brick-bench`.
+
+### 3b. Light is the next target
+
+In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 2.1 ms: shadows 1.2 ms (sun fields 0.5 ms of that), light cache 0.5 ms, indirect light 0.3 ms, smoothing 0.1 ms. Measured with the switches: "Einfach" removes the light cache and indirect light (about 0.5 ms saved at 720p) and keeps shadows. Shadows off removes the sun-field search (about 0.2 ms). Both together save about 0.8 ms at 720p.
+
+- The light cache recomputes 320 × 180 paths every frame, also when nothing moves. Fewer paths per frame, spread over frames, is the first target.
+- The sun-field search is the largest single light step. Next: its memory traffic.
+- Open idea: rings do not need to be stored in full. Ring k only needs what ring k−1 does not cover (about 7/8 of its cube). The tracer reads outward only, but shadows and the light cache must be checked before this is done.
 
 ### 4. A proper game around it: done
 
@@ -159,6 +195,7 @@ The debug menu shows everything that can be heard, where it is and how loud, and
 
 ## Later
 
+- **Several worlds (planets).** Switching to another planet is a new terrain with other settings, which the game can already build. Far planets in space can be plain shaded spheres, so no voxel levels of detail are needed there; only the surface uses the rings. The flat voxel grid is the main design question: planets must be large enough that their edge is never seen, and the horizon curve is only suggested. Positions far from the origin also need more precision. Rough order: (1) switch between worlds with a loading screen, (2) a space view with spheres and flight up to them, (3) the transition from orbit to the surface, with atmosphere. A gas planet needs a particle system and comes last.
 - **Music:** a theme per biome. Rain and thunder, once there is weather.
 - **Better small lights** in caves, so that crystals light their surroundings without spots.
 - Saving worlds, flowing water, sand and lava.
@@ -199,3 +236,5 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 - Distant trees look slightly see-through while they change their level of detail.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.
 - Rendering pauses while the window is dragged or resized.
+- **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.
+- **Caves are off by default** (`caves = 0`). The slider stays; the cave view in the benchmark sets `caves=1`.

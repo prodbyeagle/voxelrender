@@ -115,10 +115,18 @@ fn caves_keep_the_wind_out_and_drip() {
         let inside = square(0) + square(1) + square(2) < 60 * 60;
         Some(if inside { AIR } else { STONE })
     };
-    scenery.listen(cave, true, 15.0);
+    // The number of the last version that was played. No sound has this many, so it changes with the
+    // first drop.
+    const NONE: usize = 1000;
+    scenery.sounds.last[Sound::Drip as usize] = NONE;
+    // About one drop in six seconds, by chance.
+    scenery.listen(cave, true, 60.0);
     let inside = wind(&scenery);
     assert!(inside < outside * 0.2, "{inside} and {outside}");
-    assert!(scenery.sounds.last[Sound::Drip as usize] > 0, "no drops");
+    assert!(
+        scenery.sounds.last[Sound::Drip as usize] != NONE,
+        "no drops"
+    );
     assert!(scenery.sounds.impression.echo_seconds > 0.5);
 }
 
