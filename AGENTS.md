@@ -14,20 +14,11 @@ These rules apply to every thread and every chat. `CLAUDE.md` points here.
 
 - Run `scripts/check.sh`. It must pass.
 - Format with `scripts/format.sh` so Rust, Metal, and the scripts stay uniform.
-- If a crate changed, raise its version. See below.
 - Performance comes first. Measure with `cargo run --release -p brick-bench` as `PLAN.md` describes. A change that makes any view more than 3 % slower is not committed, unless `PLAN.md` gives it a budget or it wins the time back elsewhere.
 
 ## Versions
 
-Each crate has its own version `YY.M.N`:
-
-- `YY` is the year without the century. December 2026 is `26`.
-- `M` is the month, 1 to 12, without a leading zero. December is `12`, January is `1`.
-- `N` counts the versions of that crate in that month, starting at `1`.
-
-The first change to a crate in a month sets `N` to `1`. Every later commit in the same month that changes the crate raises `N` by one. Unchanged crates keep their version. `scripts/versions.sh` checks this.
-
-Example: on 20 December 2026 the thirteenth change to a crate that month is `26.12.13`.
+Each crate has a version `YY.M.N`: year, month, and a running number, for example `26.12.13`. It only helps with debugging. Raising it is optional, and nothing checks it.
 
 ## Pull requests
 
@@ -49,7 +40,6 @@ Example: on 20 December 2026 the thirteenth change to a crate that month is `26.
 | Path | Role |
 |---|---|
 | `PLAN.md` | Design, performance numbers, next steps |
-| `scripts/check.sh` | Versions, format, Clippy, tests, release build |
+| `scripts/check.sh` | Format, Clippy, tests, release build |
 | `scripts/format.sh` | `cargo fmt` and `clang-format` for `*.metal` |
-| `scripts/versions.sh` | Per-crate `YY.M.N` versions |
 | `crates/` | Workspace members |
