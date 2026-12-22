@@ -11,9 +11,6 @@ fi
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
-if [ -x scripts/versions.sh ]; then
-    scripts/versions.sh
-fi
 if [ -x scripts/format.sh ]; then
     scripts/format.sh --check
 fi
