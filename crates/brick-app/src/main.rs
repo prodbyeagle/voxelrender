@@ -592,7 +592,7 @@ impl Session {
             ));
         }
         // Whoever asks for a certain view wants to see it right away.
-        let is_automatic = args.frames.is_some() || args.soak;
+        let is_automatic = args.is_automatic();
         if is_automatic || args.camera.is_some() || args.biome.is_some() || args.fly > 0.0 {
             self.screen = Screen::Game;
         }
@@ -602,92 +602,40 @@ impl Session {
         } else {
             self.sounds = Some(Sounds::new());
         }
-        // Kept only for --frames runs.
-        let (mut frames, mut gpu) = (FrameStats::default(), FrameStats::default());
-        let mut steps: Vec<(&str, FrameStats)> = Vec::new();
         if args.gpu_steps {
             trace::measure_gpu_steps(true);
         }
-        let (mut rendered, mut skipped) = (0u64, 0u64);
-        let mut last_frame: Option<Instant> = None;
-        // In full screen, frames count once the window and the world are in place.
-        let start = Instant::now();
-        let mut counts = !args.fullscreen;
-        // macOS may ignore the request while the window is still opening.
-        let mut wants_full_screen = args.fullscreen;
-
-        loop {
-            let _pool = AutoreleasePool::new();
-            let done = args.frames.is_some_and(|n| rendered + skipped >= n);
-            if !self.window.pump(&mut self.input) || done {
+        let mut running = Running {
+            session: &mut self,
+            args,
+            frames: FrameStats::default(),
+            gpu: FrameStats::default(),
+            steps: Vec::new(),
+            rendered: 0,
+            skipped: 0,
+            last_frame: None,
+            start: Instant::now(),
+            counts: !args.fullscreen,
+            wants_full_screen: args.fullscreen,
+            failed: None,
+        };
+        while window::pump(&mut running) && !running.is_done() {
+            window::Host::frame(&mut running);
+            if running.failed.is_some() {
                 break;
             }
-            while let Some(result) = self.in_flight.front().and_then(Submission::poll) {
-                let done = self.in_flight.pop_front().expect("just polled");
-                let ms = result?;
-                self.stats.push_gpu(ms);
-                trace::record_ms(Lane::Gpu, "GPU", ms);
-                record_steps(&done, ms);
-                if args.frames.is_some() && counts {
-                    gpu.push(ms);
-                    add_steps(&mut steps, &done);
-                }
-            }
-            if args.soak {
-                let t = (rendered + skipped) as f64 * 0.05;
-                let size = (700.0 + 300.0 * t.sin(), 500.0 + 200.0 * (t * 1.3).cos());
-                self.window.set_content_size(size.0, size.1);
-            }
-
-            if wants_full_screen && start.elapsed().as_secs_f32() > 1.0 {
-                wants_full_screen = false;
-                self.window.toggle_full_screen();
-            }
-            self.handle_keys();
-            if !is_automatic || args.walk > 0.0 {
-                self.limit_frame_rate();
-            }
-            // The renderer relies on this limit.
-            if self.in_flight.len() >= MAX_IN_FLIGHT
-                && let Some(oldest) = self.in_flight.front()
-            {
-                oldest.wait()?;
-            }
-
-            let now = Instant::now();
-            let elapsed = last_frame.map(|last| now - last);
-            last_frame = Some(now);
-            counts |= start.elapsed().as_secs_f32() > FULL_SCREEN_SECONDS && self.coverage() >= 1.0;
-            if let Some(elapsed) = elapsed {
-                let seconds = elapsed.as_secs_f32();
-                self.update_loading(seconds);
-                if self.is_playing() && self.config.time_speed > 0.0 {
-                    let time = self.config.time + self.config.time_speed * seconds;
-                    self.config.time = time % 24.0;
-                }
-                if args.walk > 0.0 {
-                    self.walk(seconds, args.walk);
-                } else {
-                    self.steer(seconds, args.fly);
-                }
-            }
-            // Also while the window is hidden, or the last sounds would go on forever.
-            let seconds = elapsed.unwrap_or(HIDDEN_FRAME).as_secs_f32();
-            self.update_sounds(seconds);
-            if self.draw(elapsed.unwrap_or_default().as_secs_f32())? {
-                rendered += u64::from(counts);
-                if let Some(elapsed) = elapsed {
-                    let ms = elapsed.as_secs_f64() * 1000.0;
-                    self.stats.push_frame(ms);
-                    if args.frames.is_some() && counts {
-                        frames.push(ms);
-                    }
-                }
-            } else {
-                skipped += 1;
-                last_frame = None;
-                std::thread::sleep(HIDDEN_FRAME);
-            }
+        }
+        let Running {
+            frames,
+            gpu,
+            steps,
+            rendered,
+            skipped,
+            failed,
+            ..
+        } = running;
+        if let Some(e) = failed {
+            return Err(e);
         }
 
         for submission in &self.in_flight {
@@ -1368,6 +1316,122 @@ impl Session {
             }
         }
         Ok(true)
+    }
+}
+
+/// The main loop of a [`Session`], and what it counts.
+struct Running<'a> {
+    session: &'a mut Session,
+    args: &'a Args,
+    /// Kept only for --frames runs, like `gpu` and `steps`.
+    frames: FrameStats,
+    gpu: FrameStats,
+    steps: Vec<(&'static str, FrameStats)>,
+    rendered: u64,
+    skipped: u64,
+    last_frame: Option<Instant>,
+    start: Instant,
+    /// In full screen, frames count once the window and the world are in place.
+    counts: bool,
+    /// macOS may ignore the request while the window is still opening.
+    wants_full_screen: bool,
+    /// Why no more frames can be made.
+    failed: Option<String>,
+}
+
+impl Running<'_> {
+    /// Whether `--frames` has all its frames.
+    fn is_done(&self) -> bool {
+        let made = self.rendered + self.skipped;
+        self.args.frames.is_some_and(|n| made >= n)
+    }
+
+    fn make_frame(&mut self) -> Result<(), String> {
+        let args = self.args;
+        let session = &mut *self.session;
+        while let Some(result) = session.in_flight.front().and_then(Submission::poll) {
+            let done = session.in_flight.pop_front().expect("just polled");
+            let ms = result?;
+            session.stats.push_gpu(ms);
+            trace::record_ms(Lane::Gpu, "GPU", ms);
+            record_steps(&done, ms);
+            if args.frames.is_some() && self.counts {
+                self.gpu.push(ms);
+                add_steps(&mut self.steps, &done);
+            }
+        }
+        if args.soak {
+            let t = (self.rendered + self.skipped) as f64 * 0.05;
+            let size = (700.0 + 300.0 * t.sin(), 500.0 + 200.0 * (t * 1.3).cos());
+            session.window.set_content_size(size.0, size.1);
+        }
+
+        if self.wants_full_screen && self.start.elapsed().as_secs_f32() > 1.0 {
+            self.wants_full_screen = false;
+            session.window.toggle_full_screen();
+        }
+        session.handle_keys();
+        if !args.is_automatic() || args.walk > 0.0 {
+            session.limit_frame_rate();
+        }
+        // The renderer relies on this limit.
+        if session.in_flight.len() >= MAX_IN_FLIGHT
+            && let Some(oldest) = session.in_flight.front()
+        {
+            oldest.wait()?;
+        }
+
+        let now = Instant::now();
+        let elapsed = self.last_frame.map(|last| now - last);
+        self.last_frame = Some(now);
+        self.counts |=
+            self.start.elapsed().as_secs_f32() > FULL_SCREEN_SECONDS && session.coverage() >= 1.0;
+        if let Some(elapsed) = elapsed {
+            let seconds = elapsed.as_secs_f32();
+            session.update_loading(seconds);
+            if session.is_playing() && session.config.time_speed > 0.0 {
+                let time = session.config.time + session.config.time_speed * seconds;
+                session.config.time = time % 24.0;
+            }
+            if args.walk > 0.0 {
+                session.walk(seconds, args.walk);
+            } else {
+                session.steer(seconds, args.fly);
+            }
+        }
+        // Also while the window is hidden, or the last sounds would go on forever.
+        let seconds = elapsed.unwrap_or(HIDDEN_FRAME).as_secs_f32();
+        session.update_sounds(seconds);
+        if session.draw(elapsed.unwrap_or_default().as_secs_f32())? {
+            self.rendered += u64::from(self.counts);
+            if let Some(elapsed) = elapsed {
+                let ms = elapsed.as_secs_f64() * 1000.0;
+                session.stats.push_frame(ms);
+                if args.frames.is_some() && self.counts {
+                    self.frames.push(ms);
+                }
+            }
+        } else {
+            self.skipped += 1;
+            self.last_frame = None;
+            std::thread::sleep(HIDDEN_FRAME);
+        }
+        Ok(())
+    }
+}
+
+impl window::Host for Running<'_> {
+    fn events(&mut self) -> (&mut Window, &mut Input) {
+        (&mut self.session.window, &mut self.session.input)
+    }
+
+    fn frame(&mut self) {
+        if self.failed.is_some() || self.is_done() {
+            return;
+        }
+        let _pool = AutoreleasePool::new();
+        self.failed = self.make_frame().err();
+        self.session.input.end_frame();
     }
 }
 

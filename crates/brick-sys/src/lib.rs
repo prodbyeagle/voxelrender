@@ -6,6 +6,8 @@ compile_error!("Brickstorm supports macOS on Apple silicon only");
 pub mod audio;
 pub mod ffi;
 pub mod objc;
+mod run_loop;
 pub mod sel;
 
 pub use objc::{AutoreleasePool, Id, Obj, Sel, class, nsstring, string_from};
+pub use run_loop::while_tracking;

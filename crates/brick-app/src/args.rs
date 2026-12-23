@@ -49,6 +49,11 @@ pub struct Args {
 }
 
 impl Args {
+    /// Whether the game runs by itself, without a player.
+    pub fn is_automatic(&self) -> bool {
+        self.frames.is_some() || self.soak
+    }
+
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut parsed = Self {
             frames: None,
