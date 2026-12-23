@@ -9,6 +9,7 @@
 
 mod bank;
 mod body;
+mod head;
 mod panel;
 mod room;
 mod survey;
@@ -234,6 +235,7 @@ pub struct Sounds {
     body: Body,
     gust: Drift,
     listener: Listener,
+    head: head::Tracker,
     /// Whether the head is in water, for how long that has been so, and whether it was heard.
     under_water: bool,
     dip: f32,
@@ -289,6 +291,7 @@ impl Sounds {
             body: Body::default(),
             gust: Drift::with_rate(7, 0.45),
             listener: Listener::default(),
+            head: head::Tracker::default(),
             under_water: false,
             dip: 0.0,
             checked: None,
@@ -329,11 +332,17 @@ impl Sounds {
             .camera
             .position
             .map(|p| (p * f64::from(meters)) as f32);
-        self.listener = Listener {
-            at,
-            right: moment.camera.right().to_array(),
-            ahead: moment.camera.forward().to_array(),
-        };
+        let camera_right = moment.camera.right().to_array();
+        let (sin, cos) = moment.camera.yaw.sin_cos();
+        self.head.follow(self.debug.head);
+        if std::mem::take(&mut self.debug.recentre) {
+            self.head.recentre();
+        }
+        let (right, ahead) = self
+            .head
+            .axes(camera_right, [sin, 0.0, -cos])
+            .unwrap_or((camera_right, moment.camera.forward().to_array()));
+        self.listener = Listener { at, right, ahead };
         self.surveyor.follow(moment.terrain, [at[0], at[2]]);
         let eye = moment.camera.position;
         self.room.look(moment.world, eye, meters, seconds);

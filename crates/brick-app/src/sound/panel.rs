@@ -19,6 +19,10 @@ pub struct Debug {
     /// Pretends to be under water, or in a cave.
     pub water: bool,
     pub cave: bool,
+    /// Turns the listener with the head, when headphones with motion sensors are connected.
+    pub head: bool,
+    /// Takes the head's current direction as straight ahead.
+    pub recentre: bool,
     pub muted: [bool; 4],
     /// The only bus that can be heard, counted from 1. 0 for all.
     pub solo: usize,
