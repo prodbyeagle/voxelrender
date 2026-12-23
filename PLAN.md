@@ -75,7 +75,7 @@ In this order. Two larger plans have files of their own, both for issue #23:
 - **Timeline panic fixed:** the step colors overflowed a `usize` in debug builds. Release builds wrap silently, which is why it was not seen there.
 - **Sun view** (debug view "Sonne"): faces toward the sun are yellow, faces turned away are blue, and an arrow in the top right corner points to the sun as seen from the camera. A ring means the sun is behind the camera.
 - **Water in the world** ("Wasser in der Welt", page "Land"): without it, there are no water voxels, and seas and lakes are bare ground. Water plants are left out. Tested on the lake: the bed is sand. "Wasser aus" only turns off the shading of water and is kept.
-- **Zoom:** hold R in the game, the mouse wheel zooms further. Not yet tried in a window; the direction of the wheel may need flipping.
+- **Zoom:** hold R in the game, the mouse wheel zooms further, in steps of 10 % (`zoom.rs`). The mouse slows down with the zoom.
 - **Closed:** at the sea spot of seed 1 (1600, 2240) nothing was drawn, not even the bed. Measured again on 2026-12-23: water and bed are both there, and no land is missing. The cause was never found, as it does not happen any more.
 - **Open:** the benchmark numbers from before the merge (lake +63 %, sea +82 %) are not valid any more against `origin/main`. Measure again before any commit.
 

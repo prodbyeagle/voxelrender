@@ -11,6 +11,7 @@ mod sound;
 mod stats;
 mod timeline;
 mod window;
+mod zoom;
 
 use args::{Args, USAGE};
 use assets::Assets;
@@ -36,6 +37,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use window::Window;
+use zoom::Zoom;
 
 const CONFIG_PATH: &str = "brickstorm.cfg";
 /// How much faster flying is with shift.
@@ -505,9 +507,8 @@ struct Session {
     screen: Screen,
     /// The debug menu.
     menu_open: bool,
-    /// How far the view is zoomed in, as a factor, and where it is heading while R is held.
-    zoom: f32,
-    zoom_goal: f32,
+    /// Zooms in while R is held.
+    zoom: Zoom,
     debug: Menu,
     /// All biomes, also those that the debug menu switched off, and which of them are on.
     all_biomes: Vec<Biome>,
@@ -565,8 +566,7 @@ impl Session {
             config,
             screen: Screen::Title,
             menu_open: false,
-            zoom: 1.0,
-            zoom_goal: 1.0,
+            zoom: Zoom::default(),
             debug: Menu::default(),
             biomes_on: vec![true; all_biomes.len()],
             all_biomes,
@@ -928,24 +928,6 @@ impl Session {
         view
     }
 
-    /// The field of view, zoomed in while R is held. The mouse wheel zooms further in or out.
-    fn zoomed_fov(&mut self, seconds: f32) -> f32 {
-        let input = &self.input;
-        let zooming = self.screen == Screen::Game && !self.menu_open && input.held(key::R);
-        if zooming {
-            if self.zoom_goal < 2.0 {
-                self.zoom_goal = 3.0;
-            }
-            // A wheel scrolled up is positive in `Input`, and zooms in.
-            self.zoom_goal = (self.zoom_goal * 1.15f32.powf(-input.scroll as f32)).clamp(1.0, 40.0);
-        } else {
-            self.zoom_goal = 1.0;
-        }
-        self.zoom += (self.zoom_goal - self.zoom) * (1.0 - (-12.0 * seconds).exp());
-        let half = (self.config.fov.to_radians() * 0.5).tan();
-        2.0 * (half / self.zoom).atan()
-    }
-
     /// Builds the interface for this frame, which may change settings. `scale` is the number of
     /// pixels per point.
     fn build_interface(
@@ -1267,7 +1249,7 @@ impl Session {
         }
         if self.window.is_captured() {
             let (x, y) = self.input.mouse_delta;
-            let speed = RADIANS_PER_POINT * self.config.mouse_speed;
+            let speed = RADIANS_PER_POINT * self.config.mouse_speed * self.zoom.mouse_speed();
             let up = if self.config.mouse_inverted > 0.0 {
                 1.0
             } else {
@@ -1332,7 +1314,9 @@ impl Session {
         };
         self.build_interface((width, height), scale as f32, seconds)?;
         self.update_world(seconds)?;
-        self.camera.fov = self.zoomed_fov(seconds);
+        let is_zooming = self.screen == Screen::Game && !self.menu_open && self.input.held(key::R);
+        self.zoom.update(is_zooming, self.input.scroll, seconds);
+        self.camera.fov = self.zoom.fov(self.config.fov.to_radians());
         if self.screen != Screen::Pause {
             self.renderer.blow(seconds, &self.config);
         }
