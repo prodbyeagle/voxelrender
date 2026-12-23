@@ -3,7 +3,7 @@
 use brick_core::{Config, Mood, Pod, Vec3, math::vec3};
 use brick_gen::{Builder, Focus, Terrain, WorldSettings};
 use brick_gpu::{Device, Math, Queue, Texture};
-use brick_render::{Camera, Lighting, Renderer, RingView, Rings, compile_embedded};
+use brick_render::{Camera, Holes, Lighting, Renderer, RingView, Rings, compile_embedded};
 use brick_sys::AutoreleasePool;
 use brick_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
 use brick_world::{WATER_SIDE, WaterTexel, cell_index, materials, measure_empty_space};
@@ -822,4 +822,131 @@ fn evening_shadows_are_smooth() {
     );
     assert!(share < 1.5, "{share} % of pixels lag behind");
     assert!(dots[1] < dots[0] + 0.15, "{dots:?} % of pixels are dots");
+}
+
+/// A forest seen at the finest level of detail as far as in a large window. That takes a narrow view,
+/// as the image of a test is small.
+fn narrow_forest() -> (Arc<Terrain>, Camera) {
+    let terrain = Arc::new(Terrain::with_seed(1));
+    let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+    let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+    let camera = Camera {
+        position: [x, terrain.height(x, z) + 160, z].map(f64::from),
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: -0.2,
+        fov: 0.5,
+    };
+    (terrain, camera)
+}
+
+/// Pixels in a million.
+fn ppm(count: u32, holes: &Holes) -> f64 {
+    f64::from(count) / f64::from(holes.looked.max(1)) * 1e6
+}
+
+/// A camera that flies faster than rings follow gets close to their edge. The next level then has to
+/// stand in for what they do not reach.
+#[test]
+fn a_ring_left_behind_leaves_no_hole() {
+    let _pool = AutoreleasePool::new();
+    let (terrain, camera) = narrow_forest();
+    let mut scene = scene_at(terrain, camera);
+    let mut renderer = Renderer::new(&scene.device).unwrap();
+    for ring in scene.rings.drain(..) {
+        renderer.apply_now(ring);
+    }
+    renderer.count_holes(Some(1));
+    let mut coarser = Vec::new();
+    for cells in [0.0, 24.0, 40.0, 60.0] {
+        let mut camera = camera;
+        camera.move_by(vec3(cells * BRICK_SIZE as f32, 0.0, 0.0));
+        for _ in 0..6 {
+            let mut commands = scene.queue.new_commands();
+            let look = (&native(), &Mood::default());
+            renderer.draw(
+                &mut commands,
+                look,
+                Lighting::Simple,
+                &camera,
+                &scene.output,
+            );
+            commands.commit().wait().unwrap();
+        }
+        let holes = renderer.holes().expect("holes are counted");
+        println!("{cells} cells ahead: {holes:?}");
+        assert!(ppm(holes.missing, &holes) < 50.0, "{holes:?}");
+        assert!(ppm(holes.cracks, &holes) < 50.0, "{holes:?}");
+        coarser.push(holes.coarser);
+    }
+    // Otherwise, nothing was left out, and this test shows nothing.
+    assert!(coarser[0] == 0 && coarser[3] > 1000, "{coarser:?}");
+}
+
+/// Flies at 30 m/s for two seconds, with rings arriving like in the game: each takes a few frames to
+/// build, and many more to copy. Counts frames instead of time, so that every run is the same.
+#[test]
+fn flying_fast_shows_no_holes() {
+    const FRAMES: usize = 240;
+    /// Frames it takes to build a ring.
+    const BUILDING: usize = 6;
+    let _pool = AutoreleasePool::new();
+    let (terrain, mut camera) = narrow_forest();
+    let speed = 30.0 / terrain.settings().scale.meters();
+    let mut focus = Focus {
+        position: camera.voxel(),
+        velocity: [0; 3],
+        at_once: true,
+        rings: 5,
+    };
+    let device = Device::system_default().expect("no Metal device");
+    let queue = device.new_queue();
+    let output = device.new_readable_texture(640, 360);
+    let mut renderer = Renderer::new(&device).unwrap();
+    let mut builder = Builder::new(terrain, 8);
+    while let Some(update) = builder.advance(focus) {
+        builder.release(renderer.apply_now(update));
+    }
+    renderer.count_holes(Some(1));
+    focus.at_once = false;
+    focus.velocity = [speed as i32, 0, 0];
+
+    let config = Config {
+        view: 6.0,
+        ..native()
+    };
+    let mut building: Option<(usize, Option<RingUpdate>)> = None;
+    let (mut arrived, mut frames) = (0, 0);
+    let mut sums = [0.0; 3];
+    for frame in 0..FRAMES {
+        let _pool = AutoreleasePool::new();
+        focus.position = camera.voxel();
+        if building.is_none() && renderer.wants_ring() {
+            building = Some((frame + BUILDING, builder.advance(focus)));
+        }
+        if let Some((_, update)) = building.take_if(|(due, _)| *due <= frame && renderer.has_room())
+            && let Some(update) = update
+        {
+            renderer.apply(update);
+            arrived += 1;
+        }
+        let mut commands = queue.new_commands();
+        let look = (&config, &Mood::default());
+        builder.release(renderer.draw(&mut commands, look, Lighting::Simple, &camera, &output));
+        commands.commit().wait().unwrap();
+        if let Some(holes) = renderer.holes() {
+            let shares = [holes.missing, holes.cracks, holes.coarser].map(|n| ppm(n, &holes));
+            assert!(shares[0] < 300.0, "frame {frame}: {holes:?}");
+            (0..3).for_each(|i| sums[i] += shares[i]);
+            frames += 1;
+        }
+        camera.move_by(vec3(speed / 120.0, 0.0, 0.0));
+    }
+    let [missing, cracks, coarser] = sums.map(|sum| sum / f64::from(frames));
+    println!(
+        "{arrived} rings, ppm: missing {missing:.1}, cracks {cracks:.1}, coarser {coarser:.0}"
+    );
+    assert!(arrived > 6, "only {arrived} rings arrived");
+    assert!(missing < 20.0, "{missing} ppm of the image miss land");
+    assert!(cracks < 20.0, "{cracks} ppm of the image are cracks");
+    assert!(coarser < 1000.0, "rings are late: {coarser} ppm too coarse");
 }

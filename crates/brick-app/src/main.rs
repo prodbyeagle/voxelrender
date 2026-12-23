@@ -1,5 +1,6 @@
 mod args;
 mod assets;
+mod flight;
 mod input;
 mod menu;
 mod player;
@@ -21,6 +22,7 @@ use brick_render::{Camera, Lighting, Renderer, rings_for};
 use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
 use brick_world::Scale;
+use flight::{Pace, Report};
 use input::{Input, key};
 use menu::{Action, Menu};
 use player::{Body, Controls, Player};
@@ -259,9 +261,17 @@ fn render_to_file(
     let mut passes: Vec<(String, FrameStats)> = Vec::new();
     let start_yaw = camera.yaw;
     let mut config = config.clone();
+    let mut pace = Pace::new();
+    let mut report = Report::default();
+    renderer.count_holes(args.holes.then_some(4));
     for frame in 0..args.frames.unwrap_or(64).max(1) {
+        let began = Instant::now();
         let _pool = AutoreleasePool::new();
-        let rate = if args.walk > 0.0 { WALK_RATE } else { 60.0 };
+        let rate = match args.walk {
+            _ if args.holes => flight::RATE,
+            0.0 => 60.0,
+            _ => WALK_RATE,
+        };
         config.time = (config.time + config.time_speed / rate) % 24.0;
         let config = &config;
         let scale = terrain.settings().scale;
@@ -270,8 +280,8 @@ fn render_to_file(
                 &mut camera,
                 terrain,
                 start_yaw,
-                frame as f32 / WALK_RATE,
-                1.0 / WALK_RATE,
+                frame as f32 / rate,
+                1.0 / rate,
             );
         }
         let velocity = level_forward(&camera) * ((args.fly + args.walk) / scale.meters());
@@ -291,6 +301,9 @@ fn render_to_file(
         renderer.blow(1.0 / rate, config);
         let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
         streamer.release(unused);
+        if let Some(holes) = renderer.holes() {
+            report.add(frame as usize - 4, holes);
+        }
         if let Some(ui) = &mut ui {
             let size = (args.size.0 as f32, args.size.1 as f32);
             ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
@@ -327,6 +340,8 @@ fn render_to_file(
                         enabled: &mut enabled,
                         voxel: &voxel,
                         coverage: 1.0,
+                        rings: &renderer.ring_states(camera.voxel()),
+                        holes: renderer.holes(),
                         presets: [&presets, &[]],
                     };
                     menu::show(
@@ -359,10 +374,13 @@ fn render_to_file(
         }
         let ms = commands.commit().wait()?;
         gpu.push(ms);
+        report.add_frame(frame as usize, began.elapsed());
         stats.push_gpu(ms);
         stats.push_frame(ms);
         camera.move_by(velocity * (1.0 / rate));
-        if args.fly > 0.0 {
+        if args.holes {
+            pace.wait();
+        } else if args.fly > 0.0 {
             // Keep to real time, or the world could not keep up.
             std::thread::sleep(Duration::from_secs_f32(1.0 / 60.0));
         }
@@ -374,6 +392,9 @@ fn render_to_file(
     }
     if let (Some(summary), false) = (gpu.summary(), args.profile) {
         info!("gpu: {summary}");
+    }
+    if args.holes {
+        report.print(&pace, &renderer.ring_states(camera.voxel()));
     }
     save(&output, path)
 }
@@ -436,6 +457,10 @@ fn stream(
             at_once,
             rings: rings_for(config, scale),
         });
+    }
+    // Behind the loading screen, nobody moves, so that nothing built ahead can go stale.
+    if at_once || renderer.wants_ring() {
+        streamer.request();
     }
     if renderer.has_room()
         && let Some(update) = streamer.poll()
@@ -1012,6 +1037,8 @@ impl Session {
                 enabled: &mut self.biomes_on,
                 voxel: &voxel,
                 coverage,
+                rings: &renderer.ring_states(self.camera.voxel()),
+                holes: renderer.holes(),
                 presets: [&self.presets, &self.own_presets],
             };
             let action = menu::show(

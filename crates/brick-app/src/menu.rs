@@ -6,7 +6,7 @@ use crate::sound;
 use crate::timeline;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::{Biome, Terrain, WaterKind};
-use brick_render::Camera;
+use brick_render::{Camera, Holes, RingState};
 use brick_ui::{Align, Color, Fill, Rect, Slider, Style, Ui, theme};
 use brick_world::{Voxel, is_plant, materials};
 
@@ -237,6 +237,10 @@ pub struct World<'a> {
     pub voxel: &'a dyn Fn([i32; 3]) -> Option<Voxel>,
     /// How much of the world around the camera is loaded, from 0 to 1.
     pub coverage: f32,
+    /// What is loaded of each level of detail.
+    pub rings: &'a [RingState],
+    /// Only counted in the view that shows holes.
+    pub holes: Option<Holes>,
     /// Those that come with the game, and those saved by the player.
     pub presets: [&'a [Preset]; 2],
 }
@@ -500,6 +504,34 @@ fn info_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) {
     ui.line("Geladen", &format!("{:.0} %", world.coverage * 100.0));
     let state = if menu.frozen { "eingefroren" } else { "folgt" };
     ui.line("Laden", state);
+    let share = |count: u32, looked: u32| {
+        let percent = count as f32 / looked.max(1) as f32 * 100.0;
+        format!("{percent:.3} %").replace('.', ",")
+    };
+    if let Some(holes) = world.holes {
+        ui.line("Fehlendes Land", &share(holes.missing, holes.looked));
+        ui.line("Risse", &share(holes.cracks, holes.looked));
+        ui.line("Gröber als gewollt", &share(holes.coarser, holes.looked));
+    }
+
+    ui.heading("Ringe");
+    for ring in world.rings {
+        let voxel = meters * (1 << ring.level) as f32;
+        let name = match voxel {
+            ..1.0 => format!("{:.1} cm", voxel * 100.0),
+            _ => format!("{voxel:.1} m"),
+        };
+        let arriving = if ring.is_arriving { ", lädt" } else { "" };
+        ui.line(
+            &name.replace('.', ","),
+            &format!(
+                "{:.0} % da, {:.0} Zellen daneben, {:.0} % Platz belegt{arriving}",
+                ring.filled * 100.0,
+                ring.off_center,
+                ring.used_room * 100.0,
+            ),
+        );
+    }
 
     let across = format!("{:.1} km", MAP_METERS * MAP_CELLS as f32 / 1000.0);
     ui.heading(&format!("Biomkarte, {}", across.replace('.', ",")));

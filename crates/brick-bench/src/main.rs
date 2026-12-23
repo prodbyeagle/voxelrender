@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "usage: cargo run --release -p brick-bench -- [options] [-- GAME OPTIONS]
   --generation  measure CPU world generation instead of GPU rendering
+  --flights     fly fast in real time and count pixels that miss land, for the working tree only
   --base REF    commit to compare with (default HEAD)
   --rounds N    how often both versions render each view (default 5)
   --view NAME   measure only this view";
@@ -41,8 +42,39 @@ const VIEWS: &[(&str, &[&str])] = &[
     ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
 ];
 
+/// Fast ways through the world, to see whether it keeps up. The first two test a long view and a
+/// dense forest on their own, the others both together.
+const FLIGHTS: &[(&str, &[&str])] = &[
+    (
+        "long view",
+        &["--camera", "136,700,-1478,30,0", "--fly", "30"],
+    ),
+    (
+        "dense forest",
+        &[
+            "--biome", "wald", "--walk", "30", "--set", "trees=2", "--set", "view=6",
+        ],
+    ),
+    (
+        "forest, long view",
+        &["--biome", "wald", "--walk", "30", "--set", "trees=2"],
+    ),
+    ("meadow", &["--biome", "wiese", "--walk", "30"]),
+    ("over the forest", &["--biome", "wald", "--fly", "30"]),
+    (
+        "faster than planned",
+        &["--camera", "136,700,-1478,30,0", "--fly", "60"],
+    ),
+];
+/// Ten seconds at the 120 frames per second that these runs keep to.
+const FLIGHT_FRAMES: &str = "1200";
+/// Pixels in a million that may miss land, on average over a flight and in its worst frame. Single
+/// leaves and trunks differ between levels of detail, so it is never exactly none.
+const MOST_MISSING: (f64, f64) = (50.0, 300.0);
+
 struct Args {
     generation: bool,
+    flights: bool,
     base: String,
     rounds: usize,
     view: Option<String>,
@@ -53,6 +85,7 @@ struct Args {
 fn parse_args() -> Result<Args, String> {
     let mut parsed = Args {
         generation: false,
+        flights: false,
         base: "HEAD".into(),
         rounds: 5,
         view: None,
@@ -63,6 +96,7 @@ fn parse_args() -> Result<Args, String> {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--generation" => parsed.generation = true,
+            "--flights" => parsed.flights = true,
             "--base" => parsed.base = value()?,
             "--rounds" => {
                 let rounds = value()?.parse().ok().filter(|n| *n > 0);
@@ -74,7 +108,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     if let Some(view) = &parsed.view
-        && !VIEWS.iter().any(|(name, _)| name == view)
+        && !VIEWS.iter().chain(FLIGHTS).any(|(name, _)| name == view)
     {
         return Err(format!("unknown view `{view}`"));
     }
@@ -98,7 +132,12 @@ fn main() -> ExitCode {
             }
         };
     }
-    match compare(&args) {
+    let result = if args.flights {
+        fly(&args)
+    } else {
+        compare(&args)
+    };
+    match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
         Err(e) => {
@@ -176,6 +215,62 @@ fn compare_generation(rounds: usize) -> Result<(), String> {
 fn median(samples: &mut [f64]) -> f64 {
     samples.sort_by(f64::total_cmp);
     samples[samples.len() / 2]
+}
+
+/// Returns whether the world kept up in every flight.
+fn fly(args: &Args) -> Result<bool, String> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let game = build(&root, &root.join("target"))?;
+    let empty = root.join("target/bench/run");
+    std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
+    println!("Pixels in a million, mean and worst frame. Milliseconds per frame, with counting");
+    println!(
+        "{:<20} {:>13} {:>13} {:>15} {:>6} {:>6} {:>6} {:>5}",
+        "flight", "missing", "cracks", "coarser", "p50", "p99", "max", "late"
+    );
+    let mut keeps_up = true;
+    let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
+    for (name, view) in FLIGHTS.iter().filter(|(name, _)| chosen(name)) {
+        let mut command = Command::new(&game);
+        command
+            .current_dir(&empty)
+            .args(["--screenshot", "flight.png", "--size", "2560x1440"])
+            .args(["--frames", FLIGHT_FRAMES, "--holes"])
+            .args(*view)
+            .args(&args.game)
+            .stderr(Stdio::piped());
+        let output = command.output().map_err(|e| e.to_string())?;
+        let log = String::from_utf8_lossy(&output.stderr);
+        // The number after a word, in the line that starts with a name.
+        let number = |line: &str, word: &str| -> Result<f64, String> {
+            let start = format!("{line}: ");
+            log.lines()
+                .find_map(|l| l.split_once(&start)?.1.split_once(word))
+                .and_then(|(_, rest)| rest.split([' ', ',']).next()?.parse().ok())
+                .ok_or_else(|| format!("no `{line}` in the output of the game:\n{log}"))
+        };
+        let pixels = |line: &str| -> Result<(f64, f64), String> {
+            Ok((number(line, "mean ")?, number(line, "worst ")?))
+        };
+        let (missing, cracks, coarser) =
+            (pixels("missing")?, pixels("cracks")?, pixels("coarser")?);
+        let is_whole = |(mean, worst)| mean <= MOST_MISSING.0 && worst <= MOST_MISSING.1;
+        let fine = is_whole(missing) && is_whole(cracks);
+        keeps_up &= fine;
+        let show = |(mean, worst): (f64, f64)| format!("{mean:.1} {worst:.0}");
+        println!(
+            "{name:<20} {:>13} {:>13} {:>15} {:>6.1} {:>6.1} {:>6.1} {:>5}{}",
+            show(missing),
+            show(cracks),
+            show(coarser),
+            number("frame", "p50 ")?,
+            number("frame", "p99 ")?,
+            number("frame", "max ")?,
+            number("late", "")?,
+            if fine { "" } else { "  holes" }
+        );
+    }
+    Ok(keeps_up)
 }
 
 /// Returns whether no view got too slow.

@@ -20,6 +20,7 @@ pub const USAGE: &str = "usage: brickstorm [options]
                            info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
                            controls, hearing
+  --holes                  with --screenshot, count pixels that miss land, with one ray for 4×4
   --profile                with --screenshot, measure each step of a frame
   --gpu-steps              measure each step of a frame on the GPU while playing, as the
                            timeline can, and with --frames print the mean of each";
@@ -37,6 +38,7 @@ pub struct Args {
     pub fly: f32,
     pub walk: f32,
     pub profile: bool,
+    pub holes: bool,
     pub gpu_steps: bool,
     pub menu: bool,
     /// Of the debug menu, by its number.
@@ -60,6 +62,7 @@ impl Args {
             fly: 0.0,
             walk: 0.0,
             profile: false,
+            holes: false,
             gpu_steps: false,
             menu: false,
             menu_page: 0,
@@ -83,6 +86,7 @@ impl Args {
                 }
                 "--screen" => parsed.screen = Some(value()?),
                 "--profile" => parsed.profile = true,
+                "--holes" => parsed.holes = true,
                 "--gpu-steps" => parsed.gpu_steps = true,
                 "--biome" => parsed.biome = Some(value()?),
                 "--above" => {

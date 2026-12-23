@@ -20,6 +20,9 @@ const RETIRE_FRAMES: u32 = 4;
 const COPY_BYTES: usize = 5 << 20;
 /// Layers of cells that get their rectangles per frame.
 const MESH_LAYERS: usize = 12;
+/// How many frames before there is room for another ring it should be built. Building takes about
+/// that long. Rings built earlier are centered on where the viewer was, and are late when it is fast.
+const PREPARE_FRAMES: usize = 8;
 
 /// `Ring` in `shaders/common.metal`.
 #[repr(C)]
@@ -63,8 +66,11 @@ struct Incoming {
 }
 
 impl Incoming {
-    fn is_copied(&self) -> bool {
-        self.cells == CELLS && self.bricks == self.update.bricks.len()
+    /// Whether the GPU has all it needs for the rectangles of the layers up to `end`. That includes
+    /// the layer after them, which decides what can be seen of the last one.
+    fn can_mesh(&self, end: usize) -> bool {
+        let layers = (end + 1).min(RING_CELLS);
+        self.bricks == self.update.bricks.len() && self.cells >= layers * RING_CELLS * RING_CELLS
     }
 }
 
@@ -101,6 +107,22 @@ fn mesh_step(
     }
 }
 
+/// What is there of one level of detail, for the debug menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RingState {
+    pub level: usize,
+    /// The share of its cells that is filled, along the axis with the fewest.
+    pub filled: f32,
+    /// How many cells the viewer is away from its middle. From about 17 on, the next level has to
+    /// stand in for a part of it.
+    pub off_center: f32,
+    /// The share of the room for clusters or rectangles that is used, whichever is fuller. What does
+    /// not fit is missing from the image.
+    pub used_room: f32,
+    /// Whether a new version of it is on its way to the GPU.
+    pub is_arriving: bool,
+}
+
 struct Loaded {
     origin: [i32; 3],
     filled: CellBox,
@@ -134,6 +156,12 @@ impl Rings {
 
     pub fn has_room(&self) -> bool {
         self.incoming.is_none() && !self.free_slots.is_empty()
+    }
+
+    /// Whether there will be room in a few frames, so that the next ring should be built now.
+    pub fn will_have_room(&self) -> bool {
+        let is_nearly_done = |i: &Incoming| i.layer + PREPARE_FRAMES * MESH_LAYERS >= RING_CELLS;
+        self.incoming.as_ref().is_none_or(is_nearly_done)
     }
 
     /// Starts to copy a ring. It replaces the old one a few frames later.
@@ -180,10 +208,14 @@ impl Rings {
         steps
     }
 
-    /// The next part of the ring that was copied last.
+    /// The next part of the ring that is being copied. Starts before all of it is there, which gets
+    /// the ring into view several frames earlier.
     pub fn next_mesh(&mut self) -> Option<MeshStep> {
-        let incoming = self.incoming.as_mut().filter(|i| i.is_copied())?;
+        let incoming = self.incoming.as_mut()?;
         let layers = MESH_LAYERS.min(RING_CELLS - incoming.layer);
+        if layers == 0 || !incoming.can_mesh(incoming.layer + layers) {
+            return None;
+        }
         let old = self.loaded[incoming.update.level].as_ref();
         let layer = incoming.layer;
         incoming.layer += layers;
@@ -277,6 +309,32 @@ impl Rings {
         };
         let rings = self.loaded[..levels].iter().enumerate();
         rings.map(share).sum::<f32>() / levels as f32
+    }
+
+    /// The state of every ring that is loaded. `used_room` belongs to a slot, see `Meshes`.
+    pub fn states(&self, at: [i32; 3], used_room: impl Fn(usize) -> f32) -> Vec<RingState> {
+        let arriving = self.incoming.as_ref().map(|i| i.update.level);
+        let rings = self.loaded.iter().enumerate();
+        let rings = rings.filter_map(|(level, ring)| Some((level, ring.as_ref()?)));
+        rings
+            .map(|(level, ring)| {
+                let cell = ((BRICK_SIZE as i32) << level) as f32;
+                let middle = RING_CELLS as f32 / 2.0;
+                let square = |a: usize| {
+                    let from_corner = (at[a] - ring.origin[a]) as f32 / cell;
+                    (from_corner - middle).powi(2)
+                };
+                let [first, end] = ring.filled;
+                let filled = (0..3).map(|a| end[a] - first[a]).min().unwrap_or(0);
+                RingState {
+                    level,
+                    filled: filled as f32 / RING_CELLS as f32,
+                    off_center: (0..3).map(square).sum::<f32>().sqrt(),
+                    used_room: used_room(ring.slot),
+                    is_arriving: arriving == Some(level),
+                }
+            })
+            .collect()
     }
 
     /// The rings as shaders see them, without those past `levels`.

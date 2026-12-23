@@ -6,7 +6,7 @@ use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io};
 
 /// In the order they are joined: later files use what earlier ones define.
-const FILES: [(&str, &str); 14] = [
+const FILES: [(&str, &str); 15] = [
     ("common.metal", include_str!("../shaders/common.metal")),
     ("plants.metal", include_str!("../shaders/plants.metal")),
     ("tracer.metal", include_str!("../shaders/tracer.metal")),
@@ -20,6 +20,7 @@ const FILES: [(&str, &str); 14] = [
     ("water.metal", include_str!("../shaders/water.metal")),
     ("sun.metal", include_str!("../shaders/sun.metal")),
     ("trace.metal", include_str!("../shaders/trace.metal")),
+    ("coverage.metal", include_str!("../shaders/coverage.metal")),
     ("denoise.metal", include_str!("../shaders/denoise.metal")),
     ("upscale.metal", include_str!("../shaders/upscale.metal")),
     ("present.metal", include_str!("../shaders/present.metal")),
@@ -71,6 +72,7 @@ pub struct Pipelines {
     pub water_columns: Pipeline,
     pub pack_tops: Pipeline,
     pub find_waves: Pipeline,
+    pub find_holes: Pipeline,
 }
 
 impl Pipelines {
@@ -110,6 +112,7 @@ impl Pipelines {
             water_columns: library.pipeline("water_columns")?,
             pack_tops: library.pipeline("pack_tops")?,
             find_waves: library.pipeline("find_waves")?,
+            find_holes: library.pipeline("find_holes")?,
         })
     }
 }

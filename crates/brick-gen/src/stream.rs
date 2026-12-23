@@ -8,9 +8,9 @@ use brick_world::{
     CellBox, RingUpdate, Voxels, WaterTexel, cell_index, is_plant, materials::AIR,
     measure_empty_space,
 };
+use std::cell;
 use std::cmp::Reverse;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::mpsc::{Receiver, Sender, SyncSender, TrySendError, channel, sync_channel};
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -437,51 +437,59 @@ fn pack(voxels: &Voxels) -> Brick {
 }
 
 /// Runs a [`Builder`] on background threads.
+///
+/// It builds one ring at a time, and only when asked. A ring built ahead of time would be centered on
+/// where the viewer was, and be late already when it gets into view.
 pub struct Streamer {
-    shared: Arc<Shared>,
+    focus: cell::Cell<Focus>,
+    /// Whether an answer to the last request is still to come.
+    is_waiting: cell::Cell<bool>,
+    requests: Sender<Focus>,
     updates: Receiver<Option<RingUpdate>>,
     released: Sender<Vec<u32>>,
 }
 
-#[derive(Default)]
-struct Shared {
-    focus: Mutex<Focus>,
-    stop: AtomicBool,
-}
-
 impl Streamer {
     pub fn new(terrain: Arc<Terrain>, focus: Focus) -> Self {
-        let shared = Arc::new(Shared {
-            focus: Mutex::new(focus),
-            ..Default::default()
-        });
-        // No queue to speak of: work done far ahead would only go stale.
-        let (sender, updates) = sync_channel(1);
+        let (requests, wanted) = channel();
+        let (sender, updates) = channel();
         let (released, slots) = channel();
-        let worker = shared.clone();
-        thread::spawn(move || work(terrain, &worker, &sender, &slots));
+        thread::spawn(move || work(terrain, &wanted, &sender, &slots));
         Self {
-            shared,
+            focus: cell::Cell::new(focus),
+            is_waiting: cell::Cell::new(false),
+            requests,
             updates,
             released,
         }
     }
 
-    /// Tells the generator where the viewer is.
+    /// Where the viewer is, for the next ring that is asked for.
     pub fn set_focus(&self, focus: Focus) {
-        *self.shared.focus.lock().expect("the generator panicked") = focus;
+        self.focus.set(focus);
     }
 
-    /// The next finished ring, if there is one.
-    pub fn poll(&self) -> Option<RingUpdate> {
-        match self.updates.try_recv() {
-            Ok(Some(update)) => Some(update),
-            _ => None,
+    /// Asks for the most urgent ring. Best done shortly before there is a use for it. Does nothing
+    /// while the last one that was asked for is not there yet.
+    pub fn request(&self) {
+        if !self.is_waiting.replace(true) {
+            // Fails only if the generator is gone. The world then stays as it is.
+            let _ = self.requests.send(self.focus.get());
         }
     }
 
-    /// Waits for the next ring, or returns `None` once everything around the viewer is in place.
+    /// The ring that was asked for, once it is finished.
+    pub fn poll(&self) -> Option<RingUpdate> {
+        let answer = self.updates.try_recv().ok()?;
+        self.is_waiting.set(false);
+        answer
+    }
+
+    /// Asks for the next ring and waits for it. Returns `None` once everything around the viewer is
+    /// in place.
     pub fn wait(&self) -> Option<RingUpdate> {
+        self.request();
+        self.is_waiting.set(false);
         self.updates.recv().expect("world generation failed")
     }
 
@@ -492,39 +500,21 @@ impl Streamer {
     }
 }
 
-impl Drop for Streamer {
-    fn drop(&mut self) {
-        self.shared.stop.store(true, Relaxed);
-    }
-}
-
-/// Sends rings as they get done, and `None` whenever there is nothing left to do.
+/// Answers every request with a ring, or with `None` if there is nothing left to do. Ends together
+/// with the [`Streamer`].
 fn work(
     terrain: Arc<Terrain>,
-    shared: &Shared,
-    updates: &SyncSender<Option<RingUpdate>>,
+    requests: &Receiver<Focus>,
+    updates: &Sender<Option<RingUpdate>>,
     slots: &Receiver<Vec<u32>>,
 ) {
     // Leave two cores to the renderer and the system.
     let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
     let mut builder = Builder::new(terrain, threads);
-    while !shared.stop.load(Relaxed) {
+    for focus in requests {
         slots.try_iter().for_each(|slots| builder.release(slots));
-        let focus = *shared.focus.lock().expect("the viewer panicked");
-        let update = builder.advance(focus);
-        let idle = update.is_none();
-        match updates.try_send(update) {
-            Ok(()) => {}
-            Err(TrySendError::Full(Some(update))) => {
-                if updates.send(Some(update)).is_err() {
-                    break;
-                }
-            }
-            Err(TrySendError::Full(None)) => {}
-            Err(TrySendError::Disconnected(_)) => break,
-        }
-        if idle {
-            thread::sleep(Duration::from_millis(2));
+        if updates.send(builder.advance(focus)).is_err() {
+            break;
         }
     }
 }
@@ -677,6 +667,34 @@ mod tests {
         assert_eq!(update.level, 0);
         let [low, high] = update.filled;
         assert!(high[0] - low[0] > CORE_CELLS, "fell back to the core");
+    }
+
+    /// A ring that waits to be taken must not have others behind it that go stale.
+    #[test]
+    fn rings_are_built_for_where_the_viewer_is_when_asking() {
+        let at = |x| Focus {
+            position: [x, 100, 0],
+            velocity: [0; 3],
+            at_once: false,
+            rings: 1,
+        };
+        let next = |streamer: &Streamer| {
+            streamer.request();
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while Instant::now() < deadline {
+                if let Some(update) = streamer.poll() {
+                    return update;
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            panic!("no ring arrived");
+        };
+        let streamer = Streamer::new(world(), at(0));
+        assert_eq!(next(&streamer).origin, centered(0, [0, 100, 0]));
+        // Time in which a generator that works ahead would have built the next one.
+        thread::sleep(Duration::from_millis(300));
+        streamer.set_focus(at(5000));
+        assert_eq!(next(&streamer).origin, centered(0, [5000, 100, 0]));
     }
 
     #[test]

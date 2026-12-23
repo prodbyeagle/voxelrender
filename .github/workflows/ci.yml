@@ -13,9 +13,11 @@ permissions:
   contents: read
 
 jobs:
-  check:
-    runs-on: macos-15
-    timeout-minutes: 60
+  # Only what needs no Mac. GitHub often has no free one, and the tests need a real GPU anyway. They run
+  # in `scripts/check.sh` on the developer's Mac.
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,12 +25,8 @@ jobs:
 
       - name: Install Rust
         run: |
-          if ! command -v rustup >/dev/null 2>&1; then
-            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup show
+          rustup toolchain install
+          rustup target add aarch64-apple-darwin
 
       - name: Install clang-format
         run: |
@@ -36,5 +34,5 @@ jobs:
           "$RUNNER_TEMP/clang-format/bin/pip" install 'clang-format==21.1.8'
           echo "$RUNNER_TEMP/clang-format/bin" >> "$GITHUB_PATH"
 
-      - name: Check
-        run: scripts/check.sh
+      - name: Lint
+        run: scripts/lint.sh
