@@ -333,16 +333,16 @@ impl Sounds {
             .position
             .map(|p| (p * f64::from(meters)) as f32);
         let camera_right = moment.camera.right().to_array();
-        let (sin, cos) = moment.camera.yaw.sin_cos();
+        let camera_ahead = moment.camera.forward().to_array();
         self.head.follow(self.debug.head);
-        self.debug.head_unavailable = self.head.unavailable;
         if std::mem::take(&mut self.debug.recentre) {
             self.head.recentre();
         }
         let (right, ahead) = self
             .head
-            .axes(camera_right, [sin, 0.0, -cos])
-            .unwrap_or((camera_right, moment.camera.forward().to_array()));
+            .axes(camera_right, camera_ahead)
+            .unwrap_or((camera_right, camera_ahead));
+        self.debug.head_status = self.head.status();
         self.listener = Listener { at, right, ahead };
         self.surveyor.follow(moment.terrain, [at[0], at[2]]);
         let eye = moment.camera.position;
