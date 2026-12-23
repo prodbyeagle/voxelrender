@@ -196,7 +196,7 @@ Things are heard because of where they are, not because of the biome one stands 
 
 **Budget:** nothing on the GPU, 0.1 ms per frame on the main thread, 5 % of one core for mixing. Measured: 0.03 ms, and under 1 % for 40 voices. Runs with `--frames`, and images without a window, have no sound.
 
-The debug menu shows everything that can be heard, where it is and how loud, and plays every sound.
+The debug menu shows everything that can be heard, where it is and how loud, and plays every sound. Its radar turns with the ears: the nose is at the top, and while the head is followed, a mark on the rim shows where the screen is.
 
 ## Later
 

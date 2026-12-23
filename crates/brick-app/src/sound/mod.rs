@@ -218,7 +218,10 @@ struct Impression {
     night: f32,
     wind: f32,
     ground: Option<Sound>,
+    /// Where the ears point, like the yaw of a camera.
     yaw: f32,
+    /// How far the head is turned to the right of the screen, in radians, if it is followed.
+    turned: Option<f32>,
 }
 
 pub struct Sounds {
@@ -338,12 +341,17 @@ impl Sounds {
         if std::mem::take(&mut self.debug.recentre) {
             self.head.recentre();
         }
-        let (right, ahead) = self
-            .head
-            .axes(camera_right, camera_ahead)
-            .unwrap_or((camera_right, camera_ahead));
+        let followed = self.head.axes(camera_right, camera_ahead);
+        let (right, ahead) = followed.unwrap_or((camera_right, camera_ahead));
         self.debug.head_status = self.head.status();
         self.listener = Listener { at, right, ahead };
+        // The right ear also tells where a head points that looks straight up.
+        let yaw = right[2].atan2(right[0]);
+        self.impression.yaw = yaw;
+        self.impression.turned = followed.map(|_| {
+            let (sin, cos) = (yaw - moment.camera.yaw).sin_cos();
+            sin.atan2(cos)
+        });
         self.surveyor.follow(moment.terrain, [at[0], at[2]]);
         let eye = moment.camera.position;
         self.room.look(moment.world, eye, meters, seconds);
@@ -713,7 +721,6 @@ impl Sounds {
             night,
             wind: speed,
             ground: self.impression.ground,
-            yaw: moment.camera.yaw,
             ..self.impression
         };
         let Some(bank) = &self.bank else { return };

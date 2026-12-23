@@ -125,9 +125,9 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         top += 9.0;
     }
     top += 4.0;
-    radar(ui, &notes, sounds.impression.yaw, [left, top]);
-
     let seen = sounds.impression;
+    radar(ui, &notes, seen.yaw, seen.turned, [left, top]);
+
     let (name_x, mut row) = (left + RADAR + 14.0, top + 8.0);
     let water = format!("{:.1} m", seen.depth).replace('.', ",");
     let echo = format!("{:.1} s", seen.echo_seconds).replace('.', ",");
@@ -136,7 +136,16 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         _ => format!("{:.0} m", seen.size),
     };
     let ground = seen.ground.map_or("–", |sound| sound.recipe().label);
+    let head = seen.turned.map_or("–".into(), |turned| {
+        let degrees = turned.to_degrees().round();
+        match degrees {
+            0.0 => "geradeaus".into(),
+            1.0.. => format!("{degrees:.0}° rechts"),
+            _ => format!("{:.0}° links", -degrees),
+        }
+    });
     for (name, value) in [
+        ("Kopf", head),
         ("Geschlossen", percent(seen.closed)),
         ("Wände", walls),
         ("Hall", echo),
@@ -162,7 +171,7 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
             Align::Right,
             theme::TEXT,
         );
-        row += 17.0;
+        row += LINE;
     }
 
     let mut row = top + RADAR + 16.0;
@@ -199,8 +208,22 @@ fn is_bed(note: &Note) -> bool {
     super::BEDS.contains(&note.sound)
 }
 
-/// Where everything is, seen from above, with what is ahead at the top.
-fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
+/// How far to the right of the ears and ahead of them something is on the radar, in points.
+/// Nothing if it is too close to have a direction.
+fn on_radar([dx, _, dz]: [f32; 3], yaw: f32) -> Option<[f32; 2]> {
+    let distance = dx.hypot(dz);
+    if distance < 0.5 {
+        return None;
+    }
+    let (sin, cos) = yaw.sin_cos();
+    // Close things get more room than distant ones.
+    let reach = (distance / RADAR_REACH).min(1.0).sqrt() * RADAR * 0.47 / distance;
+    Some([(dx * cos + dz * sin) * reach, (dx * sin - dz * cos) * reach])
+}
+
+/// Where everything is, seen from above, with what is ahead of the nose at the top. So what is on
+/// the right is heard on the right. If the head is followed, a mark on the rim shows the screen.
+fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, turned: Option<f32>, [x, y]: [f32; 2]) {
     let dot = |color, size: f32| Fill {
         color,
         radius: size,
@@ -224,22 +247,55 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
     };
     mark([middle[0], y + 7.0], 3.0, theme::TEXT_DIM);
     mark(middle, 5.0, theme::TEXT);
-    let (sin, cos) = yaw.sin_cos();
+    if let Some(turned) = turned {
+        let (sin, cos) = turned.sin_cos();
+        let rim = RADAR * 0.5;
+        mark(
+            [middle[0] - sin * rim, middle[1] - cos * rim],
+            8.0,
+            theme::ACCENT,
+        );
+    }
     for note in notes {
-        let [dx, _, dz] = note.at;
-        let distance = dx.hypot(dz);
-        if distance < 0.5 {
+        let Some([right, ahead]) = on_radar(note.at, yaw) else {
             continue;
-        }
-        let (right, ahead) = (dx * cos + dz * sin, dx * sin - dz * cos);
-        // Close things get more room than distant ones.
-        let reach = (distance / RADAR_REACH).min(1.0).sqrt() * RADAR * 0.47 / distance;
-        let at = [middle[0] + right * reach, middle[1] - ahead * reach];
+        };
+        let at = [middle[0] + right, middle[1] - ahead];
         let color = match note.sound.bus() {
             Bus::Water => [0.45, 0.75, 1.0, 1.0],
             Bus::World => [0.6, 0.95, 0.6, 1.0],
             _ => theme::ACCENT,
         };
         mark(at, 4.0 + 8.0 * note.gain.sqrt().min(1.0), color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brick_audio::{Listener, Place};
+
+    #[test]
+    fn the_radar_shows_sounds_on_the_side_where_they_are_heard() {
+        for step in 0..32 {
+            // Some way the ears can point, and a sound in the north-east of them.
+            let yaw = step as f32 * 0.2 - 3.0;
+            let (sin, cos) = yaw.sin_cos();
+            let listener = Listener {
+                at: [0.0; 3],
+                right: [cos, 0.0, sin],
+                ahead: [sin, 0.0, -cos],
+            };
+            let point = [7.0, 1.0, -7.0];
+            let place = Place::At {
+                point,
+                near: 2.0,
+                far: 50.0,
+            };
+            let ([left, right], _) = place.ears(&listener);
+            let [side, _] = on_radar(point, yaw).unwrap();
+            assert_eq!(side > 0.0, right.gain > left.gain, "{yaw}");
+        }
+        assert!(on_radar([0.1, 5.0, 0.0], 0.0).is_none());
     }
 }
