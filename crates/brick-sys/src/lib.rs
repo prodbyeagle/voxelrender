@@ -5,6 +5,7 @@ compile_error!("Brickstorm supports macOS on Apple silicon only");
 
 pub mod audio;
 pub mod ffi;
+pub mod motion;
 pub mod objc;
 mod run_loop;
 pub mod sel;

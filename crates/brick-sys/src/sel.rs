@@ -37,6 +37,15 @@ selectors! {
     string_with_utf8_string = "stringWithUTF8String:";
     utf8_string = "UTF8String";
 
+    // CoreMotion
+    device_motion = "deviceMotion";
+    attitude = "attitude";
+    init = "init";
+    is_device_motion_available = "isDeviceMotionAvailable";
+    rotation_matrix = "rotationMatrix";
+    start_device_motion_updates = "startDeviceMotionUpdates";
+    stop_device_motion_updates = "stopDeviceMotionUpdates";
+
     // NSApplication
     activate = "activate";
     finish_launching = "finishLaunching";
