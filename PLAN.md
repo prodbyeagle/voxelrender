@@ -75,7 +75,7 @@ In this order. Two larger plans have files of their own, both for issue #23:
 - **Timeline panic fixed:** the step colors overflowed a `usize` in debug builds. Release builds wrap silently, which is why it was not seen there.
 - **Sun view** (debug view "Sonne"): faces toward the sun are yellow, faces turned away are blue, and an arrow in the top right corner points to the sun as seen from the camera. A ring means the sun is behind the camera.
 - **Water in the world** ("Wasser in der Welt", page "Land"): without it, there are no water voxels, and seas and lakes are bare ground. Water plants are left out. Tested on the lake: the bed is sand. "Wasser aus" only turns off the shading of water and is kept.
-- **Zoom:** hold R in the game, the mouse wheel zooms further. Not yet tried in a window; the direction of the wheel may need flipping.
+- **Zoom:** hold R in the game, the mouse wheel zooms further, in steps of 10 % (`zoom.rs`). The mouse slows down with the zoom.
 - **Closed:** at the sea spot of seed 1 (1600, 2240) nothing was drawn, not even the bed. Measured again on 2026-12-23: water and bed are both there, and no land is missing. The cause was never found, as it does not happen any more.
 - **Open:** the benchmark numbers from before the merge (lake +63 %, sea +82 %) are not valid any more against `origin/main`. Measure again before any commit.
 
@@ -239,7 +239,6 @@ What else is not good enough yet, and ideas that are not planned, are in `docs/i
 - In fast motion, our own upscaler (TAA) is softer than MetalFX. Less smoothing there would bring back flicker, so this needs a better idea.
 - Clouds do not cast shadows yet.
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
-- Distant trees look slightly see-through while they change their level of detail.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.
 - Rendering pauses while the window is dragged or resized.
 - **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.

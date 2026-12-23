@@ -12,7 +12,7 @@ const STYLE_MASK: usize = 0b1111;
 const FULL_SCREEN_PRIMARY: usize = 1 << 7;
 const OCCLUSION_STATE_VISIBLE: usize = 1 << 1;
 /// How far one notch of a mouse wheel scrolls.
-const POINTS_PER_LINE: f64 = 56.0;
+pub const POINTS_PER_LINE: f64 = 56.0;
 const MODIFIER_SHIFT: usize = 1 << 17;
 const MODIFIER_COMMAND: usize = 1 << 20;
 /// Clicks this close to the edge, in points, resize the window instead of capturing the mouse.
