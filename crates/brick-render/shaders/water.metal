@@ -148,7 +148,9 @@ static float4 mirrored_image(Cache cache, World world, const device Material *ma
             return float4(mix(air_color(d, light), image, clear_air(from, d, hit.t, frame)), 1.0);
         }
     }
-    float3 image = visible_sky(d, frame);
+    // The sun is drawn as the same square pixels as in the sky, so that its mirror image looks the
+    // same at every height.
+    float3 image = visible_sky(d, frame) + sun_disk(d, frame);
     image =
         mix(air_color(d, light), image, clear_air(from, d, 5e3 / voxel_meters(frame), frame, true));
     float far = INFINITY;
