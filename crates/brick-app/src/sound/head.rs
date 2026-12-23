@@ -69,6 +69,13 @@ impl Tracker {
         if wanted {
             self.head = Head::start();
             self.unavailable = self.head.is_none();
+            if self.unavailable {
+                brick_sys::console::note(
+                    "Brickstorm: head tracking is on, but no connected headphones report motion. Connect AirPods, or turn it off.",
+                );
+            } else {
+                brick_sys::console::note("Brickstorm: head tracking started.");
+            }
         }
     }
 
