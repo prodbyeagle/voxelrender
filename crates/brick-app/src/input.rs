@@ -50,8 +50,8 @@ impl Default for Input {
 }
 
 impl Input {
-    /// Forgets per-frame state. Held keys and buttons stay held.
-    pub fn begin_frame(&mut self) {
+    /// Forgets per-frame state, once a frame has seen it. Held keys and buttons stay held.
+    pub fn end_frame(&mut self) {
         self.pressed = [false; 128];
         self.mouse_delta = (0.0, 0.0);
         self.scroll = 0.0;
@@ -96,7 +96,7 @@ mod tests {
         let mut input = Input::default();
         input.set_key(key::Q, true);
         assert!(input.pressed(key::Q));
-        input.begin_frame();
+        input.end_frame();
         input.set_key(key::Q, true);
         assert!(!input.pressed(key::Q));
         input.release_all();

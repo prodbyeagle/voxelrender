@@ -51,7 +51,10 @@ unsafe extern "C" {
 }
 
 #[link(name = "AppKit", kind = "framework")]
-unsafe extern "C" {}
+unsafe extern "C" {
+    /// The run loop mode while the mouse drags something, such as the edge of a window.
+    pub static NSEventTrackingRunLoopMode: Id;
+}
 
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {}

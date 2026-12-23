@@ -2,7 +2,8 @@
 
 use crate::input::{Input, key};
 use brick_sys::ffi::{self, NSDefaultRunLoopMode, Point, Rect, Size};
-use brick_sys::{Id, Obj, class, msg, nsstring, sel};
+use brick_sys::{Id, Obj, class, msg, nsstring, sel, while_tracking};
+use std::cell::RefCell;
 
 const ACTIVATION_POLICY_REGULAR: isize = 0;
 const BACKING_STORE_BUFFERED: usize = 2;
@@ -33,6 +34,13 @@ mod event {
     pub const OTHER_DOWN: usize = 25;
     pub const OTHER_UP: usize = 26;
     pub const OTHER_DRAGGED: usize = 27;
+}
+
+/// Whoever the events are for.
+pub trait Host {
+    fn events(&mut self) -> (&mut Window, &mut Input);
+    /// Makes one frame.
+    fn frame(&mut self);
 }
 
 pub struct Window {
@@ -142,31 +150,6 @@ impl Window {
         unsafe { msg![self.app.id(), sel::is_active(); bool] }
     }
 
-    /// Handles all waiting events. Returns false once the user wants to quit.
-    ///
-    /// AppKit runs its own loop while the user drags the window or its edges, so this can block.
-    pub fn pump(&mut self, input: &mut Input) -> bool {
-        input.begin_frame();
-        unsafe {
-            let now = msg![class(c"NSDate"), sel::distant_past(); Id];
-            loop {
-                let event = msg![self.app.id(), sel::next_event(), usize::MAX => usize, now => Id,
-                    NSDefaultRunLoopMode => Id, true => bool; Id];
-                if event.is_null() {
-                    break;
-                }
-                if self.handle(event, input) {
-                    msg![self.app.id(), sel::send_event(), event => Id; ()];
-                }
-            }
-            if !self.is_active() {
-                input.release_all();
-                self.set_captured(false);
-            }
-        }
-        !self.quit && !self.was_closed()
-    }
-
     /// Records an event. Returns whether AppKit should see it too.
     unsafe fn handle(&mut self, event: Id, input: &mut Input) -> bool {
         unsafe {
@@ -223,6 +206,15 @@ impl Window {
         }
     }
 
+    /// Whether the app goes on, after all waiting events are handled.
+    fn settle(&mut self, input: &mut Input) -> bool {
+        if !self.is_active() {
+            input.release_all();
+            self.set_captured(false);
+        }
+        !self.quit && !self.was_closed()
+    }
+
     unsafe fn record_cursor(&self, event: Id, input: &mut Input) {
         // AppKit counts up from the bottom.
         let Point { x, y } = unsafe { msg![event, sel::location_in_window(); Point] };
@@ -263,6 +255,41 @@ impl Window {
                 && !msg![self.app.id(), sel::is_hidden(); bool]
         }
     }
+}
+
+/// Handles all waiting events. Returns false once the user wants to quit.
+///
+/// AppKit runs its own loop while the user drags the window or its edges, and only returns from it
+/// on release. [`Host::frame`] is called meanwhile.
+pub fn pump(host: &mut impl Host) -> bool {
+    let app = host.events().0.app.clone();
+    // Shared with the calls from AppKit's loop, so nothing may stay borrowed while AppKit runs.
+    let shared = RefCell::new(&mut *host);
+    let tick = || {
+        if let Ok(mut host) = shared.try_borrow_mut() {
+            host.frame();
+        }
+    };
+    while_tracking(&tick, || unsafe {
+        let now = msg![class(c"NSDate"), sel::distant_past(); Id];
+        loop {
+            let event = msg![app.id(), sel::next_event(), usize::MAX => usize, now => Id,
+                NSDefaultRunLoopMode => Id, true => bool; Id];
+            if event.is_null() {
+                break;
+            }
+            let forward = {
+                let mut host = shared.borrow_mut();
+                let (window, input) = host.events();
+                window.handle(event, input)
+            };
+            if forward {
+                msg![app.id(), sel::send_event(), event => Id; ()];
+            }
+        }
+    });
+    let (window, input) = host.events();
+    window.settle(input)
 }
 
 impl Drop for Window {
