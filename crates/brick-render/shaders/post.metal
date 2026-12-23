@@ -36,6 +36,49 @@ kernel void bloom_up(texture2d<float, access::read> level [[texture(0)]],
     output.write(float4(mix(level.read(at).rgb, sum, 0.6), 1.0), at);
 }
 
+// Smears the picture along the way that the camera moved since the last frame, as an open shutter
+// does. How far each pixel moved comes from its depth, so near things smear more than far ones, and
+// the sky smears when the camera turns. Only the camera moves the picture here, not what is in it.
+kernel void motion_blur(constant Frame &frame [[buffer(0)]],
+                        texture2d<float, access::sample> image [[texture(0)]],
+                        texture2d<float, access::read> depths [[texture(1)]],
+                        texture2d<float, access::write> output [[texture(2)]],
+                        uint2 at [[thread_position_in_grid]]) {
+    constexpr sampler smooth(filter::linear, address::clamp_to_edge);
+    float2 size = float2(output.get_width(), output.get_height());
+    float2 uv = (float2(at) + 0.5) / size;
+    // The image is toned only when `upscale` made it, as `read_image` expects.
+    bool is_toned = frame.air.z == 1.0;
+
+    uint2 last = uint2(depths.get_width() - 1, depths.get_height() - 1);
+    uint2 near = min(uint2(uv * float2(depths.get_width(), depths.get_height())), last);
+    // The depth is 1 over the distance along the view, which is never less than a voxel.
+    float depth = max(depths.read(near).r, 1e-7);
+    float3 direction = view_ray(frame.camera, uv);
+    float3 place =
+        frame.camera.position.xyz + direction / (depth * dot(direction, frame.camera.forward.xyz));
+    // Where the content of this pixel was one frame ago, as a shift in uv.
+    float2 trail = (project(frame.previous, place) - uv) * frame.air.w;
+
+    // However fast the camera moves, the smear stays within a sixteenth of the image's height.
+    float most = 0.0625 * size.y;
+    float reach = length(trail * size);
+    if (reach > most) {
+        trail *= most / reach;
+        reach = most;
+    }
+    // About one tap for every three pixels of smear, so short smears cost little.
+    constexpr int MOST_TAPS = 8;
+    int taps = clamp(int(ceil(reach / 3.0)), 1, MOST_TAPS);
+    float3 sum = 0.0;
+    for (int i = 0; i < taps; i++) {
+        // Centered on the pixel: the shutter is open before this frame and after it alike.
+        float2 offset = trail * ((float(i) + 0.5) / float(taps) - 0.5);
+        sum += read_image(image, uv + offset, is_toned);
+    }
+    output.write(float4(sum / float(taps), 1.0), at);
+}
+
 struct Polish {
     float smooths; // 1 to smooth edges.
     float sharpness;

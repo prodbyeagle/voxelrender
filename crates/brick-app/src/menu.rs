@@ -125,6 +125,8 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "vignette",
             "fringes",
             "grain",
+            "grain_still",
+            "motion_blur",
         ],
     ),
     (
@@ -154,7 +156,11 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "fov",
         ],
     ),
-    (PLAYER, "Steuerung", &["mouse_speed", "mouse_inverted"]),
+    (
+        PLAYER,
+        "Steuerung",
+        &["mouse_speed", "mouse_inverted", "camera_lag"],
+    ),
     (PLAYER, "Anzeige", &["ui_scale"]),
     (
         TIMELINE,

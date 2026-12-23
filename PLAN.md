@@ -135,6 +135,7 @@ In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 
 - **Loading screen,** until all rings around the player are there and the light has settled. Behind it, rings are built whole instead of growing, so the world is there after about 3.5 seconds.
 - **Anti-aliasing:** off, FXAA, TAA (our own upscaler) or MetalFX. A resolution above 100 % is supersampling.
 - **Post-processing:** bloom, sharpening, dark corners, color fringes, film grain. All but bloom are off by default and then cost nothing. Bloom has a budget of 0.3 ms and costs about 0.25.
+- **Camera:** film grain can stand still ("Filmkorn-Art"), so the picture is a still that does not crawl. Motion blur ("Bewegungsunschärfe") smears the picture along the camera's movement, with the distance of each pixel from the depth buffer. It costs nothing while the camera rests or when it is off. Moving at 20 m/s it costs about 0.15 ms of overhead plus up to 0.45 ms at 2560×1440, and it shows only camera motion, not moving voxels. The eyes can also lag behind the mouse ("Mausverzögerung", off by default). Movement and sound follow the camera directly.
 - With shadows off, sides that face away from the sun are no longer darker.
 
 ### 5. Nature

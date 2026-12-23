@@ -17,6 +17,7 @@ pub enum Unit {
     Centimeters,
     /// The highest value means no limit.
     FramesPerSecond,
+    Seconds,
 }
 
 /// How a setting is described, checked and displayed.
@@ -170,6 +171,11 @@ settings! {
     /// Splits colors towards the corners, like a cheap lens.
     fringes = 0.0, "Farbsäume", 0.0..1.0 / 0.05, Percent;
     grain = 0.0, "Filmkorn", 0.0..1.0 / 0.05, Percent;
+    /// Moving grain changes in every frame. Standing grain stays on the screen, like a still picture.
+    grain_still = 0.0, "Filmkorn-Art", 0.0..1.0 / 1.0, None, &["Wechselnd", "Stehend"];
+    /// How long the shutter stays open, as a share of a frame. Only the camera's motion smears the
+    /// picture. Free at 0, and while the camera rests.
+    motion_blur = 0.0, "Bewegungsunschärfe", 0.0..1.0 / 0.05, Percent;
     /// How far fine voxels reach.
     lod = 1.0, "Detailreichweite", 0.3..1.0 / 0.05, Percent;
     /// Number of rings of detail. Each one doubles the distance.
@@ -197,6 +203,8 @@ settings! {
     max_fps = 260.0, "Maximale Bildrate", 30.0..260.0 / 10.0, FramesPerSecond;
     mouse_speed = 1.0, "Mausempfindlichkeit", 0.1..3.0 / 0.05, Percent;
     mouse_inverted = 0.0, "Maus umkehren", 0.0..1.0 / 1.0, None, SWITCH;
+    /// How long the view takes to catch up with the mouse. Movement is not delayed.
+    camera_lag = 0.0, "Mausverzögerung", 0.0..0.4 / 0.01, Seconds;
     /// Vertical field of view in degrees.
     fov = 69.0, "Sichtfeld", 40.0..110.0 / 1.0, Degrees;
     /// Volumes, as the player sees them. See `brick-app/src/sound`.
@@ -246,6 +254,7 @@ impl Setting {
             Unit::FramesPerSecond if value >= self.max => "Unbegrenzt".into(),
             Unit::FramesPerSecond => format!("{value:.0} FPS"),
             Unit::Degrees => format!("{value:.0}°"),
+            Unit::Seconds => format!("{value:.2} s").replace('.', ","),
         }
     }
 }

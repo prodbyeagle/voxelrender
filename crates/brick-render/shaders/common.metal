@@ -90,7 +90,8 @@ struct Frame {
     float4 wave_places[LAYERS]; // See `Waves` in `brick-render/src/waves.rs`.
     float4 wave_sizes[LAYERS];
     float4 air; // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon,
-                // z: 1 if `upscale` follows, and 2 if MetalFX does.
+                // z: 1 if `upscale` follows, and 2 if MetalFX does. w: how long the shutter is
+                // open for motion blur, as a share of a frame. 0 for none.
     Ring rings[RING_LEVELS];
 };
 

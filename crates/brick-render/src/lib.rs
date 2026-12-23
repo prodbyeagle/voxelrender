@@ -235,6 +235,8 @@ struct Targets {
     bloom: [[Texture; 2]; BLOOM_LEVELS],
     /// Between the last two steps, if both are needed.
     finished: Texture,
+    /// The image smeared by the camera's motion. See `motion_blur` in `shaders/post.metal`.
+    blurred: Texture,
 }
 
 impl Targets {
@@ -278,6 +280,7 @@ impl Targets {
                 [(); 2].map(|_| texture(Format::Rgba16Float, size))
             }),
             finished: texture(Format::Rgba16Float, screen),
+            blurred: texture(Format::Rgba16Float, screen),
         }
     }
 }
@@ -641,6 +644,10 @@ impl Renderer {
             self.wave_height,
         );
         let water_off = config.water_off > 0.0;
+        // Only a camera that moved smears anything, and views that explain the image show none.
+        let smears = self.previous.is_some_and(|old| old != *camera)
+            && config.motion_blur > 0.0
+            && config.debug_view == 0.0;
         let frame = Frame {
             camera: camera.view(base, aspect),
             previous: self.previous.unwrap_or(*camera).view(base, aspect),
@@ -710,7 +717,7 @@ impl Renderer {
                     Antialiasing::MetalFx => 2.0,
                     _ => 0.0,
                 },
-                0.0,
+                if smears { config.motion_blur } else { 0.0 },
             ],
             rings: self.rings.views(base, rings_for(config, self.scale)),
         };
@@ -1024,6 +1031,21 @@ impl Renderer {
             }
         };
         let bloom = effect(config.bloom);
+        // Before bloom and the final image, so that they see the smeared picture. The upscaler has
+        // had its turn, so the smear does not get into the history.
+        let (image, is_toned) = if smears {
+            commands.step("Bewegungsunschärfe");
+            commands.dispatch(
+                &pipelines.motion_blur,
+                screen,
+                &[],
+                &[image, &targets.depth[new], &targets.blurred],
+                &frame,
+            );
+            (&targets.blurred, 0.0)
+        } else {
+            (image, is_toned)
+        };
         commands.step("Bloom");
         if bloom > 0.0 {
             let levels = &targets.bloom;
@@ -1081,7 +1103,12 @@ impl Renderer {
                     bloom * BLOOM_SHARE,
                     effect(config.fringes),
                     effect(config.grain),
-                    f32::from_bits(self.index),
+                    // Standing grain uses the same seed in every frame.
+                    if config.grain_still > 0.0 {
+                        0.0
+                    } else {
+                        f32::from_bits(self.index)
+                    },
                 ],
             },
         );
