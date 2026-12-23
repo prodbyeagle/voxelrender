@@ -23,6 +23,8 @@ pub struct Debug {
     pub head: bool,
     /// Takes the head's current direction as straight ahead.
     pub recentre: bool,
+    /// Wanted, but no connected headphones can report where the head points.
+    pub head_unavailable: bool,
     pub muted: [bool; 4],
     /// The only bus that can be heard, counted from 1. 0 for all.
     pub solo: usize,
@@ -35,6 +37,13 @@ pub fn show_controls(ui: &mut Ui, debug: &mut Debug) {
     ui.switch("Ton-Anzeige", &mut debug.visible, false);
     ui.switch("Wie unter Wasser", &mut debug.water, false);
     ui.switch("Wie in einer Höhle", &mut debug.cave, false);
+    ui.switch("Kopf verfolgen (AirPods)", &mut debug.head, false);
+    if ui.button("Kopf neu zentrieren") {
+        debug.recentre = true;
+    }
+    if debug.head && debug.head_unavailable {
+        ui.line("Keine Kopfhörer mit Bewegungssensor", "");
+    }
     let buses = ["Alle", "Welt", "Wasser", "Körper", "Menü"];
     ui.choice("Solo", &buses, &mut debug.solo, 0);
     for (name, muted) in buses[1..].iter().zip(&mut debug.muted) {

@@ -335,6 +335,7 @@ impl Sounds {
         let camera_right = moment.camera.right().to_array();
         let (sin, cos) = moment.camera.yaw.sin_cos();
         self.head.follow(self.debug.head);
+        self.debug.head_unavailable = self.head.unavailable;
         if std::mem::take(&mut self.debug.recentre) {
             self.head.recentre();
         }
