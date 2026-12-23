@@ -11,7 +11,8 @@ constant uint VISIBLE_ROOM = 1 << 21; // For each round.
 constant uint BATCH = 1024;           // Rectangles that are drawn as one instance.
 constant uint SIDES = 7; // One for each side of voxels, and one for the surface of water.
 constant uint WATER_SIDE_INDEX = 6;
-// Cells further than this from the middle of a ring are never shown at its level of detail.
+// Cells further than this from the middle of a ring get no rectangles. While the camera is close to the
+// middle, they are never shown at this level of detail. `cull` shows the next one there otherwise.
 constant float MESH_REACH = 96.0;
 
 // Their cells are in a buffer of their own, with 8 bits for each axis, as most clusters are ruled out
@@ -427,11 +428,14 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
             return;
         if (!all_levels && level > 0 && frame.rings[level - 1].low.w != 0.0 &&
             length(furthest) < frame.lod_distance * scale * 0.5) {
-            // Unless the finer ring is not filled up to here.
+            // Unless the finer ring is not filled up to here, or has no rectangles here because it
+            // lags behind a fast camera, and this is too far from its middle.
             constant Ring &finer = frame.rings[level - 1];
-            float3 from = finer.low.xyz + float3(finer.first.xyz * 8) * scale * 0.5;
-            float3 to = finer.low.xyz + float3(finer.end.xyz * 8) * scale * 0.5;
-            if (all(low >= from) && all(low + 8.0 * scale <= to)) return;
+            float3 corner = (low - finer.low.xyz) / (4.0 * scale);
+            bool is_filled = all(corner >= float3(finer.first.xyz)) &&
+                             all(corner + 2.0 <= float3(finer.end.xyz));
+            float3 outermost = abs(corner + 1.0 - float(RING_CELLS / 2)) + 0.5;
+            if (is_filled && length(outermost) <= MESH_REACH) return;
         }
         // Outside of the view.
         float radius = 6.93 * scale;

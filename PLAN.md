@@ -60,10 +60,14 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 - It alternates between the old and the new version, because the GPU's clock drifts by up to 2×. Results of separate runs cannot be compared.
 - A change that makes any view more than 3 % slower is not committed, unless it has a budget below or wins the time back elsewhere.
 - No view may take longer than 7.2 ms, whatever it took before. Small steps add up.
+- A change to rings or their rectangles also has to pass `cargo run --release -p brick-bench -- --flights`, which flies at 30 m/s and counts pixels that miss land.
 
 ## Next steps
 
-In this order.
+In this order. Two larger plans have files of their own, both for issue #23:
+
+- [`docs/world.md`](docs/world.md): how the rings work, why there were holes at speed, and how the land far away gets better.
+- [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Nothing of it is built yet.
 
 ### 0. Right now
 
@@ -72,7 +76,7 @@ In this order.
 - **Sun view** (debug view "Sonne"): faces toward the sun are yellow, faces turned away are blue, and an arrow in the top right corner points to the sun as seen from the camera. A ring means the sun is behind the camera.
 - **Water in the world** ("Wasser in der Welt", page "Land"): without it, there are no water voxels, and seas and lakes are bare ground. Water plants are left out. Tested on the lake: the bed is sand. "Wasser aus" only turns off the shading of water and is kept.
 - **Zoom:** hold R in the game, the mouse wheel zooms further. Not yet tried in a window; the direction of the wheel may need flipping.
-- **Open:** at the sea spot of seed 1 (1600, 2240) nothing is drawn, not even the bed, while the world has 107 000 bricks there and the heights are right. The cause is in rendering or streaming. It is not known whether it comes from the terrain changes or from the merge.
+- **Closed:** at the sea spot of seed 1 (1600, 2240) nothing was drawn, not even the bed. Measured again on 2026-12-23: water and bed are both there, and no land is missing. The cause was never found, as it does not happen any more.
 - **Open:** the benchmark numbers from before the merge (lake +63 %, sea +82 %) are not valid any more against `origin/main`. Measure again before any commit.
 
 ### 1. Performance: done
@@ -221,7 +225,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-bench` | Compares the speed of the working tree with a commit |
 
 - **Voxels** are 7.5 cm wide, or from 5 to 20 cm by a setting. The generator counts in steps of 5 cm, and `Scale` in `brick-world` turns those into voxels. 8³ of them make a brick of 352 bytes. Empty areas store how far rays can go in each of eight directions, so they cross them in a few steps.
-- **Up to ten rings of detail** surround the viewer, each twice as wide and half as fine as the last. Nine of them reach 14 km. The finest voxels are shown up to 47 m away. New versions are copied to the GPU over several frames, so that no frame is late. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Pixels switch levels at slightly different distances, which blends them.
+- **Up to ten rings of detail** surround the viewer, each twice as wide and half as fine as the last. Nine of them reach 14 km. The finest voxels are shown up to 47 m away. New versions are copied to the GPU over several frames, so that no frame is late. They grow from the inside out, and the most urgent one is built first, looking ahead in the direction of flight. Each is asked for shortly before there is room for it, so that it is made for where the camera is. Where a ring is late, the next coarser one stands in. Pixels switch levels at slightly different distances, which blends them.
 - **Rectangles:** when a ring arrives, the GPU covers everything that shows with rectangles, a cluster of them for each cell. It takes over what the last version of the ring had, spread over 16 frames. In every frame it picks the clusters in view, leaves out those that were hidden in the last image, draws the rest, and then looks at the hidden ones again. Each ring shows what lies between two distances. See `shaders/mesh.metal`.
 - **Sunlight** is found once for each side of a voxel, see `shaders/sun.metal`, so shadows have the same grid as colors. Each side aims 32 rays at the sun, spread over the side and over the sun, and is as bright as the share that arrives. It remembers them in a table of the world, so shadows only change when the sun or the world does. While the sun moves, only the newest rays count, up to 8. All sides use the same directions: random ones made neighbors differ, which showed as dots when the sun was low. Plants cast the shadow they have without wind. Bounced light has a quarter of the resolution along each axis, and is smoothed.
 - **Upscaling:** frames can be traced at less than the full resolution, each shifted by part of a pixel, and collected into a sharp image.

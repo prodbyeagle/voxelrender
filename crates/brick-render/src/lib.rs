@@ -3,6 +3,7 @@
 
 mod camera;
 mod clouds;
+mod coverage;
 mod mesh;
 mod rings;
 mod shaders;
@@ -10,7 +11,8 @@ mod sky;
 mod waves;
 
 pub use camera::Camera;
-pub use rings::{RingView, Rings};
+pub use coverage::Holes;
+pub use rings::{RingState, RingView, Rings};
 pub use shaders::compile_embedded;
 
 use brick_core::trace::{self, Lane};
@@ -21,6 +23,7 @@ use brick_world::{
     materials, parse_materials,
 };
 use camera::View;
+use coverage::{Counter, HolesStep};
 use mesh::Meshes;
 use shaders::{Pipelines, Watcher};
 use sky::{Air, Light};
@@ -82,6 +85,8 @@ const SUN_FRAMES: u32 = 72;
 const SUN_MOVING: u32 = 8;
 /// Frames between two of them. Same as in `shaders/sun.metal`.
 const SUN_PACE: u32 = 4;
+/// Same as `VIEW_HOLES` in `shaders/common.metal`.
+const VIEW_HOLES: u32 = 7;
 
 /// How light is found. The order is that of the `lighting` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -301,6 +306,7 @@ pub struct Renderer {
     watcher: Watcher,
     rings: Rings,
     meshes: Meshes,
+    holes: Counter,
     cache: Cache,
     /// What is known about sunlight in the world. See `shaders/sun.metal`.
     sun_fields: Buffer,
@@ -354,6 +360,7 @@ impl Renderer {
             watcher: Watcher::default(),
             rings: Rings::new(device),
             meshes: Meshes::new(device, RING_LEVELS + rings::SPARE_SLOTS),
+            holes: Counter::new(device),
             cache: Cache::new(device),
             sun_fields: device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES),
             materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
@@ -427,6 +434,11 @@ impl Renderer {
         self.rings.has_room()
     }
 
+    /// Whether the next ring should be built now, to be ready once there is room for it.
+    pub fn wants_ring(&self) -> bool {
+        self.rings.will_have_room()
+    }
+
     /// Replaces a ring of the world, starting with the next frame.
     pub fn apply(&mut self, update: RingUpdate) {
         self.unchanged = 0;
@@ -446,9 +458,26 @@ impl Renderer {
         self.rings.coverage(at, levels)
     }
 
+    /// What is loaded of every level of detail around a place.
+    pub fn ring_states(&self, at: [i32; 3]) -> Vec<RingState> {
+        self.rings.states(at, |slot| self.meshes.used_room(slot))
+    }
+
     /// The voxel at a world position, or `None` if it is not loaded at full detail.
     pub fn voxel(&self, at: [i32; 3]) -> Option<Voxel> {
         self.rings.find(at)
+    }
+
+    /// Counts holes in every frame from now on, with a ray for one pixel in `spacing` along each
+    /// axis. The debug view for holes always counts them.
+    pub fn count_holes(&mut self, spacing: Option<u32>) {
+        self.holes.on = spacing.is_some();
+        self.holes.spacing = spacing.unwrap_or(1).max(1);
+    }
+
+    /// The holes in the image from four frames ago, if they were counted.
+    pub fn holes(&self) -> Option<Holes> {
+        self.holes.latest()
     }
 
     /// Recompiles the shaders if their source changed. Broken shaders are logged and the last
@@ -685,6 +714,9 @@ impl Renderer {
             ],
             rings: self.rings.views(base, rings_for(config, self.scale)),
         };
+        let shows_holes = frame.view == VIEW_HOLES;
+        let counts_holes = shows_holes || self.holes.on;
+        let holes_place = self.holes.advance(self.index, counts_holes);
         let new = self.index as usize % 2;
         let old = 1 - new;
         let fresh = std::mem::take(&mut self.rings.fresh);
@@ -900,6 +932,25 @@ impl Renderer {
             ],
             &frame,
         );
+        if counts_holes {
+            commands.step("Löcher suchen");
+            let spacing = if shows_holes { 1 } else { self.holes.spacing };
+            // Other pixels in every frame, so that none is never looked at.
+            let shift = [self.index, self.index / spacing].map(|i| i % spacing);
+            commands.dispatch(
+                &pipelines.find_holes,
+                (
+                    size.0.div_ceil(spacing as usize),
+                    size.1.div_ceil(spacing as usize),
+                ),
+                &[cells, bricks, &self.holes.counts],
+                &[surfaces, &targets.color],
+                &HolesStep {
+                    frame,
+                    grid: [spacing, shift[0], shift[1], holes_place as u32],
+                },
+            );
+        }
         commands.step("Hochskalieren");
         let image = match (upscaling, &targets.metalfx) {
             (Antialiasing::Temporal, _) => {

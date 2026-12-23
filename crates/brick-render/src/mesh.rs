@@ -113,6 +113,13 @@ impl Meshes {
             .write(slot * PLANT_SQUARES, &vec![0u32; PLANT_SQUARES]);
     }
 
+    /// The share of a slot's room for clusters or rectangles that is used, whichever is fuller.
+    pub fn used_room(&self, slot: usize) -> f32 {
+        let [clusters, quads]: [u32; 2] = self.counts.read_at(slot);
+        let share = |count: u32, room: usize| count as f32 / room as f32;
+        share(clusters, CLUSTER_ROOM).max(share(quads, QUAD_ROOM))
+    }
+
     /// Records making a part of a ring's rectangles.
     pub fn build(
         &self,

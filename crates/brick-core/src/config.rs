@@ -190,8 +190,8 @@ settings! {
     /// seen before. For measuring what the cache costs.
     cache_off = 0.0, "Licht-Cache anhalten", 0.0..1.0 / 1.0, None, SWITCH;
     /// What to show instead of the finished image. See `VIEW_*` in `shaders/common.metal`.
-    debug_view = 0.0, "Ansicht", 0.0..6.0 / 1.0, None, &[
-        "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand", "Sonne",
+    debug_view = 0.0, "Ansicht", 0.0..7.0 / 1.0, None, &[
+        "Normal", "Licht", "LOD", "Flächen", "Farbe", "Abstand", "Sonne", "Löcher",
     ];
     vsync = 1.0, "VSync", 0.0..1.0 / 1.0, None, SWITCH;
     max_fps = 260.0, "Maximale Bildrate", 30.0..260.0 / 10.0, FramesPerSecond;
