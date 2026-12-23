@@ -239,7 +239,6 @@ What else is not good enough yet, and ideas that are not planned, are in `docs/i
 - In fast motion, our own upscaler (TAA) is softer than MetalFX. Less smoothing there would bring back flicker, so this needs a better idea.
 - Clouds do not cast shadows yet.
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
-- Distant trees look slightly see-through while they change their level of detail.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.
 - Rendering pauses while the window is dragged or resized.
 - **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.
