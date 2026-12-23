@@ -2,6 +2,7 @@ mod args;
 mod assets;
 mod flight;
 mod input;
+mod look;
 mod menu;
 mod player;
 mod presets;
@@ -25,6 +26,7 @@ use brick_ui::Ui;
 use brick_world::Scale;
 use flight::{Pace, Report};
 use input::{Input, key};
+use look::Look;
 use menu::{Action, Menu};
 use player::{Body, Controls, Player};
 use presets::Preset;
@@ -489,6 +491,8 @@ struct Session {
     /// Seconds until the world is built anew, after a change of its settings.
     rebuild_in: Option<f32>,
     camera: Camera,
+    /// Where the eyes look, which may lag behind the camera. See `Config::camera_lag`.
+    look: Look,
     /// The body on the ground. `None` while flying.
     player: Option<Player>,
     input: Input,
@@ -548,6 +552,7 @@ impl Session {
             surface,
             renderer,
             mood: mood_at(&terrain, &camera, &config),
+            look: Look::of(&camera),
             presets: assets.presets(),
             own_presets: presets::load_own(),
             assets,
@@ -691,7 +696,8 @@ impl Session {
 
     /// Lets the sound follow what happens.
     fn update_sounds(&mut self, seconds: f32) {
-        let view = self.view();
+        // Ears follow the camera, not the eyes: the sound does not lag behind the mouse.
+        let view = self.view_looking(Look::of(&self.camera));
         let is_at_title = self.is_at_title();
         let is_playing = self.is_playing();
         let Some(sounds) = &mut self.sounds else {
@@ -861,9 +867,17 @@ impl Session {
         }
     }
 
-    /// What to show the world from. Behind the main menu, that is a slow look around.
+    /// What to show the world from: the eyes, which may lag behind the camera.
     fn view(&self) -> Camera {
+        self.view_looking(self.look)
+    }
+
+    /// The same, for a view that points at `looking`. Behind the main menu, that is a slow look
+    /// around.
+    fn view_looking(&self, looking: Look) -> Camera {
         let mut view = self.camera;
+        view.yaw = looking.yaw;
+        view.pitch = looking.pitch;
         if self.is_at_title() {
             let [x, y, z] = view.voxel();
             // Not into a ceiling, or the leaves of a tree.
@@ -1277,6 +1291,8 @@ impl Session {
             self.loading.is_some(),
             (&self.config, self.terrain.settings().scale),
         );
+        self.look
+            .follow(&self.camera, seconds, self.config.camera_lag);
         let view = self.view();
         let lighting = Lighting::from_config(&self.config);
         let mut commands = match &mut self.timer {

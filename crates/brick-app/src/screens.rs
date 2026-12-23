@@ -58,6 +58,8 @@ const PAGES: [(&str, &[&str]); 4] = [
             "vignette",
             "fringes",
             "grain",
+            "grain_still",
+            "motion_blur",
         ],
     ),
     (
@@ -73,7 +75,13 @@ const PAGES: [(&str, &[&str]); 4] = [
     ),
     (
         "Steuerung",
-        &["mouse_speed", "mouse_inverted", "fov", "ui_scale"],
+        &[
+            "mouse_speed",
+            "mouse_inverted",
+            "camera_lag",
+            "fov",
+            "ui_scale",
+        ],
     ),
 ];
 
