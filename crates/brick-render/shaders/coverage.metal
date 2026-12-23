@@ -96,12 +96,13 @@ kernel void find_holes(const device uint *cells [[buffer(0)]],
     if (is_hole) {
         result = enters ? float3(4.0, 3.2, 0.0) : float3(4.0, 0.0, 3.0);
     } else if (shown.material != 0) {
-        float3 hue =
-            0.5 + 0.5 * cos(6.2832 * (float(shown.level) * 0.37 + float3(0.0, 0.33, 0.67)));
+        // Three calm colors in turn, as only neighbors have to differ. None is close to those of holes.
+        const float3 colors[3] = {float3(0.10, 0.17, 0.34), float3(0.07, 0.30, 0.27),
+                                  float3(0.28, 0.32, 0.36)};
         float3 n = face_normal(shown.face);
-        result = hue * (0.25 + 0.1 * dot(n, float3(0.3, 1.0, 0.6)));
-        // Stripes over stand-ins.
-        if (is_coarser && (at.x + at.y) / 6 % 2 == 0) result = float3(1.2, 0.35, 0.0);
+        result = colors[shown.level % 3] * (0.7 + 0.3 * dot(n, float3(0.3, 1.0, 0.6)));
+        // White stripes over stand-ins.
+        if (is_coarser && (at.x + at.y) / 6 % 2 == 0) result = 1.2;
     }
     color.write(float4(result, 1.0), at);
 }

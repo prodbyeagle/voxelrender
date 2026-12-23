@@ -445,14 +445,26 @@ impl Ui {
     /// One of a few options, all visible at once.
     pub fn choice(&mut self, label: &str, options: &[&str], chosen: &mut usize, default: usize) {
         let id = self.count;
-        let response = self.control();
+        let widest = options
+            .iter()
+            .map(|option| self.painter.measure(option, Style::Small))
+            .fold(0.0, f32::max);
+        // Names that would run into each other get a line of their own below the label.
+        let fits = (widest + 4.0) * options.len() as f32 <= self.row.width * 0.70;
+        let lines = if fits { 1.0 } else { 2.0 };
+        let response = self.control_of_height(theme::ROW * lines);
         let row = response.row;
-        self.label(row, label);
+        let first = Rect {
+            height: theme::ROW,
+            ..row
+        };
+        self.label(first, label);
+        let left = if fits { row.width * 0.30 } else { 0.0 };
         let track = Rect::new(
-            row.x + row.width * 0.30,
-            row.y + 4.0,
-            row.width * 0.70,
-            row.height - 8.0,
+            row.x + left,
+            row.y + row.height - theme::ROW + 4.0,
+            row.width - left,
+            theme::ROW - 8.0,
         );
         let width = track.width / options.len() as f32;
         let last = options.len() - 1;

@@ -116,7 +116,7 @@ Each is a branch of its own, small enough to throw away.
 |---|---|
 | Six fast flights, long view and dense forest apart and together | `cargo run --release -p brick-bench -- --flights`. Fails above 50 pixels in a million on average or 300 in one frame |
 | One flight of your own | `brickstorm --screenshot out.png --size 2560x1440 --frames 1200 --holes --walk 30 --biome wald` |
-| Seeing it | Debug menu, page "Bild", view "Löcher": a color for each ring, stripes where a coarser one stands in, **magenta** for missing land, **yellow** for cracks |
+| Seeing it | Debug menu, page "Bild", view "Löcher": a calm color for each ring, white stripes where a coarser one stands in, **magenta** for missing land, **yellow** for cracks |
 | The state of each ring | Debug menu, page "Info": filled, cells off center, room used, whether a new version is on its way |
 | What takes how long | Debug menu, page "Ablauf": the timeline of generation, copying and GPU |
 | In every `scripts/check.sh` | `a_ring_left_behind_leaves_no_hole` and `flying_fast_shows_no_holes`. The second counts frames instead of time, so that every run is the same |
