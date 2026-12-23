@@ -81,6 +81,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    if args.screenshot.is_none() {
+        // Reading the head needs a permission.
+        brick_sys::permission::take_over();
+    }
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {

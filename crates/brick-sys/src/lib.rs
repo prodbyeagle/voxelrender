@@ -8,6 +8,7 @@ pub mod console;
 pub mod ffi;
 pub mod motion;
 pub mod objc;
+pub mod permission;
 mod run_loop;
 pub mod sel;
 

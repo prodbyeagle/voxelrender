@@ -67,7 +67,7 @@ impl Tracker {
             ..Self::default()
         };
         if wanted {
-            self.head = Head::start();
+            self.head = Head::start().ok();
             self.unavailable = self.head.is_none();
             if self.unavailable {
                 brick_sys::console::note(

@@ -40,6 +40,7 @@ selectors! {
     // CoreMotion
     device_motion = "deviceMotion";
     attitude = "attitude";
+    authorization_status = "authorizationStatus";
     init = "init";
     is_device_motion_available = "isDeviceMotionAvailable";
     rotation_matrix = "rotationMatrix";
