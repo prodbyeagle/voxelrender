@@ -32,7 +32,7 @@ The look of the world is in these files, which the running game picks up as you 
 
 All sounds are recordings in `assets/sounds`. To replace one, put another file in its place, in any format that macOS knows. [SOURCES.md](assets/sounds/SOURCES.md) says where they come from. The debug menu plays each of them.
 
-Work on a branch, not on `main`. Each thread uses its own worktree. Run `scripts/install-hooks.sh` once, then `scripts/check.sh` before committing. Pull requests run the same check on GitHub.
+Work on a branch, not on `main`. Each thread uses its own worktree. Run `scripts/install-hooks.sh` once, then `scripts/check.sh` before committing. GitHub only runs `scripts/lint.sh`, on Linux, so the tests have to pass on your Mac.
 
 To render an image without opening a window:
 

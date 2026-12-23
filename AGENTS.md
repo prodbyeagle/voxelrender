@@ -12,7 +12,7 @@ These rules apply to every thread and every chat. `CLAUDE.md` points here.
 
 ## Before a change is done
 
-- Run `scripts/check.sh`. It must pass.
+- Run `scripts/check.sh` on the Mac. It must pass. GitHub does not run the tests, so nobody else will notice.
 - Format with `scripts/format.sh` so Rust, Metal, and the scripts stay uniform.
 - Performance comes first. Measure with `cargo run --release -p brick-bench` as `PLAN.md` describes. A change that makes any view more than 3 % slower is not committed, unless `PLAN.md` gives it a budget or it wins the time back elsewhere.
 
@@ -23,12 +23,13 @@ Each crate has a version `YY.M.N`: year, month, and a running number, for exampl
 ## Pull requests
 
 - Open a pull request against `main`. Do not push commits onto `main`.
-- GitHub Actions runs `scripts/check.sh` on every pull request and on every push to `main`.
-- Merge only when that check is green.
+- GitHub Actions runs `scripts/lint.sh` on Linux, on every pull request and on every push to `main`: format, Clippy and zero crates. It runs no tests and builds no game, as its Macs are often not available.
+- Say in the pull request that `scripts/check.sh` passed on the Mac, and for which commit.
+- Merge only when both are green: `scripts/lint.sh` on GitHub, and `scripts/check.sh` on the Mac.
 
 ## Code
 
-- Zero crates, including dev-dependencies. Only `std` and the system frameworks of macOS. `scripts/check.sh` fails if `Cargo.lock` lists anything else.
+- Zero crates, including dev-dependencies. Only `std` and the system frameworks of macOS. `scripts/lint.sh` fails if `Cargo.lock` lists anything else.
 - Code that is not about the game stays out of the game. It goes into its own crate, like `brick-ui`.
 - Apple silicon and macOS only.
 - Keep `unsafe` at the FFI boundary in `brick-sys` and `brick-gpu`. Document why a block is safe to call.
@@ -40,6 +41,7 @@ Each crate has a version `YY.M.N`: year, month, and a running number, for exampl
 | Path | Role |
 |---|---|
 | `PLAN.md` | Design, performance numbers, next steps |
-| `scripts/check.sh` | Format, Clippy, tests, release build |
+| `scripts/check.sh` | `scripts/lint.sh`, tests, release build. Needs a Mac |
+| `scripts/lint.sh` | Format, Clippy, zero crates. Runs anywhere |
 | `scripts/format.sh` | `cargo fmt` and `clang-format` for `*.metal` |
 | `crates/` | Workspace members |
