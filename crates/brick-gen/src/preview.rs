@@ -264,3 +264,98 @@ fn preview() {
         );
     }
 }
+
+/// A map of the biomes, as the game picks them, with how often they change along the rows.
+fn biome_map(terrain: &Terrain, name: &str, middle: [f32; 2], side: usize, spacing: f32) -> String {
+    const COLORS: [[f32; 3]; 10] = [
+        [0.55, 0.85, 0.35],
+        [0.1, 0.45, 0.15],
+        [0.95, 0.6, 0.75],
+        [0.85, 0.45, 0.1],
+        [0.2, 0.4, 0.45],
+        [0.95, 0.97, 1.0],
+        [0.9, 0.8, 0.3],
+        [0.85, 0.7, 0.45],
+        [0.45, 0.2, 0.7],
+        [0.9, 0.35, 0.55],
+    ];
+    let voxel = terrain.settings().scale.meters();
+    let half = side as f32 * 0.5;
+    let mut picked = Vec::with_capacity(side * side);
+    for row in 0..side {
+        for column in 0..side {
+            let x = middle[0] + (column as f32 - half) * spacing;
+            let z = middle[1] + (row as f32 - half) * spacing;
+            let biome = terrain.biome_at((x / voxel) as i32, (z / voxel) as i32);
+            let index = terrain
+                .biomes()
+                .iter()
+                .position(|b| std::ptr::eq(b, biome))
+                .expect("the biome is one of the world's");
+            picked.push(index);
+        }
+    }
+    let mut counts = vec![0usize; terrain.biomes().len()];
+    for &index in &picked {
+        counts[index] += 1;
+    }
+    let mut runs: Vec<f32> = Vec::new();
+    for row in picked.chunks(side) {
+        let mut length = 0;
+        for (i, &index) in row.iter().enumerate() {
+            if i > 0 && index == row[i - 1] {
+                length += 1;
+            } else {
+                if i > 0 {
+                    runs.push(length as f32 * spacing);
+                }
+                length = 1;
+            }
+        }
+        runs.push(length as f32 * spacing);
+    }
+    let pixels: Vec<[u8; 4]> = picked
+        .iter()
+        .map(|&index| pixel(COLORS[index % COLORS.len()]))
+        .collect();
+    brick_core::png::write(&out(name), side, &pixels).expect("the map can be saved");
+    let short = runs.iter().filter(|r| **r < 40.0).count();
+    runs.sort_by(f32::total_cmp);
+    let km = side as f32 * spacing / 1000.0;
+    let shares: Vec<String> = terrain
+        .biomes()
+        .iter()
+        .zip(&counts)
+        .map(|(biome, count)| {
+            format!(
+                "{} {:.0} %",
+                biome.name,
+                *count as f32 * 100.0 / picked.len() as f32
+            )
+        })
+        .collect();
+    format!(
+        "{name}: {km:.1} km, {:.1} runs per km along rows, median run {:.0} m, \
+         runs under 40 m {:.0} %\n  {}",
+        runs.len() as f32 / (side as f32 * km),
+        runs[runs.len() / 2],
+        short as f32 * 100.0 / runs.len() as f32,
+        shares.join(", ")
+    )
+}
+
+#[test]
+#[ignore]
+fn biome_maps() {
+    let biomes = parse_biomes(DEFAULT_BIOMES).expect("the included biomes are valid");
+    let terrain = Terrain::new(settings(), biomes);
+    let middle = match std::env::var("PREVIEW_CENTER") {
+        Ok(text) => {
+            let numbers: Vec<f32> = text.split(',').map(|n| n.trim().parse().unwrap()).collect();
+            [numbers[0], numbers[1]]
+        }
+        Err(_) => [0.0, 0.0],
+    };
+    println!("{}", biome_map(&terrain, "biomes_wide", middle, 1024, 30.0));
+    println!("{}", biome_map(&terrain, "biomes_near", middle, 1024, 6.0));
+}

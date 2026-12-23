@@ -351,10 +351,12 @@ impl Land {
             }),
             streams: octaves(0x5743, size::STREAM, 2, 0.5),
             lakes: octaves(0x1A4E, size::LAKES, 2, 0.45),
+            // Biomes are about as big as these waves. At half the length the land was cut into
+            // patches of some tens of meters, which looked like noise.
             climate: [
-                octaves(0x7E39, 430.0 * biome, 2, 0.5),
-                octaves(0x4D01, 340.0 * biome, 2, 0.5),
-                octaves(0x3A61, 300.0 * biome, 2, 0.5),
+                octaves(0x7E39, 2200.0 * biome, 2, 0.5),
+                octaves(0x4D01, 2600.0 * biome, 2, 0.5),
+                octaves(0x3A61, 3200.0 * biome, 2, 0.5),
             ],
             lapse: (shape.snow_line - 11.0).max(1.0) / 0.78,
         };

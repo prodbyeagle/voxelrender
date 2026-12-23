@@ -5,7 +5,7 @@
 //! 5 cm, and `Scale` turns them into voxels. Every function can produce the world
 //! at any level of detail, where a voxel is `1 << level` world voxels wide.
 
-use crate::biome::{Biome, Climate, DEFAULT_BIOMES, parse_biomes};
+use crate::biome::{Biome, Climate, DEFAULT_BIOMES, MOISTURE_WEIGHT, parse_biomes};
 use crate::land::{Land, Landform, Slow, smoothstep};
 use crate::landmarks::{Landmark, layer};
 use crate::noise::{gradient, hash, perlin};
@@ -54,8 +54,8 @@ const CAVE_VOXELS: f32 = 0.4;
 const PLANT_VOXELS: f32 = 0.16;
 /// Water lilies grow where it is at most this deep.
 const LILY_DEPTH: i32 = 14;
-/// Biomes end at ragged lines. This is how far their edges are moved, in units of climate.
-const RAGGED: f32 = 0.12;
+/// Where two biomes meet, they blend over this much of the climate distance (see `pick_biome`).
+const BLEND: f32 = 0.06;
 
 /// What can be changed about a world without touching code. Factors are 1 for normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -417,7 +417,7 @@ impl Terrain {
         let mut sums = [[0.0f32; 6]; 2];
         for biome in &self.biomes {
             let t = slow.temperature - biome.climate.temperature;
-            let m = slow.moisture - biome.climate.moisture;
+            let m = (slow.moisture - biome.climate.moisture) * MOISTURE_WEIGHT;
             let weight = (-(t * t + m * m) * 5.0).exp() + 1e-9;
             let sum = &mut sums[usize::from(biome.climate.magic > 0.5)];
             let factors = [
@@ -480,21 +480,43 @@ impl Terrain {
         self.surface(&self.slow(x, z), x, z, 0.0).floor() as i32
     }
 
-    /// The biome with the best climate. `ragged` moves the edges a little, from -1 to 1.
-    fn pick_biome(&self, climate: &Climate, ragged: f32) -> u8 {
-        let moved = Climate {
-            temperature: climate.temperature + ragged * RAGGED,
-            moisture: climate.moisture - ragged * RAGGED,
-            magic: climate.magic + ragged * RAGGED,
-        };
-        let distances = self.biomes.iter().map(|b| moved.distance(&b.climate));
-        let best = distances.enumerate().min_by(|a, b| a.1.total_cmp(&b.1));
-        best.map_or(0, |(i, _)| i as u8)
+    /// The biome for a climate. Where two biomes meet, both are possible: each one's share falls
+    /// off linearly over `BLEND`, and `dither` from 0 to 1 picks one by its share. So the edge
+    /// becomes a blend instead of a line.
+    fn pick_biome(&self, climate: &Climate, dither: f32) -> u8 {
+        let best = self
+            .biomes
+            .iter()
+            .map(|b| climate.distance(&b.climate))
+            .fold(f32::INFINITY, f32::min);
+        let share = |biome: &Biome| (BLEND - (climate.distance(&biome.climate) - best)).max(0.0);
+        let total: f32 = self.biomes.iter().map(share).sum();
+        let mut target = dither.clamp(0.0, 1.0) * total;
+        let mut chosen = 0;
+        for (i, biome) in self.biomes.iter().enumerate() {
+            let share = share(biome);
+            if share > 0.0 {
+                chosen = i;
+                if target < share {
+                    break;
+                }
+                target -= share;
+            }
+        }
+        chosen as u8
+    }
+
+    /// Where biomes blend, from 0 to 1. It is smooth, so that the blend forms patches a few meters
+    /// wide, and it is the same for ground, trees, landmarks and names.
+    fn dither(&self, x: i32, z: i32) -> f32 {
+        let size = 110.0 * f64::from(self.scale.fine());
+        let blobs = gradient(self.seed ^ 0xB10B, f64::from(x) / size, f64::from(z) / size)[0];
+        (blobs + 0.5).clamp(0.0, 1.0)
     }
 
     /// The biome at a place, for showing its name.
     pub fn biome_at(&self, x: i32, z: i32) -> &Biome {
-        &self.biomes[self.pick_biome(&self.climate_at(x, z), 0.0) as usize]
+        &self.biomes[self.pick_biome(&self.climate_at(x, z), self.dither(x, z)) as usize]
     }
 
     /// Temperature, moisture and magic at a place, after height has cooled it.
@@ -508,7 +530,7 @@ impl Terrain {
     pub fn site(&self, x: i32, z: i32, detail: f64) -> Site {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, detail);
-        let biome = self.pick_biome(&self.climate(&slow, height), 0.0) as usize;
+        let biome = self.pick_biome(&self.climate(&slow, height), self.dither(x, z)) as usize;
         let water = (height < SEA_LEVEL as f32).then_some(if slow.inland < 0.0 {
             WaterKind::Sea
         } else if self.land.is_river(&slow) {
@@ -627,8 +649,11 @@ impl Terrain {
                     && slow.mountains < 20.0
                     && slow.lake < 0.5
                     && around.iter().all(|(dx, dz)| {
+                        // Only the biome itself, not the blend at its edge, whatever the dither.
                         let climate = self.climate(&self.slow(x + dx, z + dz), ground);
-                        self.pick_biome(&climate, 0.0) as usize == biome
+                        [0.0, 1.0]
+                            .iter()
+                            .all(|&dither| self.pick_biome(&climate, dither) as usize == biome)
                     })
             })?,
         };
@@ -868,8 +893,7 @@ impl Terrain {
             let size = steps * f64::from(self.scale.fine());
             gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
         };
-        let blobs = noise(0xB10B, 110.0);
-        let ragged = (speckle / 255.0 - 0.5) * 0.5 + blobs;
+        let ragged = (speckle / 255.0 - 0.5) * 0.5 + noise(0xB10B, 110.0);
         let climate = self.climate(slow, height);
         // Beds are sand, and so are beaches by the sea. Rivers and lakes have grass down to the
         // water, with sand in places.
@@ -887,7 +911,7 @@ impl Terrain {
         Ground {
             height: height.floor() as i32,
             // Two kinds of rock mixed column by column would be stripes on a wall.
-            biome: self.pick_biome(&climate, if steep { blobs } else { ragged }),
+            biome: self.pick_biome(&climate, self.dither(x, z)),
             steep,
             snowy: climate.temperature + ragged * 0.06 < -0.78,
             entrance: slow.entrance > 0.0,
@@ -908,7 +932,7 @@ impl Terrain {
         let z = cell_z * self.sizes.tree_spacing + jitter(h >> 8);
         let slow = self.slow(x, z);
         let climate = self.climate(&slow, 0.0);
-        let biome = &self.biomes[self.pick_biome(&climate, 0.0) as usize];
+        let biome = &self.biomes[self.pick_biome(&climate, self.dither(x, z)) as usize];
         if (h >> 16) as f32 / 65536.0 >= self.tree_density(biome, x, z) {
             return None;
         }
@@ -933,7 +957,8 @@ impl Terrain {
         let x = cell_x * spacing + jitter(h);
         let z = cell_z * spacing + jitter(h >> 8);
         let slow = self.slow(x, z);
-        let biome = &self.biomes[self.pick_biome(&self.climate(&slow, 0.0), 0.0) as usize];
+        let climate = self.climate(&slow, 0.0);
+        let biome = &self.biomes[self.pick_biome(&climate, self.dither(x, z)) as usize];
         let mut left = (h >> 16) as f32 / 65536.0;
         let (kind, _) = biome.landmarks.iter().find(|(_, share)| {
             let share = share * self.settings.landmarks;

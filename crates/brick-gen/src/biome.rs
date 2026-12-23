@@ -17,6 +17,11 @@ pub enum TreeKind {
     Mushroom,
 }
 
+/// How much moisture counts against temperature when choosing a biome. Temperature comes first:
+/// it cuts the land into zones, and moisture only splits each zone. With equal weights, the
+/// moisture patches cut the zones into many small pieces.
+pub const MOISTURE_WEIGHT: f32 = 0.3;
+
 /// Temperature, moisture and magic of a place. The first two go from -1 to 1, magic from 0 to 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Climate {
@@ -29,7 +34,7 @@ impl Climate {
     /// How badly a place suits a biome that wants this climate.
     pub fn distance(&self, place: &Self) -> f32 {
         let temperature = self.temperature - place.temperature;
-        let moisture = self.moisture - place.moisture;
+        let moisture = (self.moisture - place.moisture) * MOISTURE_WEIGHT;
         let magic = (self.magic - place.magic) * 1.6;
         temperature * temperature + moisture * moisture + magic * magic
     }
