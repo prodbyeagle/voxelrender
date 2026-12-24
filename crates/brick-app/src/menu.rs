@@ -154,6 +154,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "player_gravity",
             "speed",
             "fov",
+            "map_mode",
         ],
     ),
     (

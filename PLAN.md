@@ -198,6 +198,27 @@ Things are heard because of where they are, not because of the biome one stands 
 
 The debug menu shows everything that can be heard, where it is and how loud, and plays every sound.
 
+### 9. Map and waypoints: done
+
+M opens a map: a round piece of the world as a model on a table, made of blocks. `brick-map` draws it, and `brick-app/src/map.rs` handles the mouse and the waypoints.
+
+- **It asks the generator, not the loaded world.** `Terrain::overview` says for every column how high it is, what it is made of and what stands on it. So any place can be shown at once, also 10 km away. Trees and landmarks are the real ones, at their real places, as long as blocks are no wider than 3.2 m. Beyond that, blocks in the color of leaves stand in for them.
+- **Ten levels of detail**, with blocks from 15 cm to 77 m, so that there are always 130 to 260 of them from one side to the other. Every block also knows what the next coarser level shows in its place. A new level starts in that shape, and then its blocks take their own, from the middle outwards. So nothing jumps while zooming.
+- **Heights are raised from far away**, up to 14 times. Mountains 45 m high would be flat on a map of 9 km.
+- **Tiles** of 32² blocks are made on up to 5 threads, which only work while the map is open. 1024 of them fit into 20 MB.
+- **Mountains duck.** Up close, one between the eye and the middle hid everything, as it is as high as the land is wide. `bend.rs` limits how high land may be there, by how steeply the eye looks down, and lets it spring back when the view turns. Trees move with the ground at their foot, or steep slopes would pull them apart.
+- **The edge fades out.** Land comes down to one height towards it, stays green on the way instead of showing rock, and fades block by block into the background. There was a cut with a wall of stone before, which filled the screen in the mountains.
+- **Survival and Creative:** the setting `map_mode`, and a switch on the map. In Survival, land that nobody has seen lies under a sea of fog, without its name, height or shape. The player sees 44 m far, and a meter further for each meter above the sea, up to 140 m. `explored.rs` keeps squares of 4 m, coarser ones for looking at more land, and a file `explored-<seed>.map` for each world. What is new clears up when the map is opened. Nobody can travel to where they have never been.
+- **Shadows of clouds and waves keep their place** in the world while the view zooms. Patches of the next size take over from those of the last one. They followed the width of the land before, and slid over the ground.
+- **Closing** takes 0.4 s. The land sinks over the world, in which the player already moves.
+- **Drawing:** every frame, two compute steps find the height of each block and how far up the shadow of others reaches. Vertex shaders then turn blocks into columns with a top and the two sides that face the eye. Four samples per pixel keep edges smooth, and take no memory on Apple GPUs. Light follows the time of day, but never gets too low or too dark to read the land.
+- **The world stands still behind it** and is not drawn, so the map has the GPU for itself. H or Tab shows the statistics there, too, with the level of detail and the tiles.
+- **Waypoints** have one of 12 pictures and a name, which are guessed from the place. They are kept for each world in `waypoints.cfg`. One can walk there, or travel at once.
+- **The way there:** a column of light in the world, `show_beacon` in `shaders/post.metal`. It hides behind what is closer. Without a target, this step and its texture do not exist.
+- **Pictures without the game:** `brickstorm --map 700 --screenshot map.png`, and `PREVIEW_OUT=folder cargo test -p brick-map pictures -- --ignored` for many places and times of day.
+
+**Cost,** measured on 2026-12-24 with other work on the Mac, so rather too high: the map takes 2.2 to 5 ms at 2560×1440, most of it from 1 to 5 km of land. The column of light takes about 0.4 ms while there is a target, and nothing otherwise. No view of `brick-bench` got slower than its noise, from −1.5 to +1.0 %.
+
 ## Later
 
 - **Several worlds (planets).** Switching to another planet is a new terrain with other settings, which the game can already build. Far planets in space can be plain shaded spheres, so no voxel levels of detail are needed there; only the surface uses the rings. The flat voxel grid is the main design question: planets must be large enough that their edge is never seen, and the horizon curve is only suggested. Positions far from the origin also need more precision. Rough order: (1) switch between worlds with a loading screen, (2) a space view with spheres and flight up to them, (3) the transition from orbit to the surface, with atmosphere. A gas planet needs a particle system and comes last.
@@ -221,6 +242,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-plants` | Models of all plants, and how they are placed |
 | `brick-gen` | Terrain, biomes, trees, and loading them around the viewer |
 | `brick-render` | Ray tracing, light, sky, final image |
+| `brick-map` | The map: land as a model made of blocks, at any scale |
 | `brick-ui` | Interface toolkit, independent of the game |
 | `brick-app` | The game: window, input, camera, menu |
 | `brick-bench` | Compares the speed of the working tree with a commit |

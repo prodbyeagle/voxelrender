@@ -19,7 +19,9 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
                            info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
-                           controls, hearing
+                           controls, hearing, guide (the way to the target in waypoints.cfg)
+  --map WIDTH              with --screenshot, only draw the map around the camera, with this many
+                           meters of land
   --holes                  with --screenshot, count pixels that miss land, with one ray for 4×4
   --profile                with --screenshot, measure each step of a frame
   --gpu-steps              measure each step of a frame on the GPU while playing, as the
@@ -44,6 +46,8 @@ pub struct Args {
     /// Of the debug menu, by its number.
     pub menu_page: usize,
     pub screen: Option<String>,
+    /// Meters of land on the map.
+    pub map: Option<f64>,
     pub reference: bool,
     pub settings: Vec<String>,
 }
@@ -72,6 +76,7 @@ impl Args {
             menu: false,
             menu_page: 0,
             screen: None,
+            map: None,
             reference: false,
             settings: Vec::new(),
         };
@@ -88,6 +93,10 @@ impl Args {
                     let page = PAGES.iter().position(|page| page.to_lowercase() == name);
                     parsed.menu_page = page.ok_or(format!("there is no page `{name}`"))?;
                     parsed.menu = true;
+                }
+                "--map" => {
+                    let width = value()?.parse().map_err(|_| "--map needs a number")?;
+                    parsed.map = Some(width);
                 }
                 "--screen" => parsed.screen = Some(value()?),
                 "--profile" => parsed.profile = true,

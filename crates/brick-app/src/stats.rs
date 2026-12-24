@@ -119,25 +119,34 @@ impl Stats {
     }
 }
 
-/// Shows the most important keys at the bottom of the window. `opacity` goes from 0 to 1.
-pub fn show_hints(ui: &mut Ui, (width, height): (f32, f32), opacity: f32) {
-    const HINTS: [(&str, &str); 6] = [
+/// Shows the most important keys of the game. `opacity` goes from 0 to 1.
+pub fn show_hints(ui: &mut Ui, size: (f32, f32), opacity: f32) {
+    const HINTS: [(&str, &str); 7] = [
         ("Klick", "Umsehen"),
         ("WASD", "Laufen"),
         ("G", "Fliegen"),
+        ("M", "Karte"),
         ("Esc", "Menü"),
         ("F", "Vollbild"),
         ("H", "Anzeige"),
     ];
+    show_keys(ui, &HINTS, size, opacity);
+}
+
+/// Shows keys and what they do at the bottom of the window. `opacity` goes from 0 to 1.
+pub fn show_keys(ui: &mut Ui, keys: &[(&str, &str)], (width, height): (f32, f32), opacity: f32) {
     const GAP: f32 = 18.0;
     let faded = |color: [f32; 4]| [color[0], color[1], color[2], color[3] * opacity];
     let painter = &mut ui.painter;
-    let widths = HINTS.map(|(key, action)| {
-        [
-            painter.measure(key, Style::Strong) + 6.0,
-            painter.measure(action, Style::Body) + GAP,
-        ]
-    });
+    let widths: Vec<[f32; 2]> = keys
+        .iter()
+        .map(|(key, action)| {
+            [
+                painter.measure(key, Style::Strong) + 6.0,
+                painter.measure(action, Style::Body) + GAP,
+            ]
+        })
+        .collect();
     let total = widths.as_flattened().iter().sum::<f32>() - GAP;
     let area = Rect::new(
         (width - total) * 0.5 - theme::PADDING,
@@ -153,7 +162,7 @@ pub fn show_hints(ui: &mut Ui, (width, height): (f32, f32), opacity: f32) {
     };
     painter.rect(area, fill);
     let (mut x, y) = (area.x + theme::PADDING, area.y + area.height * 0.5);
-    for ((key, action), [key_width, action_width]) in HINTS.iter().zip(widths) {
+    for ((key, action), [key_width, action_width]) in keys.iter().zip(widths) {
         painter.text(key, [x, y], Style::Strong, Align::Left, faded(theme::TEXT));
         x += key_width;
         painter.text(

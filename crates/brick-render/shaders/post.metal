@@ -79,6 +79,57 @@ kernel void motion_blur(constant Frame &frame [[buffer(0)]],
     output.write(float4(sum / float(taps), 1.0), at);
 }
 
+struct BeaconStep {
+    Frame frame;
+    float4 at;    // Relative to the base. w: half the width of the light, in voxels.
+    float4 color; // w: time in seconds.
+};
+
+constant float BEACON_HEIGHT = 55.0; // In meters. What is higher fades.
+
+// A column of light over a place, which the player is on the way to. It lies behind everything that
+// is closer, and never gets thinner than a small share of the image, however far away it is.
+kernel void show_beacon(constant BeaconStep &step [[buffer(0)]],
+                        texture2d<float, access::sample> image [[texture(0)]],
+                        texture2d<float, access::read> depths [[texture(1)]],
+                        texture2d<float, access::write> output [[texture(2)]],
+                        uint2 at [[thread_position_in_grid]]) {
+    constant Frame &frame = step.frame;
+    float2 size = float2(output.get_width(), output.get_height());
+    float2 uv = (float2(at) + 0.5) / size;
+    bool is_toned = frame.air.z == 1.0 && frame.air.w == 0.0;
+    float3 color = read_image(image, uv, is_toned);
+
+    float3 ray = view_ray(frame.camera, uv);
+    float2 offset = step.at.xz - frame.camera.position.xz;
+    float level = max(length_squared(ray.xz), 1e-6);
+    // Where the ray passes closest to the middle of the column.
+    float t = dot(offset, ray.xz) / level;
+    float along = dot(ray, frame.camera.forward.xyz);
+    uint2 last = uint2(depths.get_width() - 1, depths.get_height() - 1);
+    uint2 near = min(uint2(uv * float2(depths.get_width(), depths.get_height())), last);
+    float depth = depths.read(near).r;
+    if (t > 0.0 && t * along * depth < 1.0) {
+        float meters = voxel_meters(frame);
+        float aside = abs(offset.x * ray.z - offset.y * ray.x) / sqrt(level);
+        float pixel = 2.0 * length(frame.camera.up.xyz) * t * along / size.y;
+        float width = max(step.at.w, pixel * size.y * 0.0026);
+        float inside = saturate((width - aside) / pixel + 0.5);
+        float around = 0.22 * exp(-max(aside - width, 0.0) / (width * 2.2));
+        // Blocks of light that rise.
+        float height = (frame.camera.position.y + ray.y * t - step.at.y) * meters;
+        float block = floor(height / 0.3) * 0.3;
+        float pulse = 0.72 + 0.28 * smoothstep(0.55, 1.0, fract(block / 7.0 - step.color.w * 0.35));
+        float fade = height < 0.0 ? 0.0 : exp(-height / BEACON_HEIGHT);
+        // Whoever stands in it wants to see the world.
+        fade *= smoothstep(1.0, 6.0, length(offset) * meters);
+        float share = saturate(inside * 0.8 * pulse + around) * fade;
+        share *= mix(0.6, 1.0, clear_air(frame.camera.position.xyz, ray, t, frame));
+        color = color * (1.0 - 0.6 * share) + step.color.rgb * share;
+    }
+    output.write(float4(color, 1.0), at);
+}
+
 struct Polish {
     float smooths; // 1 to smooth edges.
     float sharpness;

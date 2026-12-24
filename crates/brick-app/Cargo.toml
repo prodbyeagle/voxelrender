@@ -10,6 +10,7 @@ brick-audio.workspace = true
 brick-core.workspace = true
 brick-gen.workspace = true
 brick-gpu.workspace = true
+brick-map.workspace = true
 brick-render.workspace = true
 brick-sys.workspace = true
 brick-ui.workspace = true

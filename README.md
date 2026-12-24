@@ -14,11 +14,35 @@ cargo run --release
 | W A S D | Walk |
 | Space, Shift, C | Jump, sprint, sneak |
 | G | Switch between walking and flying, with Space, C and Shift for up, down and fast |
+| M | Map, see below |
+| N | Mark the place where you stand |
 | Esc | Pause, with settings and the way out |
 | Tab | Debug menu on seven pages: shape of the world and presets, biomes on and off and travel to them, quick time of day and weather, debug views, player tools, sound, and an info page with a biome map. Presets saved there go to `presets.cfg` |
 | F | Full screen |
 | H | Toggle the statistics |
 | P | Save a screenshot |
+
+### The map
+
+A round piece of the world as a model made of blocks, from 45 m to 14 km wide. The closer you look, the finer it gets, down to single trees. It has the light of the time of day.
+
+A switch on the map chooses between two kinds. In **Survival**, land that you have not seen lies under fog. You see further from mountains. In **Creative**, everything is there from the start. What you explored is kept for every world in `explored-<seed>.map`.
+
+| Input | Action |
+|---|---|
+| Drag, or W A S D | Move, faster with Shift |
+| Wheel | Zoom towards the mouse |
+| Drag with the right button, or Q and E | Turn and tilt |
+| Double click, or N | Set a waypoint. Its picture and name fit the place, and both can be changed |
+| Click on a waypoint | Walk there, travel there at once if you know the place, or remove it |
+| Space | Back to where you are |
+| Click on the compass | North up |
+| H, Tab | Statistics on and off |
+| M, Esc | Close |
+
+On the way to a waypoint, a column of light stands over it in the world, a strip at the top shows the direction, and its picture shows where it is and how far. Waypoints are kept for every world in `waypoints.cfg`.
+
+![The map](docs/map.jpg)
 
 Settings are saved to `brickstorm.cfg` when a menu closes. For the highest frame rate, choose the quality Niedrig and turn VSync off. Shaders in `crates/brick-render/shaders` reload as you save them.
 
@@ -39,5 +63,7 @@ To render an image without opening a window:
 ```
 cargo run --release -- --screenshot out.png --size 1920x1080 --biome zauberwald
 ```
+
+The same for the map around that place, with 700 m of land: `--map 700` instead of `--biome`, or along with it.
 
 Created in [T3 Code](https://t3.codes).

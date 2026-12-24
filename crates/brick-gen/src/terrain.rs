@@ -171,14 +171,14 @@ struct Plant {
 }
 
 #[derive(Clone, Copy)]
-struct Ground {
-    height: i32,
-    biome: u8,
-    steep: bool,
-    snowy: bool,
+pub(crate) struct Ground {
+    pub height: i32,
+    pub biome: u8,
+    pub steep: bool,
+    pub snowy: bool,
     entrance: bool,
     /// Sand on beds and beaches. Other shores are grass.
-    sand: bool,
+    pub sand: bool,
 }
 
 /// The ground of a column of bricks.
@@ -334,7 +334,7 @@ impl Grounds {
     }
 
     /// The ground at a place, in world voxels.
-    fn at(&self, terrain: &Terrain, x: i32, z: i32) -> Ground {
+    pub(crate) fn at(&self, terrain: &Terrain, x: i32, z: i32) -> Ground {
         let [x, z] = [x >> self.level, z >> self.level];
         let column = self.column(terrain, [x, z].map(|c| c.div_euclid(SIZE)));
         column[(x.rem_euclid(SIZE) + z.rem_euclid(SIZE) * SIZE) as usize]
@@ -553,7 +553,7 @@ impl Terrain {
     }
 
     /// Share of possible places that have a tree.
-    fn tree_density(&self, biome: &Biome, x: i32, z: i32) -> f32 {
+    pub(crate) fn tree_density(&self, biome: &Biome, x: i32, z: i32) -> f32 {
         // Trees form groups with clearings between them.
         let groups = perlin(
             self.seed ^ 0x6209,
@@ -601,6 +601,11 @@ impl Terrain {
                     .into()
             })
             .collect()
+    }
+
+    /// The color of deep water at a place. It changes slowly, over many meters.
+    pub fn water_color(&self, x: i32, z: i32) -> [f32; 3] {
+        self.water(x, z, 0.0).color
     }
 
     /// The water at a place, leaving out features of the ground smaller than `detail`.
@@ -669,6 +674,13 @@ impl Terrain {
         })
     }
 
+    /// The closest good spot within some meters, for arriving at a place that was chosen on a map.
+    pub fn find_spot_near(&self, from: [i32; 2]) -> Option<[i32; 2]> {
+        ring_search(from, self.scale.size(12), 24, |x, z| {
+            self.is_good_spot(x, z)
+        })
+    }
+
     fn is_good_spot(&self, x: i32, z: i32) -> bool {
         let height = self.height(x, z);
         let around = [(6, 0), (-6, 0), (0, 6), (0, -6)];
@@ -711,6 +723,38 @@ impl Terrain {
             .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
             .filter_map(|(cell_x, cell_z)| landmark(cell_x, cell_z))
             .any(|mark| (mark.x - x).pow(2) + (mark.z - z).pow(2) < mark.radius.pow(2))
+    }
+
+    /// Whether voxels of a level are fine enough for trees and landmarks.
+    pub(crate) fn has_trees(&self, level: usize) -> bool {
+        level < self.sizes.tree_levels
+    }
+
+    /// All trees that may reach into the land between two corners, in voxels.
+    pub(crate) fn trees_around(
+        &self,
+        grounds: &Grounds,
+        from: [i32; 2],
+        to: [i32; 2],
+    ) -> Vec<Tree> {
+        let cells = squares_around(from, to, self.sizes.tree_radius, self.sizes.tree_spacing);
+        cells
+            .filter_map(|[x, z]| grounds.tree(self, x, z))
+            .collect()
+    }
+
+    /// The same for landmarks.
+    pub(crate) fn landmarks_around(
+        &self,
+        grounds: &Grounds,
+        from: [i32; 2],
+        to: [i32; 2],
+    ) -> Vec<Landmark> {
+        let sizes = &self.sizes;
+        let cells = squares_around(from, to, sizes.landmark_radius, sizes.landmark_spacing);
+        cells
+            .filter_map(|[x, z]| grounds.landmark(self, x, z))
+            .collect()
     }
 
     /// `brick_x` and `brick_z` count bricks of this level.
@@ -1476,6 +1520,18 @@ fn above_ground(level: usize, y: i32, ground: Ground) -> Voxel {
         _ if ground.snowy && on_top => ICE,
         _ => WATER,
     }
+}
+
+/// The squares of a grid that come within `reach` of the land between two corners.
+fn squares_around(
+    from: [i32; 2],
+    to: [i32; 2],
+    reach: i32,
+    spacing: i32,
+) -> impl Iterator<Item = [i32; 2]> {
+    let range =
+        move |a: usize| (from[a] - reach).div_euclid(spacing)..=(to[a] + reach).div_euclid(spacing);
+    range(1).flat_map(move |z| range(0).map(move |x| [x, z]))
 }
 
 /// Tries places in growing squares around a center, `step` apart.

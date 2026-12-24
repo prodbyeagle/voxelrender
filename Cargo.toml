@@ -14,6 +14,7 @@ brick-audio = { path = "crates/brick-audio" }
 brick-core = { path = "crates/brick-core" }
 brick-gen = { path = "crates/brick-gen" }
 brick-gpu = { path = "crates/brick-gpu" }
+brick-map = { path = "crates/brick-map" }
 brick-plants = { path = "crates/brick-plants" }
 brick-render = { path = "crates/brick-render" }
 brick-ui = { path = "crates/brick-ui" }

@@ -80,6 +80,10 @@ impl Tree {
         }
     }
 
+    pub fn trunk_material(&self) -> Voxel {
+        self.trunk_material
+    }
+
     /// Nothing is above this.
     pub fn top(&self) -> i32 {
         let crown = match self.kind {

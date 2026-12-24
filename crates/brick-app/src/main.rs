@@ -1,8 +1,10 @@
 mod args;
 mod assets;
 mod flight;
+mod guide;
 mod input;
 mod look;
+mod map;
 mod menu;
 mod player;
 mod presets;
@@ -11,6 +13,7 @@ mod screens;
 mod sound;
 mod stats;
 mod timeline;
+mod waypoints;
 mod window;
 mod zoom;
 
@@ -20,13 +23,15 @@ use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
 use brick_gen::{Biome, Focus, Landform, Streamer, Terrain, WorldSettings};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
-use brick_render::{Camera, Lighting, Renderer, rings_for};
+use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction};
 use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
 use brick_world::Scale;
 use flight::{Pace, Report};
+use guide::Guide;
 use input::{Input, key};
 use look::Look;
+use map::{MapScreen, Request};
 use menu::{Action, Menu};
 use player::{Body, Controls, Player};
 use presets::Preset;
@@ -38,6 +43,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
+use waypoints::Waypoints;
 use window::Window;
 use zoom::Zoom;
 
@@ -71,6 +77,7 @@ const HIDDEN_FRAME: Duration = Duration::from_millis(16);
 /// How loud the world is behind the main menu, and behind the pause menu.
 const TITLE_VOLUME: f32 = 0.7;
 const PAUSE_VOLUME: f32 = 0.3;
+const MAP_VOLUME: f32 = 0.5;
 /// Behind the main menu, the camera is this many voxels higher, and turns, in radians per second.
 const TITLE_HEIGHT: i32 = 60;
 const TITLE_TURN: f32 = 0.03;
@@ -124,6 +131,17 @@ fn run(args: &Args) -> Result<(), String> {
             camera.position[1] += 700.0;
         }
     }
+    if let (Some(width), Some(path)) = (args.map, &args.screenshot) {
+        let mut map = MapScreen::new(&device)?;
+        map.set_materials(&materials);
+        return map_to_file(
+            args,
+            &device,
+            &config,
+            (map, &terrain, &camera, width),
+            path,
+        );
+    }
     let focus = Focus {
         position: camera.voxel(),
         velocity: [0; 3],
@@ -138,7 +156,9 @@ fn run(args: &Args) -> Result<(), String> {
         }
         None => {
             let world = (assets, terrain, streamer);
-            Session::new(&device, config, renderer, world, camera)?.run(args)
+            let mut session = Session::new(&device, config, renderer, world, camera)?;
+            session.map.set_materials(&materials);
+            session.run(args)
         }
     }
 }
@@ -258,6 +278,12 @@ fn render_to_file(
     };
     let presets = presets::parse(presets::INCLUDED)?;
     let mut sounds = (args.screen.as_deref() == Some("hearing")).then(Sounds::silent);
+    let mut points = Waypoints::load(terrain.settings().seed);
+    let mut guide = (args.screen.as_deref() == Some("guide")).then(Guide::default);
+    if let Some(guide) = &mut guide {
+        guide.update(terrain, &camera, &mut points, 0.0);
+        renderer.set_beacon(beacon(guide, terrain, &points));
+    }
     let mut stats = Stats::default();
     let mut menu = Menu::default();
     menu.page = args.menu_page;
@@ -330,6 +356,11 @@ fn render_to_file(
             }
             match &args.screen {
                 Some(_) if sounds.is_some() => {}
+                Some(_) if guide.is_some() => {
+                    if let Some(guide) = &guide {
+                        guide.show(ui, terrain, &camera, &points, size);
+                    }
+                }
                 Some(name) => show_screen(ui, name, config, size)?,
                 None => {
                     let (width, height) = (args.size.0 as u32, args.size.1 as u32);
@@ -399,6 +430,53 @@ fn render_to_file(
     }
     if args.holes {
         report.print(&pace, &renderer.ring_states(camera.voxel()));
+    }
+    save(&output, path)
+}
+
+/// The light over the waypoint that the player is on the way to.
+fn beacon(guide: &Guide, terrain: &Terrain, points: &Waypoints) -> Option<Beacon> {
+    let (at, color) = guide.beacon(terrain, points)?;
+    let color = color.map(|c| c.powf(2.2));
+    Some(Beacon { at, color })
+}
+
+/// Draws the map without a window. It needs nothing of the world but how it is made.
+fn map_to_file(
+    args: &Args,
+    device: &Device,
+    config: &Config,
+    (mut map, terrain, camera, width): (MapScreen, &Arc<Terrain>, &Camera, f64),
+    path: &Path,
+) -> Result<(), String> {
+    let points = &mut Waypoints::load(terrain.settings().seed);
+    let around = map::Around {
+        terrain: terrain.clone(),
+        camera: *camera,
+        sun: sun_direction(config.time, config.sun_angle),
+        is_creative: config.map_mode > 0.0,
+    };
+    map.set_world(terrain.settings().seed);
+    map.follow_player(&around, 0.0);
+    let size = (args.size.0 as f32, args.size.1 as f32);
+    let points_size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
+    map.open(&around);
+    map.settle(width, points_size, points);
+    let output = device.new_readable_texture(args.size.0, args.size.1);
+    let mut ui = Ui::new(device)?;
+    ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
+    map.show(&mut ui, &around, points, 18.0);
+    let queue = device.new_queue();
+    let mut gpu = FrameStats::default();
+    for _ in 0..args.frames.unwrap_or(1).max(1) {
+        let _pool = AutoreleasePool::new();
+        let mut commands = queue.new_commands();
+        map.draw(&mut commands, &output, &around, points);
+        ui.render(&mut commands, &output);
+        gpu.push(commands.commit().wait()?);
+    }
+    if let Some(summary) = gpu.summary() {
+        info!("gpu: {summary}");
     }
     save(&output, path)
 }
@@ -529,6 +607,9 @@ struct Session {
     was_captured: bool,
     arrow_repeat: Repeat,
     stats: Stats,
+    map: MapScreen,
+    waypoints: Waypoints,
+    guide: Guide,
     /// `None` when the game runs by itself, as for measurements.
     sounds: Option<Sounds>,
     /// Seconds that the keys will still be explained for.
@@ -568,7 +649,6 @@ impl Session {
             due: None,
             ui: Ui::new(device)?,
             ui_scale: config.ui_scale,
-            config,
             screen: Screen::Title,
             menu_open: false,
             zoom: Zoom::default(),
@@ -582,8 +662,12 @@ impl Session {
             was_captured: false,
             arrow_repeat: Repeat::default(),
             stats: Stats::default(),
+            map: MapScreen::new(device)?,
+            waypoints: Waypoints::load(config.seed as u32),
+            guide: Guide::default(),
             sounds: None,
             hint_left: HINT_SECONDS,
+            config,
             device: device.clone(),
         })
     }
@@ -606,6 +690,7 @@ impl Session {
             self.cover = 0.0;
         } else {
             self.sounds = Some(Sounds::new());
+            self.map.set_world(self.config.seed as u32);
         }
         if args.gpu_steps {
             trace::measure_gpu_steps(true);
@@ -639,6 +724,7 @@ impl Session {
             failed,
             ..
         } = running;
+        self.map.save_explored();
         if let Some(e) = failed {
             return Err(e);
         }
@@ -708,6 +794,7 @@ impl Session {
         }
         let volume = match self.screen {
             Screen::Game => 1.0,
+            Screen::Map => MAP_VOLUME,
             _ if is_at_title => TITLE_VOLUME,
             _ => PAUSE_VOLUME,
         };
@@ -749,15 +836,35 @@ impl Session {
         self.renderer.coverage(self.camera.voxel(), levels)
     }
 
+    /// Whether keys are letters of a name.
+    fn is_typing(&self) -> bool {
+        self.screen == Screen::Map && self.map.is_naming()
+    }
+
     fn handle_keys(&mut self) {
-        if self.input.pressed(key::F) {
+        let is_typing = self.is_typing();
+        if self.input.pressed(key::F) && !is_typing {
             self.window.toggle_full_screen();
+        }
+        if self.input.pressed(key::M) && !is_typing {
+            if self.is_playing() {
+                self.open_map();
+            } else if self.screen == Screen::Map {
+                self.go_to_screen(Screen::Game);
+            }
+        }
+        if self.screen == Screen::Map && !is_typing {
+            let keys = [key::H, key::TAB];
+            self.stats.visible ^= keys.iter().any(|key| self.input.pressed(*key));
         }
         if self.is_playing() {
             if self.input.pressed(key::G) {
                 self.toggle_flying();
             }
             self.stats.visible ^= self.input.pressed(key::H);
+            if self.input.pressed(key::N) {
+                self.mark_here();
+            }
             if self.input.pressed(key::TAB) {
                 self.toggle_debug_menu();
             }
@@ -767,6 +874,11 @@ impl Session {
                 Screen::Game if self.menu_open => self.toggle_debug_menu(),
                 Screen::Game => self.go_to_screen(Screen::Pause),
                 Screen::Pause => self.go_to_screen(Screen::Game),
+                Screen::Map => {
+                    if !self.map.step_back() {
+                        self.go_to_screen(Screen::Game);
+                    }
+                }
                 Screen::Settings { .. } => self.close_settings(),
                 Screen::Title => {}
             }
@@ -794,7 +906,38 @@ impl Session {
         self.was_captured = captured;
     }
 
+    /// What the map shows of the game.
+    fn around(&self) -> map::Around {
+        map::Around {
+            terrain: self.terrain.clone(),
+            camera: self.camera,
+            sun: sun_direction(self.config.time, self.config.sun_angle),
+            is_creative: self.config.map_mode > 0.0,
+        }
+    }
+
+    fn open_map(&mut self) {
+        self.go_to_screen(Screen::Map);
+        let around = self.around();
+        self.map.open(&around);
+    }
+
+    /// Makes a waypoint where the player is.
+    fn mark_here(&mut self) {
+        let at = self.around().player();
+        let point = waypoints::suggest(&self.terrain, at, self.waypoints.all());
+        self.guide.tell(format!("Wegpunkt: {}", point.name));
+        self.waypoints.add(point);
+        self.waypoints.save();
+        if let Some(sounds) = &mut self.sounds {
+            sounds.answer(brick_ui::Feedback::Pressed);
+        }
+    }
+
     fn go_to_screen(&mut self, screen: Screen) {
+        if self.screen == Screen::Map && screen != Screen::Map {
+            self.map.close();
+        }
         self.screen = screen;
         self.menu_open = false;
         self.ui.forget_focus();
@@ -925,7 +1068,32 @@ impl Session {
             width as f32 / pixels_per_point,
             height as f32 / pixels_per_point,
         );
+        let cursor = events.cursor;
         self.ui.begin(events, pixels_per_point, seconds);
+
+        let around = self.around();
+        let points = &mut self.waypoints;
+        let mut request = self
+            .map
+            .update(&self.input, (size, cursor), &around, points, seconds);
+        if self.screen == Screen::Map {
+            let mut top = stats::AREA.y;
+            if self.stats.visible {
+                let [land, tiles] = self.map.describe();
+                self.stats.show(&mut self.ui, [&land, &tiles]);
+                top += stats::AREA.height + 12.0;
+            }
+            request = request.or(self.map.show(&mut self.ui, &around, points, top));
+        }
+        match request {
+            Some(Request::Close) => self.go_to_screen(Screen::Game),
+            Some(Request::Travel(at)) => self.travel_to(at),
+            Some(Request::SetCreative(is_creative)) => {
+                self.config.map_mode = f32::from(is_creative);
+                self.save_settings();
+            }
+            None => {}
+        }
 
         let progress = (self.screen == Screen::Game).then(|| match self.loading {
             Some(_) => self.coverage(),
@@ -960,6 +1128,11 @@ impl Session {
             self.hint_left = self.hint_left.min(HINT_FADE);
         }
         self.hint_left -= seconds;
+        if overlays {
+            let view = self.view();
+            self.guide
+                .show(&mut self.ui, &self.terrain, &view, &self.waypoints, size);
+        }
         if self.hint_left > 0.0 && overlays {
             let opacity = (self.hint_left / HINT_FADE).min(1.0);
             stats::show_hints(&mut self.ui, size, opacity);
@@ -1063,9 +1236,37 @@ impl Session {
 
     /// Moves to a good spot close to a place, or to the closest one in a biome.
     fn go_to(&mut self, from: [i32; 2], biome: Option<usize>) {
-        let fov = self.camera.fov;
-        self.camera = starting_camera(&self.terrain, from, biome);
-        self.camera.fov = fov;
+        let camera = starting_camera(&self.terrain, from, biome);
+        self.arrive(camera);
+    }
+
+    /// Moves to a place that was chosen on the map, in meters.
+    fn travel_to(&mut self, at: [f64; 2]) {
+        let scale = self.terrain.settings().scale;
+        let from = at.map(|c| (c / f64::from(scale.meters())).floor() as i32);
+        let [x, z] = self.terrain.find_spot_near(from).unwrap_or(from);
+        let ground = self.terrain.height(x, z).max(0);
+        let position = [
+            f64::from(x) + 0.5,
+            f64::from(ground) + f64::from(1.0 / scale.meters()),
+            f64::from(z) + 0.5,
+        ];
+        self.map.close_at_once();
+        self.go_to_screen(Screen::Game);
+        self.arrive(Camera {
+            position,
+            pitch: -0.1,
+            ..self.camera
+        });
+    }
+
+    /// Continues from another place, once the world is loaded there.
+    fn arrive(&mut self, camera: Camera) {
+        self.camera = Camera {
+            fov: self.camera.fov,
+            ..camera
+        };
+        self.look = Look::of(&self.camera);
         self.velocity = Vec3::default();
         // Or the world would never load there.
         self.debug.frozen = false;
@@ -1098,6 +1299,11 @@ impl Session {
         self.terrain = Arc::new(Terrain::new(world_settings(&self.config), biomes));
         self.debug.forget_map();
         self.debug.frozen = false;
+        self.guide.forget_land();
+        let seed = self.config.seed as u32;
+        if self.waypoints.set_world(seed) {
+            self.map.set_world(seed);
+        }
         let scale = self.terrain.settings().scale;
         self.rebuild_in = None;
         self.renderer.forget_world(scale);
@@ -1150,6 +1356,7 @@ impl Session {
         let changes = self.assets.poll();
         if let Some(materials) = changes.materials {
             self.renderer.set_materials(&materials);
+            self.map.set_materials(&materials);
         }
         if let Some(presets) = changes.presets {
             self.presets = presets;
@@ -1261,6 +1468,26 @@ impl Session {
         self.camera.move_by(self.velocity * seconds.min(0.1));
     }
 
+    /// Leads the way to a waypoint, and remembers where the player went for the map.
+    fn guide_player(&mut self, seconds: f32) {
+        if self.is_playing() {
+            let around = self.around();
+            self.map.follow_player(&around, seconds);
+            let points = &mut self.waypoints;
+            if self
+                .guide
+                .update(&self.terrain, &self.camera, points, seconds)
+            {
+                points.save();
+                if let Some(sounds) = &mut self.sounds {
+                    sounds.celebrate();
+                }
+            }
+        }
+        let beacon = beacon(&self.guide, &self.terrain, &self.waypoints);
+        self.renderer.set_beacon(beacon);
+    }
+
     /// Renders to the window. Returns false if it is not visible. `seconds` is the time passed
     /// since the last frame.
     fn draw(&mut self, seconds: f32) -> Result<bool, String> {
@@ -1276,21 +1503,26 @@ impl Session {
         };
         self.build_interface((width, height), scale as f32, seconds)?;
         self.update_world(seconds)?;
+        self.guide_player(seconds);
         let is_zooming = self.screen == Screen::Game && !self.menu_open && self.input.held(key::R);
         self.zoom.update(is_zooming, self.input.scroll, seconds);
         self.camera.fov = self.zoom.fov(self.config.fov.to_radians());
-        if self.screen != Screen::Pause {
+        if !matches!(self.screen, Screen::Pause | Screen::Map) {
             self.renderer.blow(seconds, &self.config);
         }
 
-        let follow = (!self.debug.frozen).then_some((&self.camera, self.velocity));
-        stream(
-            &mut self.renderer,
-            &self.streamer,
-            follow,
-            self.loading.is_some(),
-            (&self.config, self.terrain.settings().scale),
-        );
+        // Nobody sees the world behind the map, so the GPU has all of its time for that.
+        let is_hidden = self.map.covers_all();
+        if !is_hidden {
+            let follow = (!self.debug.frozen).then_some((&self.camera, self.velocity));
+            stream(
+                &mut self.renderer,
+                &self.streamer,
+                follow,
+                self.loading.is_some(),
+                (&self.config, self.terrain.settings().scale),
+            );
+        }
         self.look
             .follow(&self.camera, seconds, self.config.camera_lag);
         let view = self.view();
@@ -1300,20 +1532,25 @@ impl Session {
             _ => self.queue.new_commands(),
         };
         let target = drawable.texture();
-        let unused = self.renderer.draw(
-            &mut commands,
-            (&self.config, &self.mood),
-            lighting,
-            &view,
-            &target,
-        );
-        self.streamer.release(unused);
+        if !is_hidden {
+            let unused = self.renderer.draw(
+                &mut commands,
+                (&self.config, &self.mood),
+                lighting,
+                &view,
+                &target,
+            );
+            self.streamer.release(unused);
+        }
+        let around = self.around();
+        self.map
+            .draw(&mut commands, &target, &around, &self.waypoints);
         commands.step("Oberfläche");
         self.ui.render(&mut commands, &target);
         commands.present(drawable);
         self.in_flight.push_back(commands.commit());
 
-        if self.input.pressed(key::P) {
+        if self.input.pressed(key::P) && !self.is_typing() {
             let image = self
                 .device
                 .new_readable_texture(width as usize, height as usize);
@@ -1326,6 +1563,8 @@ impl Session {
                 &image,
             );
             self.streamer.release(unused);
+            self.map
+                .draw(&mut commands, &image, &around, &self.waypoints);
             commands.commit().wait()?;
             if let Err(e) = save(&image, &screenshot_path()) {
                 error!("screenshot failed: {e}");
