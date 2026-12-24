@@ -12,6 +12,7 @@ dependencies = [
  "brick-gpu",
  "brick-render",
  "brick-sys",
+ "brick-trees",
  "brick-ui",
  "brick-world",
 ]
@@ -40,6 +41,7 @@ version = "26.12.8"
 dependencies = [
  "brick-core",
  "brick-plants",
+ "brick-trees",
  "brick-world",
 ]
 
@@ -73,6 +75,14 @@ dependencies = [
 [[package]]
 name = "brick-sys"
 version = "26.12.5"
+
+[[package]]
+name = "brick-trees"
+version = "26.12.1"
+dependencies = [
+ "brick-core",
+ "brick-world",
+]
 
 [[package]]
 name = "brick-ui"

@@ -278,8 +278,8 @@ fn bare_forest() -> Scene {
         plants: 0.0,
         ..WorldSettings::default()
     };
-    let biomes = Terrain::with_seed(1).biomes().to_vec();
-    let terrain = Arc::new(Terrain::new(settings, biomes));
+    let (biomes, trees) = brick_gen::included();
+    let terrain = Arc::new(Terrain::new(settings, biomes, &trees));
     let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
     let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
     let camera = Camera {

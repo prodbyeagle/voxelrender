@@ -67,7 +67,7 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 In this order. Two larger plans have files of their own, both for issue #23:
 
 - [`docs/world.md`](docs/world.md): how the rings work, why there were holes at speed, and how the land far away gets better.
-- [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Nothing of it is built yet.
+- [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Trees, bushes and where they grow are built. Wind in trees is left.
 
 ### 0. Right now
 
@@ -93,13 +93,13 @@ Ideas that are left, for 240 Hz or when a later step needs time back:
 
 ### 2. Walking: done
 
-Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because trees are only 4 to 5 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
+Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because most trees are only 3 to 8 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
 
 Plants do not block the way.
 
 ### 3. Biomes and terrain: done, land rebuilt 2026-12-22
 
-Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Temperature comes first, as in Minecraft: it cuts the land into zones, and moisture only splits each zone. Where two biomes meet, they blend over a stretch of ground rather than a line, with ground, trees and flora mixed in patches. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both.
+Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Temperature comes first, as in Minecraft: it cuts the land into zones, and moisture only splits each zone. Where two biomes meet, they blend over a stretch of ground rather than a line, with ground, trees and flora mixed in patches. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`, trees in `assets/trees.cfg`. The running game picks up changes to all of them.
 
 **The player is half a meter tall**, so land in real sizes looks empty and far too large. Mountains are 140 m wide and 45 m high, hills 60 m wide, and biomes are several hundred meters across. The setting `land_size` scales all of it at once, heights included.
 
@@ -117,7 +117,7 @@ Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest
 - **The page "Land" in the debug menu** has 32 sliders: land, mountains, hills and valleys, water, ground and caves. Ten presets of the group "Gelände" set the first four at once. A map of 1 to 20 km sits next to the menu and shows changes at once, also far away. The world is built anew when a slider is let go.
 - **Pictures without the game:** `PREVIEW_OUT=folder cargo test --release -p brick-gen preview -- --ignored` draws maps and a view.
 
-**Generating is faster.** The maps use 2D gradient noise, which brings its slope along and needs half the work of the 3D noise before. Mountains, hills and bumps are worked out every third of a meter, once for all bricks around, with smooth curves in between. Straight lines in between showed as a pattern of bare rock along the crests of dunes. Caves look up their two noises at the corners of a brick only and blend those, which also makes tunnels rounder. Trees no longer work out their levels of detail for every voxel.
+**Generating is faster.** The maps use 2D gradient noise, which brings its slope along and needs half the work of the 3D noise before. Mountains, hills and bumps are worked out every third of a meter, once for all bricks around, with smooth curves in between. Straight lines in between showed as a pattern of bare rock along the crests of dunes. Caves look up their two noises at the corners of a brick only and blend those, which also makes tunnels rounder. Trees are copied from models instead of worked out for every voxel.
 
 **Open:** measure generation and rendering of this land with `brick-bench`.
 
@@ -162,6 +162,10 @@ In this order:
 - **From below:** a round window to the sky with a blocky rim, and shafts of light. Rays go through water while the camera is in it.
 
 **Cost:** nothing without water in view. Budget: 1.5 ms at 2560×1440 and 100 %. Measured: 1.3 ms at a lake and at sea; before the columns, 1.0 and 0.75. Of that, the map takes 0.2 ms and following rays to columns 0.35 ms at sea, 0.5 ms in strong wind. Measure with nothing else on the GPU: a benchmark running next to it doubles all numbers.
+
+#### Trees
+
+37 kinds of trees, bushes and giants, grown once by `brick-trees` and then placed all over the world. `assets/trees.cfg` describes them, and `kinds`, `shrubs` and `giant` in `assets/biomes.cfg` say what grows where. [`docs/vegetation.md`](docs/vegetation.md) explains how. They have no wind yet.
 
 #### Plants
 
@@ -219,7 +223,8 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-gpu` | Safe wrapper around Metal and MetalFX |
 | `brick-world` | Voxels, bricks, rings, CPU ray tracer for tests |
 | `brick-plants` | Models of all plants, and how they are placed |
-| `brick-gen` | Terrain, biomes, trees, and loading them around the viewer |
+| `brick-trees` | Grows the models of all trees and bushes, at every level of detail |
+| `brick-gen` | Terrain, biomes, which tree stands where, and loading it all around the viewer |
 | `brick-render` | Ray tracing, light, sky, final image |
 | `brick-ui` | Interface toolkit, independent of the game |
 | `brick-app` | The game: window, input, camera, menu |
