@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     let earliest = now.checked_sub(WINDOW).unwrap_or(now);
     let spans = trace::spans_since(earliest);
 
-    if ui.button(("Bericht als CSV speichern", &icons::DISK)) {
+    if ui.button(("Bericht als CSV speichern", icons::DISK)) {
         let result = match export(now) {
             Ok(path) => format!("{}", path.display()),
             Err(error) => format!("Fehler: {error}"),
@@ -138,7 +138,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     } else {
         "GPU-Schritte messen: aus"
     };
-    if ui.button((label, &icons::CLOCK)) {
+    if ui.button((label, icons::CLOCK)) {
         trace::measure_gpu_steps(!measures);
     }
 

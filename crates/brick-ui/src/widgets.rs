@@ -1,6 +1,7 @@
 //! Controls that stack from top to bottom inside a panel.
 
 use crate::{Align, Color, Fill, Label, Painter, Picture, Rect, Style, Vec2, theme};
+use brick_core::png::Image;
 use brick_gpu::{Commands, Device, Texture};
 
 /// What the user did since the last frame. Positions are in points from the top left.
@@ -102,9 +103,10 @@ pub struct Ui {
 }
 
 impl Ui {
-    pub fn new(device: &Device) -> Result<Self, String> {
+    /// `pictures` are what a [`Picture`] can stand for, in this order.
+    pub fn new(device: &Device, pictures: &[Image]) -> Result<Self, String> {
         Ok(Self {
-            painter: Painter::new(device)?,
+            painter: Painter::new(device, pictures)?,
             input: Input::default(),
             last: Input::default(),
             seconds: 0.0,
@@ -289,7 +291,7 @@ impl Ui {
         let middle = area.y + area.height * 0.5;
         if let Some(picture) = picture {
             let place = Rect::new(left, middle - PICTURE * 0.5, PICTURE, PICTURE);
-            picture.draw(&mut self.painter, place, 1.0);
+            self.painter.picture(picture, place, 1.0);
         }
         let at = [left + aside, middle];
         self.painter.text(&text, at, style, Align::Left, color);
@@ -553,7 +555,7 @@ impl Ui {
         if let Some(picture) = label.picture() {
             let top = row.y + (row.height - PICTURE) * 0.5;
             let place = Rect::new(row.x, top, PICTURE, PICTURE);
-            picture.draw(&mut self.painter, place, 1.0);
+            self.painter.picture(picture, place, 1.0);
             let aside = PICTURE + 2.0 * theme::GAP;
             (text.x, text.width) = (text.x + aside, text.width - aside);
         }
@@ -669,10 +671,10 @@ impl Ui {
 
     /// The same with a picture for each page, for more pages than there is room for names. The name
     /// shows up when the mouse is over one.
-    pub fn picture_tabs(&mut self, names: &[&str], pictures: &[Picture], chosen: &mut usize) {
+    pub fn picture_tabs(&mut self, pages: &[(&str, Picture)], chosen: &mut usize) {
         let id = self.count;
-        let (track, slide) = self.choose_tab(46.0, names.len(), chosen);
-        self.picture_segments(id, track, (names, pictures), *chosen, slide);
+        let (track, slide) = self.choose_tab(46.0, pages.len(), chosen);
+        self.picture_segments(id, track, pages, *chosen, slide);
     }
 
     /// Like [`Ui::choice`], with a picture for each option. The name of the chosen one is next to
@@ -680,8 +682,7 @@ impl Ui {
     pub fn picture_choice(
         &mut self,
         label: &str,
-        names: &[&str],
-        pictures: &[Picture],
+        options: &[(&str, Picture)],
         chosen: &mut usize,
         default: usize,
     ) {
@@ -701,22 +702,22 @@ impl Ui {
         let before = *chosen;
         if response.clicked && track.contains(self.input.cursor) {
             let share = (self.input.cursor[0] - track.x) / track.width;
-            *chosen = (share * names.len() as f32) as usize;
+            *chosen = (share * options.len() as f32) as usize;
         }
         *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
         if response.reset {
             *chosen = default;
         }
-        *chosen = (*chosen).min(names.len() - 1);
+        *chosen = (*chosen).min(options.len() - 1);
         self.note_choice(before, *chosen);
 
         self.label(first, label, row.width * 0.6);
         let end = [row.x + row.width, first.y + first.height * 0.5];
         let dim = theme::TEXT_DIM;
         self.painter
-            .text(names[*chosen], end, Style::Body, Align::Right, dim);
+            .text(options[*chosen].0, end, Style::Body, Align::Right, dim);
         let slide = self.approach(id, 1, *chosen as f32);
-        self.picture_segments(id, track, (names, pictures), *chosen, slide);
+        self.picture_segments(id, track, options, *chosen, slide);
     }
 
     /// Pictures side by side in a groove, with a frame around the chosen one. They belong to the
@@ -725,17 +726,17 @@ impl Ui {
         &mut self,
         id: usize,
         track: Rect,
-        (names, pictures): (&[&str], &[Picture]),
+        options: &[(&str, Picture)],
         chosen: usize,
         slide: f32,
     ) {
         self.painter.rect(track, theme::SUNK);
-        let width = track.width / names.len() as f32;
+        let width = track.width / options.len() as f32;
         let part = |i: f32| Rect::new(track.x + width * i, track.y, width, track.height);
         self.painter.rect(part(slide), theme::PICKED);
         // Not while something else is being dragged.
         let is_free = self.active.is_none_or(|active| active == id);
-        for (i, (name, picture)) in names.iter().zip(pictures).enumerate() {
+        for (i, (name, picture)) in options.iter().enumerate() {
             let part = part(i as f32);
             let hovered = is_free
                 && self.view.contains(self.input.cursor)
@@ -751,7 +752,7 @@ impl Ui {
                 TAB_PICTURE,
             );
             let opacity = if hovered || i == chosen { 1.0 } else { 0.65 };
-            picture.draw(&mut self.painter, place, opacity);
+            self.painter.picture(*picture, place, opacity);
         }
     }
 
@@ -792,7 +793,7 @@ impl Ui {
         if let Some(picture) = label.picture() {
             let aside = (button.height - TAB_PICTURE) * 0.5;
             let place = Rect::new(button.x + aside, button.y + aside, TAB_PICTURE, TAB_PICTURE);
-            picture.draw(&mut self.painter, place, 1.0);
+            self.painter.picture(picture, place, 1.0);
         }
         self.caption(button, &label.name(), Style::Body, color);
         let pressed = response.clicked || response.activated;
@@ -831,20 +832,15 @@ impl Ui {
         (picture, pressed)
     }
 
-    /// One of several pictures, `across` of them in each row. `draw` draws one into a square.
-    pub fn pictures(
-        &mut self,
-        (count, across): (usize, usize),
-        chosen: &mut usize,
-        mut draw: impl FnMut(&mut Painter, usize, Rect),
-    ) {
+    /// One of several pictures, `across` of them in each row.
+    pub fn pictures(&mut self, pictures: &[Picture], across: usize, chosen: &mut usize) {
         const GAP: f32 = theme::GAP;
         let line = Self::flush(self.row);
         let width = (line.width + GAP) / across as f32;
-        let rows = count.div_ceil(across);
+        let rows = pictures.len().div_ceil(across);
         let response = self.blocks_of_height(width * rows as f32);
         let before = *chosen;
-        for i in 0..count {
+        for (i, picture) in pictures.iter().enumerate() {
             let place = Rect::new(
                 line.x + width * (i % across) as f32,
                 response.row.y + width * (i / across) as f32 + GAP * 0.5,
@@ -864,11 +860,11 @@ impl Ui {
                 () => theme::RAISED,
             };
             self.painter.rect(place, fill);
-            draw(&mut self.painter, i, place.inset(theme::GAP));
+            self.painter.picture(*picture, place.inset(theme::GAP), 1.0);
         }
         if response.change != 0 {
             let next = *chosen as isize + response.change.signum() as isize;
-            *chosen = next.rem_euclid(count.max(1) as isize) as usize;
+            *chosen = next.rem_euclid(pictures.len().max(1) as isize) as usize;
         }
         self.note_choice(before, *chosen);
     }

@@ -1,8 +1,9 @@
-//! Draws rectangles and text. Everything drawn in a frame goes to the GPU in one call.
+//! Draws rectangles, text and pictures. Everything drawn in a frame goes to the GPU in one call.
 
-use crate::text::{BASELINE, CAPITAL, Font, MARGIN, Style};
-use crate::theme;
-use brick_core::Pod;
+use crate::atlas::{Atlas, MARGIN};
+use crate::text::{BASELINE, CAPITAL, Font, Style};
+use crate::{Picture, theme};
+use brick_core::{Pod, png::Image};
 use brick_gpu::{Commands, Device, DrawPipeline, Format, Math, Texture};
 use std::borrow::Cow;
 
@@ -82,7 +83,7 @@ struct Quad {
     clip: [f32; 4],
     color: Color,
     border: Color,
-    glyph: [f32; 4],
+    atlas: [f32; 4],
     radius: f32,
     border_width: f32,
     block: f32,
@@ -91,6 +92,23 @@ struct Quad {
 
 unsafe impl Pod for Quad {}
 
+impl Quad {
+    /// Something from the atlas. Its colors are multiplied by `color`.
+    fn cut_out(atlas: [f32; 4], rect: [f32; 4], clip: [f32; 4], color: Color) -> Self {
+        Self {
+            rect,
+            clip,
+            color,
+            border: [0.0; 4],
+            atlas,
+            radius: 0.0,
+            border_width: 0.0,
+            block: 0.0,
+            bevel: 0.0,
+        }
+    }
+}
+
 const NO_CLIP: [f32; 4] = [-1e6, -1e6, 1e6, 1e6];
 
 pub struct Painter {
@@ -98,21 +116,31 @@ pub struct Painter {
     /// For the window, and for images that can be saved.
     pipelines: [(Format, DrawPipeline); 2],
     font: Font,
+    /// Where each picture is in the atlas.
+    pictures: Vec<[f32; 4]>,
+    atlas: Texture,
     scale: f32,
     clip: [f32; 4],
     quads: Vec<Quad>,
 }
 
 impl Painter {
-    pub fn new(device: &Device) -> Result<Self, String> {
+    pub fn new(device: &Device, pictures: &[Image]) -> Result<Self, String> {
         let library = device.compile(include_str!("../shaders/ui.metal"), Math::Fast)?;
         let pipeline = |format| {
             let pipeline = library.draw_pipeline("quad_vertex", "quad_fragment", format)?;
             Ok::<_, String>((format, pipeline))
         };
+        let mut atlas = Atlas::new();
+        let font = Font::new(&mut atlas);
+        let place = |image| atlas.add(image).map(|v| v as f32);
+        let pictures = pictures.iter().map(place).collect();
+        let atlas = atlas.finish();
         Ok(Self {
             pipelines: [pipeline(Format::Bgra8)?, pipeline(Format::Rgba8)?],
-            font: Font::new(device),
+            font,
+            pictures,
+            atlas: device.new_image(atlas.width, &atlas.pixels),
             scale: 1.0,
             clip: NO_CLIP,
             quads: Vec::new(),
@@ -152,7 +180,7 @@ impl Painter {
             clip: self.clip,
             color: fill.color,
             border: fill.border,
-            glyph: [0.0; 4],
+            atlas: [0.0; 4],
             radius: fill.radius * self.scale,
             border_width: snap(fill.border_width),
             block: snap(theme::BLOCK).max(1.0),
@@ -200,23 +228,42 @@ impl Painter {
                 return;
             }
             let [_, _, width, height] = glyph.atlas;
-            quads.push(Quad {
-                rect: [
-                    start + (pen - MARGIN as f32) * size,
-                    top,
-                    width * size,
-                    height * size,
-                ],
-                clip,
-                color,
-                border: [0.0; 4],
-                glyph: glyph.atlas,
-                radius: 0.0,
-                border_width: 0.0,
-                block: 0.0,
-                bevel: 0.0,
-            });
+            let rect = [
+                start + (pen - MARGIN as f32) * size,
+                top,
+                width * size,
+                height * size,
+            ];
+            quads.push(Quad::cut_out(glyph.atlas, rect, clip, color));
         });
+    }
+
+    /// Draws a picture into the middle of a square. All of its pixels are equally large on screen,
+    /// so it may be a little smaller or larger than the square.
+    pub fn picture(&mut self, picture: Picture, area: Rect, opacity: f32) {
+        let atlas = self.pictures[usize::from(picture.0)];
+        let [_, _, columns, rows] = atlas;
+        let fitting = area.width * self.scale / columns.max(rows);
+        // Rather a bit too large than half as large, when there are only few pixels on screen.
+        // Pictures that are much too large for the square cannot have whole ones.
+        let size = if fitting < 0.8 {
+            fitting
+        } else {
+            (fitting + 0.401).floor()
+        };
+        // It starts on a whole pixel, so that all of its own are sharp.
+        let start = |from: f32, length: f32, count: f32| {
+            ((from + length * 0.5) * self.scale - size * count * 0.5).round()
+        };
+        let rect = [
+            start(area.x, area.width, columns),
+            start(area.y, area.height, rows),
+            columns * size,
+            rows * size,
+        ];
+        let color = [1.0, 1.0, 1.0, opacity];
+        self.quads
+            .push(Quad::cut_out(atlas, rect, self.clip, color));
     }
 
     /// Records drawing everything over `target`, which must be BGRA8 or RGBA8.
@@ -232,7 +279,7 @@ impl Painter {
             pipeline,
             target,
             &self.quads,
-            &self.font.atlas,
+            &self.atlas,
             &[size.0 as f32, size.1 as f32],
             &self.device,
         );

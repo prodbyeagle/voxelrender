@@ -273,7 +273,7 @@ fn render_to_file(
     let queue = device.new_queue();
     let output = device.new_readable_texture(args.size.0, args.size.1);
     let mut ui = if args.menu || args.screen.is_some() {
-        Some(Ui::new(device)?)
+        Some(Ui::new(device, icons::images())?)
     } else {
         None
     };
@@ -464,7 +464,7 @@ fn map_to_file(
     map.open(&around);
     map.settle(width, points_size, points);
     let output = device.new_readable_texture(args.size.0, args.size.1);
-    let mut ui = Ui::new(device)?;
+    let mut ui = Ui::new(device, icons::images())?;
     ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
     map.show(&mut ui, &around, points, 18.0);
     let queue = device.new_queue();
@@ -648,7 +648,7 @@ impl Session {
             in_flight: VecDeque::new(),
             timer: Timer::new(device),
             due: None,
-            ui: Ui::new(device)?,
+            ui: Ui::new(device, icons::images())?,
             ui_scale: config.ui_scale,
             screen: Screen::Title,
             menu_open: false,

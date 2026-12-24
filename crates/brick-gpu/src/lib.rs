@@ -158,18 +158,19 @@ impl Device {
         self.texture(Format::Rgba8, width, height, STORAGE_MODE_SHARED)
     }
 
-    /// Creates an [`Format::R8`] texture holding `pixels`, one byte each, row by row.
-    pub fn new_mask(&self, width: usize, pixels: &[u8]) -> Texture {
+    /// Creates an RGBA8 texture holding `pixels`, row by row.
+    pub fn new_image(&self, width: usize, pixels: &[[u8; 4]]) -> Texture {
         let height = pixels.len() / width;
         assert_eq!(pixels.len(), width * height);
-        let texture = self.texture(Format::R8, width, height, STORAGE_MODE_SHARED);
+        let texture = self.texture(Format::Rgba8, width, height, STORAGE_MODE_SHARED);
         let region = Region {
             origin: [0; 3],
             size: [width, height, 1],
         };
+        // The check above makes sure that the pixels fill the region. Metal copies them.
         unsafe {
             msg![texture.0.id(), sel::replace_region(), region => Region, 0 => usize,
-                pixels.as_ptr() => *const u8, width => usize; ()];
+                pixels.as_ptr().cast() => *const u8, width * 4 => usize; ()];
         }
         texture
     }

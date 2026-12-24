@@ -2,7 +2,8 @@
 //! that are made of blocks.
 //!
 //! It knows nothing about the game. Interfaces are rebuilt from scratch every frame: call a
-//! function per control, and it draws the control and changes the value it was given.
+//! function per control, and it draws the control and changes the value it was given. The pictures
+//! that go next to names are given to [`Ui::new`].
 //!
 //! ```ignore
 //! ui.begin(input, scale, seconds);
@@ -12,6 +13,7 @@
 //! ui.render(&mut commands, &target);
 //! ```
 
+mod atlas;
 mod painter;
 mod picture;
 mod text;

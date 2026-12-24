@@ -184,10 +184,10 @@ pub fn show(
                 size,
                 size.1 * 0.42,
                 &[
-                    ("Spielen", &icons::PLAY, Choice::Play),
-                    ("Neue Welt", &icons::GLOBE, Choice::NewWorld),
-                    ("Einstellungen", &icons::GEAR, Choice::OpenSettings),
-                    ("Beenden", &icons::CROSS, Choice::Quit),
+                    ("Spielen", icons::PLAY, Choice::Play),
+                    ("Neue Welt", icons::GLOBE, Choice::NewWorld),
+                    ("Einstellungen", icons::GEAR, Choice::OpenSettings),
+                    ("Beenden", icons::CROSS, Choice::Quit),
                 ],
             )
         }
@@ -201,10 +201,10 @@ pub fn show(
                 size,
                 size.1 * 0.36,
                 &[
-                    ("Weiterspielen", &icons::PLAY, Choice::Play),
-                    ("Einstellungen", &icons::GEAR, Choice::OpenSettings),
-                    ("Zum Hauptmenü", &icons::HOUSE, Choice::GoToTitle),
-                    ("Beenden", &icons::CROSS, Choice::Quit),
+                    ("Weiterspielen", icons::PLAY, Choice::Play),
+                    ("Einstellungen", icons::GEAR, Choice::OpenSettings),
+                    ("Zum Hauptmenü", icons::HOUSE, Choice::GoToTitle),
+                    ("Beenden", icons::CROSS, Choice::Quit),
                 ],
             )
         }
@@ -235,7 +235,7 @@ fn settings(
     let defaults = Config::default();
     let mut choice = None;
     ui.panel("Einstellungen", "Rechtsklick: Standardwert", area, |ui| {
-        let names: [_; 4] = std::array::from_fn(|i| (PAGES[i].0, &PICTURES[i]));
+        let names: [_; 4] = std::array::from_fn(|i| (PAGES[i].0, PICTURES[i]));
         ui.tabs(&names, page);
         ui.space(6.0);
         if *page == 0 {
@@ -251,7 +251,7 @@ fn settings(
         match page {
             0 => {
                 if ui
-                    .buttons(&[("Vollbild an oder aus", &icons::CORNERS)])
+                    .buttons(&[("Vollbild an oder aus", icons::CORNERS)])
                     .is_some()
                 {
                     choice = Some(Choice::ToggleFullScreen);
@@ -266,7 +266,7 @@ fn settings(
             _ => {}
         }
         ui.space(8.0);
-        if ui.button(("Fertig", &icons::CHECK)) {
+        if ui.button(("Fertig", icons::CHECK)) {
             choice = Some(Choice::CloseSettings);
         }
     });
@@ -286,7 +286,7 @@ fn buttons(
     ui: &mut Ui,
     (width, height): (f32, f32),
     top: f32,
-    entries: &[(&str, &Picture, Choice)],
+    entries: &[(&str, Picture, Choice)],
 ) -> Option<Choice> {
     let width = (width - MENU_WIDTH) * 0.5;
     let area = Rect::new(width, top, MENU_WIDTH, (height - top).max(0.0));

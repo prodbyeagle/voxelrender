@@ -169,7 +169,7 @@ impl Guide {
         let frame = side + 12.0;
         let area = Rect::new(at[0] - frame * 0.5, at[1] - frame * 0.5, frame, frame);
         ui.painter.rect(area, backing);
-        icon.draw(&mut ui.painter, area.inset(6.0), opacity);
+        ui.painter.picture(icon.picture, area.inset(6.0), opacity);
         let below = [at[0], at[1] + frame * 0.5 + 13.0];
         label(ui, &describe_distance(away), below, opacity);
         if is_seen && to_middle < 90.0 && !target.name.is_empty() {
@@ -232,7 +232,7 @@ fn show_strip(
     let side = 18.0;
     let area = Rect::new(x - side * 0.5, TOP - side * 0.5, side, side);
     painter.rect(area.inset(-6.0), theme::RAISED);
-    icon.draw(painter, area, 1.0);
+    painter.picture(icon.picture, area, 1.0);
 }
 
 fn show_note(ui: &mut Ui, text: &str, (width, height): (f32, f32), opacity: f32) {

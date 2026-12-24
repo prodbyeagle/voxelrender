@@ -7,7 +7,7 @@ struct Quad {
     float4 clip;   // Left, top, right, bottom.
     float4 color;  // Not multiplied by alpha.
     float4 border; // Color of the outline.
-    float4 glyph;  // Position and size in the atlas. A width of 0 makes a shape instead.
+    float4 atlas;  // Position and size in the atlas. A width of 0 makes a shape instead.
     float radius;
     float border_width;
     float block; // Size of the steps that corners are made of.
@@ -24,7 +24,7 @@ struct Corner {
     float2 half_size [[flat]];
     float4 shape [[flat]]; // Radius, border width, block, bevel.
     float2 texel [[flat]]; // Size of a pixel on screen, in the atlas.
-    bool is_glyph [[flat]];
+    bool is_shape [[flat]];
 };
 
 vertex Corner quad_vertex(uint corner [[vertex_id]], uint i [[instance_id]],
@@ -38,30 +38,31 @@ vertex Corner quad_vertex(uint corner [[vertex_id]], uint i [[instance_id]],
     Corner out;
     out.position = float4(position / screen * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
     out.local = (share * 2.0 - 1.0) * half_size;
-    out.atlas = quad.glyph.xy + share * quad.glyph.zw;
+    out.atlas = quad.atlas.xy + share * quad.atlas.zw;
     out.color = quad.color;
     out.border = quad.border;
     out.clip = quad.clip;
     out.half_size = half_size;
     out.shape = float4(min(quad.radius, min(half_size.x, half_size.y)), quad.border_width,
                        quad.block, quad.bevel);
-    out.texel = quad.glyph.zw / quad.rect.zw;
-    out.is_glyph = quad.glyph.z > 0.0;
+    out.texel = quad.atlas.zw / quad.rect.zw;
+    out.is_shape = quad.atlas.z == 0.0;
     return out;
 }
 
-// How much of a pixel on screen the letter covers. Each pixel of the font stays a sharp square.
-// Where its edge lies within a pixel on screen, that pixel gets a share of it.
-static float letter(texture2d<float> atlas, float2 at, float2 texel) {
+// What a pixel on screen shows of a letter or a picture, multiplied by alpha. Each of their pixels
+// stays a sharp square. Where its edge lies within a pixel on screen, that one gets a share of it.
+static float4 cut_out(texture2d<float> atlas, float2 at, float2 texel) {
     float2 low = at - texel * 0.5, high = at + texel * 0.5;
-    // Several, if a pixel of the font is smaller than one on screen.
+    // Several, if those in the atlas are smaller than those on screen.
     int2 first = int2(floor(low)), last = int2(ceil(high)) - 1;
-    float sum = 0.0;
+    float4 sum = 0.0;
     for (int y = first.y; y <= last.y; ++y) {
         for (int x = first.x; x <= last.x; ++x) {
             float2 corner = float2(x, y);
             float2 share = saturate((min(high, corner + 1.0) - max(low, corner)) / texel);
-            sum += atlas.read(uint2(max(int2(x, y), 0))).r * share.x * share.y;
+            float4 color = atlas.read(uint2(max(int2(x, y), 0)));
+            sum += float4(color.rgb * color.a, color.a) * share.x * share.y;
         }
     }
     return saturate(sum);
@@ -79,10 +80,8 @@ static bool covers(float2 at, float2 half_size, float radius, float block) {
 fragment float4 quad_fragment(Corner in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
     float2 at = in.position.xy;
     if (any(at < in.clip.xy) || any(at > in.clip.zw)) discard_fragment();
-    if (in.is_glyph) {
-        float alpha = in.color.a * letter(atlas, in.atlas, in.texel);
-        return float4(in.color.rgb * alpha, alpha);
-    }
+    if (!in.is_shape)
+        return cut_out(atlas, in.atlas, in.texel) * float4(in.color.rgb, 1.0) * in.color.a;
     float radius = in.shape.x, outline = in.shape.y, block = in.shape.z, bevel = in.shape.w;
     if (!covers(in.local, in.half_size, radius, block)) discard_fragment();
 

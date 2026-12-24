@@ -1,6 +1,48 @@
+use brick_core::png::Image;
 use brick_gpu::{Commands, Device};
 use brick_sys::AutoreleasePool;
 use brick_ui::{Align, Fill, Input, Picture, Rect, Slider, Style, Ui, theme};
+
+/// A white square, stripes side by side, and a large picture whose left half is see-through red.
+const WHITE: Picture = Picture(0);
+const STRIPES: Picture = Picture(1);
+const LARGE: Picture = Picture(2);
+
+fn pictures() -> [Image; 3] {
+    let stripe = |i: usize| {
+        if (i % 9).is_multiple_of(2) {
+            [250, 250, 250, 255]
+        } else {
+            [40, 40, 40, 255]
+        }
+    };
+    let half = |i: usize| {
+        if i % 32 < 16 {
+            [255, 0, 0, 128]
+        } else {
+            [255; 4]
+        }
+    };
+    [
+        Image {
+            width: 9,
+            pixels: vec![[255; 4]; 81],
+        },
+        Image {
+            width: 9,
+            pixels: (0..81).map(stripe).collect(),
+        },
+        Image {
+            width: 32,
+            pixels: (0..32 * 32).map(half).collect(),
+        },
+    ]
+}
+
+fn new_ui() -> Ui {
+    let device = Device::system_default().expect("no Metal device");
+    Ui::new(&device, &pictures()).unwrap()
+}
 
 const AREA: Rect = Rect::new(0.0, 0.0, 400.0, 400.0);
 /// The first control lies below the title, the second one row further down.
@@ -38,7 +80,7 @@ fn press(x: f32, row: usize) -> Input {
 /// Shows the test panel once for every input.
 fn play(inputs: &[Input]) -> Values {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut values = START;
     for input in inputs {
         ui.begin(*input, 1.0, 0.01);
@@ -117,7 +159,7 @@ fn the_keyboard_reaches_everything() {
 fn draw(size: (usize, usize), scale: f32, paint: impl FnOnce(&mut Ui)) -> Vec<u8> {
     let _pool = AutoreleasePool::new();
     let device = Device::system_default().expect("no Metal device");
-    let mut ui = Ui::new(&device).unwrap();
+    let mut ui = Ui::new(&device, &pictures()).unwrap();
     ui.begin(Input::default(), scale, 0.0);
     paint(&mut ui);
     let image = device.new_readable_texture(size.0, size.1);
@@ -201,7 +243,7 @@ fn knobs_stay_put_when_grabbed_and_at_the_ends() {
 #[test]
 fn scrolling_stops_at_the_ends_without_jumping() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut switches = [false; 30];
     let mut frame = |scroll: f32, pressed: bool| {
         let input = Input {
@@ -239,7 +281,7 @@ fn scrolling_stops_at_the_ends_without_jumping() {
 #[test]
 fn buttons_report_which_one_was_clicked() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut show = |input| {
         let mut clicked = None;
         ui.begin(input, 1.0, 0.1);
@@ -256,7 +298,7 @@ fn buttons_report_which_one_was_clicked() {
 #[test]
 fn lists_and_pictures_report_what_was_clicked() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut chosen = 0;
     let mut show = |input| {
         let mut clicked = None;
@@ -269,9 +311,7 @@ fn lists_and_pictures_report_what_was_clicked() {
                     clicked = Some(i);
                 }
             }
-            ui.pictures((5, 4), &mut chosen, |_, _, place| {
-                assert!(place.width > 10.0);
-            });
+            ui.pictures(&[WHITE; 5], 4, &mut chosen);
         });
         (clicked, chosen)
     };
@@ -296,7 +336,7 @@ fn lists_and_pictures_report_what_was_clicked() {
 #[test]
 fn fields_are_clicked_but_keep_their_text() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut show = |input| {
         let mut clicked = false;
         ui.begin(input, 1.0, 0.1);
@@ -362,13 +402,13 @@ fn text_is_shortened_to_the_room_there_is() {
 #[test]
 fn tabs_with_pictures_are_chosen_with_the_mouse_and_the_keyboard() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut chosen = 0;
     let mut show = |ui: &mut Ui, input: Input| {
         ui.begin(input, 1.0, 0.01);
         ui.panel("Title", "", AREA, |ui| {
-            let picture = Picture(["wwwwwwwww"; 9]);
-            ui.picture_tabs(&["A", "B", "C", "D"], &[picture; 4], &mut chosen);
+            let pages = ["A", "B", "C", "D"].map(|name| (name, WHITE));
+            ui.picture_tabs(&pages, &mut chosen);
         });
         chosen
     };
@@ -389,7 +429,6 @@ fn tabs_with_pictures_are_chosen_with_the_mouse_and_the_keyboard() {
 
 #[test]
 fn pixels_of_pictures_are_equal_without_gaps_at_any_size_and_place() {
-    const STRIPES: Picture = Picture(["wkwkwkwkw"; 9]);
     let size = (160, 160);
     for tenths in 8..=40 {
         let scale = tenths as f32 / 10.0;
@@ -398,7 +437,7 @@ fn pixels_of_pictures_are_equal_without_gaps_at_any_size_and_place() {
             for width in [18.0, 22.5, 27.0] {
                 let pixels = draw(size, scale, |ui| {
                     let area = Rect::new(start, start, width, width);
-                    STRIPES.draw(&mut ui.painter, area, 1.0);
+                    ui.painter.picture(STRIPES, area, 1.0);
                 });
                 let what = format!("scale {scale}, start {start}, width {width}");
                 let middle = ((start + width * 0.5) * scale) as usize;
@@ -421,15 +460,52 @@ fn pixels_of_pictures_are_equal_without_gaps_at_any_size_and_place() {
 }
 
 #[test]
+fn pictures_can_be_large_and_see_through() {
+    // Half as many pixels on screen as in the picture, and as many.
+    for side in [16, 32] {
+        let size = (48, 48);
+        let pixels = draw(size, 1.0, |ui| {
+            let area = Rect::new(4.0, 4.0, side as f32, side as f32);
+            ui.painter.picture(LARGE, area, 1.0);
+        });
+        for (i, pixel) in pixels.iter().enumerate() {
+            let (x, y) = (i % size.0, i / size.0);
+            let is_inside = [x, y].iter().all(|c| (4..4 + side).contains(c));
+            let expected = match () {
+                () if !is_inside => 0,
+                () if x < 4 + side / 2 => 128,
+                () => 255,
+            };
+            assert_eq!(*pixel, expected, "{x}, {y} at {side}");
+        }
+    }
+}
+
+#[test]
+fn large_pictures_stay_in_their_place() {
+    for width in 12..=64 {
+        let size = (80, 80);
+        let pixels = draw(size, 1.0, |ui| {
+            let area = Rect::new(4.0, 4.0, width as f32, width as f32);
+            ui.painter.picture(LARGE, area, 1.0);
+        });
+        let middle = 4 + width / 2;
+        let row = &pixels[middle * size.0..(middle + 1) * size.0];
+        let share = row.iter().filter(|p| **p > 0).count() as f32 / width as f32;
+        assert!((0.6..1.3).contains(&share), "{width}: {share}");
+    }
+}
+
+#[test]
 fn choices_with_pictures_are_changed_by_clicks_on_them_and_reset() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut chosen = 0;
     let mut show = |input: Input| {
         ui.begin(input, 1.0, 0.01);
         ui.panel("Title", "", AREA, |ui| {
-            let picture = Picture(["wwwwwwwww"; 9]);
-            ui.picture_choice("View", &["A", "B", "C", "D"], &[picture; 4], &mut chosen, 1);
+            let options = ["A", "B", "C", "D"].map(|name| (name, WHITE));
+            ui.picture_choice("View", &options, &mut chosen, 1);
         });
         chosen
     };

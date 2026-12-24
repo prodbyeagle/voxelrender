@@ -1,6 +1,7 @@
 //! The map that M opens: how it is moved and turned, the waypoints on it, and what is written
 //! around it. `brick-map` draws the land.
 
+use crate::icons;
 use crate::input::{BACKSPACE, Input, key};
 use crate::waypoints::{self, ICONS, LONGEST_NAME, Waypoint, Waypoints};
 use brick_core::{Vec3, error, math::vec3};
@@ -8,7 +9,7 @@ use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
 use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Picture, Rect, Style, Ui, theme};
+use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
 use std::f32::consts::{PI, TAU};
 use std::fs;
 use std::path::PathBuf;
@@ -57,7 +58,7 @@ const DIVE: f32 = 0.85;
 const FALL: f32 = 0.45;
 
 /// Sizes on the map as a share of the width of the land, so that they stay the same on screen.
-const ICON_PIXEL: f64 = 0.0041;
+const ICON_SIDE: f64 = 0.0369;
 const ICON_HEIGHT: f64 = 0.058;
 const ARROW_PIXEL: f64 = 0.0062;
 const TRAIL_GAP: f64 = 0.011;
@@ -949,7 +950,9 @@ impl MapScreen {
                 () if is_target => 1.12,
                 () => 1.0,
             };
-            let size = width * ICON_PIXEL * grow * f64::from(self.grown());
+            let image = icons::image(icon.picture);
+            let side = image.width as f64;
+            let size = width * ICON_SIDE / side * grow * f64::from(self.grown());
             let y = ground + width * (ICON_HEIGHT + f64::from(fall) + float);
             // Faces the eye, and sways a little. The chosen one does so more.
             let sway = if is_marked {
@@ -959,9 +962,14 @@ impl MapScreen {
             };
             let yaw = self.view.yaw + sway;
             let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
-            let middle = (Picture::SIZE as f64 - 1.0) * 0.5;
+            let middle = (side - 1.0) * 0.5;
             let half = size as f32 * 0.5;
-            for ([column, row], color) in icon.pixels() {
+            for (i, [r, g, b, alpha]) in image.pixels.iter().enumerate() {
+                if *alpha < 128 {
+                    continue;
+                }
+                let (column, row) = (i % image.width, i / image.width);
+                let color = [*r, *g, *b].map(|c| f32::from(c) / 255.0);
                 let aside = (column as f64 - middle) * size;
                 models.blocks.push(Block {
                     at: [
@@ -1340,7 +1348,7 @@ impl MapScreen {
                     let detail = describe_distance(away);
                     let is_target = points.target_index() == Some(i);
                     let (picture, clicked) = ui.item(&point.name, &detail, is_target);
-                    ICONS[point.icon].draw(&mut ui.painter, picture, 1.0);
+                    ui.painter.picture(ICONS[point.icon].picture, picture, 1.0);
                     if clicked {
                         chosen = Some(i);
                     }
@@ -1367,9 +1375,7 @@ impl MapScreen {
         ui.panel("Wegpunkt", &away, area, |ui| {
             clicked_name = ui.field(&point.name, is_naming);
             ui.space(4.0);
-            ui.pictures((ICONS.len(), 6), &mut icon, |painter, i, place| {
-                ICONS[i].draw(painter, place, 1.0);
-            });
+            ui.pictures(&ICONS.map(|icon| icon.picture), 6, &mut icon);
             ui.space(6.0);
             wants_walk = ui.button(if is_target {
                 "Ziel aufheben"

@@ -1,8 +1,9 @@
 //! Places that the player marked, for every world, and the pictures that stand for them.
 
+use crate::icons;
 use brick_core::error;
 use brick_gen::{Terrain, WaterKind};
-use brick_ui::{Painter, Picture, Rect};
+use brick_ui::Picture;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
@@ -16,7 +17,7 @@ pub const LONGEST_NAME: usize = 24;
 pub struct Icon {
     /// In the file.
     pub key: &'static str,
-    picture: Picture,
+    pub picture: Picture,
     /// What shines at its place, as on screen (sRGB).
     pub color: [f32; 3],
 }
@@ -28,201 +29,68 @@ const HARBOR: usize = 9;
 const MUSHROOM: usize = 10;
 const FLOWER: usize = 11;
 
-#[rustfmt::skip]
 pub const ICONS: [Icon; 12] = [
     Icon {
         key: "fahne",
-        picture: Picture([
-            ".nrr.....",
-            ".nrrrr...",
-            ".nrrrrrr.",
-            ".nrrrrrr.",
-            ".nrrrr...",
-            ".nrr.....",
-            ".n.......",
-            ".n.......",
-            ".n.......",
-        ]),
+        picture: icons::FLAG,
         color: [0.96, 0.33, 0.33],
     },
     Icon {
         key: "haus",
-        picture: Picture([
-            "....r....",
-            "...rrr...",
-            "..rrrrr..",
-            ".rrrrrrr.",
-            "rrrrrrrrr",
-            ".wwwwwww.",
-            ".wbbwnnw.",
-            ".wbbwnnw.",
-            ".wwwwnnw.",
-        ]),
+        picture: icons::HOUSE,
         color: [1.00, 0.62, 0.42],
     },
     Icon {
         key: "stern",
-        picture: Picture([
-            "....y....",
-            "....y....",
-            "...yyy...",
-            "yyywyyyyy",
-            ".yyyyyyy.",
-            "..yyyyy..",
-            "..yyyyy..",
-            ".yyy.yyy.",
-            ".y.....y.",
-        ]),
+        picture: icons::STAR,
         color: [1.00, 0.82, 0.28],
     },
     Icon {
         key: "herz",
-        picture: Picture([
-            ".........",
-            ".pp...pp.",
-            "pwpp.pppp",
-            "pwppppppp",
-            "ppppppppp",
-            ".ppppppp.",
-            "..ppppp..",
-            "...ppp...",
-            "....p....",
-        ]),
+        picture: icons::HEART,
         color: [1.00, 0.42, 0.66],
     },
     Icon {
         key: "schatz",
-        picture: Picture([
-            ".........",
-            "..cwccc..",
-            ".cwccccc.",
-            "cwccccccb",
-            ".cccccbb.",
-            "..cccbb..",
-            "...cbb...",
-            "....b....",
-            ".........",
-        ]),
+        picture: icons::GEM,
         color: [0.36, 0.88, 0.98],
     },
     Icon {
         key: "gefahr",
-        picture: Picture([
-            "..wwwww..",
-            ".wwwwwww.",
-            "wwwwwwwww",
-            "wkkwwwkkw",
-            "wkkwwwkkw",
-            "wwwwkwwww",
-            ".wwwwwww.",
-            "..w.w.w..",
-            "..w.w.w..",
-        ]),
+        picture: icons::SKULL,
         color: [0.90, 0.92, 0.98],
     },
     Icon {
         key: "lager",
-        picture: Picture([
-            "....o....",
-            "...oo....",
-            "...ooo.o.",
-            "..ooyoo..",
-            ".ooyyyoo.",
-            ".oyywyyo.",
-            ".oywwwyo.",
-            "..oywyo..",
-            "nnnnnnnnn",
-        ]),
+        picture: icons::CAMPFIRE,
         color: [1.00, 0.56, 0.20],
     },
     Icon {
         key: "wald",
-        picture: Picture([
-            "...ggg...",
-            "..ggggg..",
-            ".gggGggg.",
-            ".gGggggg.",
-            ".ggggGgg.",
-            "..ggggg..",
-            "....n....",
-            "....n....",
-            "...nnn...",
-        ]),
+        picture: icons::ROUND_TREE,
         color: [0.45, 0.86, 0.38],
     },
     Icon {
         key: "gipfel",
-        picture: Picture([
-            ".........",
-            "....w....",
-            "...www...",
-            "...wsw...",
-            "..ssssw..",
-            "..sssss..",
-            ".sssssssS",
-            ".ssssssSS",
-            "ssssssSSS",
-        ]),
+        picture: icons::PEAK,
         color: [0.74, 0.80, 0.96],
     },
     Icon {
         key: "hafen",
-        picture: Picture([
-            "....c....",
-            "...c.c...",
-            "....c....",
-            "..ccccc..",
-            "....c....",
-            "c...c...c",
-            "cc..c..cc",
-            ".ccccccc.",
-            "...ccc...",
-        ]),
+        picture: icons::ANCHOR,
         color: [0.35, 0.66, 1.00],
     },
     Icon {
         key: "pilz",
-        picture: Picture([
-            "..rrrrr..",
-            ".rwwrrrr.",
-            "rrwwrrwwr",
-            "rrrrrrwwr",
-            "rrrrrrrrr",
-            "...www...",
-            "...www...",
-            "...www...",
-            "..wwwww..",
-        ]),
+        picture: icons::TOADSTOOL,
         color: [0.98, 0.34, 0.42],
     },
     Icon {
         key: "blume",
-        picture: Picture([
-            "...pp....",
-            ".pppppp..",
-            ".ppyypp..",
-            ".ppyypp..",
-            ".pppppp..",
-            "...pp....",
-            "....g.g..",
-            "....ggg..",
-            "....g....",
-        ]),
+        picture: icons::BLOSSOM,
         color: [1.00, 0.55, 0.80],
     },
 ];
-
-impl Icon {
-    /// See [`Picture::pixels`].
-    pub fn pixels(&self) -> impl Iterator<Item = ([usize; 2], [f32; 3])> {
-        self.picture.pixels()
-    }
-
-    /// Draws it into a square.
-    pub fn draw(&self, painter: &mut Painter, area: Rect, opacity: f32) {
-        self.picture.draw(painter, area, opacity);
-    }
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waypoint {
@@ -538,10 +406,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pictures_are_valid() {
-        for icon in &ICONS {
-            assert!(icon.picture.is_valid(), "{}", icon.key);
-        }
+    fn numbers_of_icons_fit() {
         assert_eq!(ICONS[HARBOR].key, "hafen");
     }
 

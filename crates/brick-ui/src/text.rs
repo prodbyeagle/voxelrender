@@ -1,8 +1,9 @@
-//! Text in a pixel font of our own, drawn in `font.txt`. Every pixel of the font is one byte in a
-//! small texture, the atlas. The shader makes them as large as they should be, so that one atlas
-//! serves all sizes and scales.
+//! Text in a pixel font of our own, drawn in `font.txt`. Every pixel of the font is one in the
+//! atlas. The shader makes them as large as they should be, so that one atlas serves all sizes and
+//! scales.
 
-use brick_gpu::{Device, Texture};
+use crate::atlas::{Atlas, MARGIN};
+use brick_core::png::Image;
 use std::collections::HashMap;
 
 const FONT: &str = include_str!("font.txt");
@@ -15,7 +16,6 @@ const ROWS: usize = ABOVE + CAPITAL + BELOW;
 /// Between letters, in pixels of the font.
 const GAP: usize = 1;
 const SPACE: usize = 3;
-const ATLAS_WIDTH: usize = 256;
 
 /// Accents, and the letters that they go on. Those in the second list are the results.
 const ACCENTS: [(&[&str], &str, &str); 6] = [
@@ -51,21 +51,18 @@ impl Style {
     }
 }
 
-/// Where a character is in the atlas, and how far the next one is away. In pixels of the font.
+/// Where a character is in the atlas, with the margin around it, and how far the next one is away.
+/// In pixels of the font.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Glyph {
     pub atlas: [f32; 4],
     pub advance: f32,
 }
 
-/// Empty pixels of the font around every character in the atlas. Edges can lie within a pixel on
-/// screen, which then needs something of what is next to the character.
-pub(crate) const MARGIN: usize = 1;
 /// From the top of a character's place in the atlas to the baseline.
 pub(crate) const BASELINE: f32 = (MARGIN + ABOVE + CAPITAL) as f32;
 
 pub(crate) struct Font {
-    pub atlas: Texture,
     glyphs: HashMap<char, Glyph>,
 }
 
@@ -73,29 +70,25 @@ pub(crate) struct Font {
 type Drawing = Vec<Vec<bool>>;
 
 impl Font {
-    pub fn new(device: &Device) -> Self {
-        let drawings = draw_all();
-        let (mut glyphs, mut pixels) = (HashMap::new(), Vec::new());
-        let height = ROWS + 2 * MARGIN;
-        let (mut x, mut y) = (ATLAS_WIDTH, 0);
-        for (character, rows) in drawings {
-            let width = rows[0].len() + 2 * MARGIN;
-            if x + width > ATLAS_WIDTH {
-                y = pixels.len() / ATLAS_WIDTH;
-                x = 0;
-                pixels.resize(pixels.len() + ATLAS_WIDTH * height, 0);
-            }
-            for (row, line) in rows.iter().enumerate() {
-                for (column, _) in line.iter().enumerate().filter(|(_, on)| **on) {
-                    pixels[(y + MARGIN + row) * ATLAS_WIDTH + x + MARGIN + column] = 255;
-                }
-            }
+    pub fn new(atlas: &mut Atlas) -> Self {
+        let mut glyphs = HashMap::new();
+        for (character, rows) in draw_all() {
+            let pixel = |on: &bool| if *on { [255; 4] } else { [0; 4] };
+            let [x, y, width, height] = atlas.add(&Image {
+                width: rows[0].len(),
+                pixels: rows.iter().flatten().map(pixel).collect(),
+            });
+            let around = [
+                x - MARGIN,
+                y - MARGIN,
+                width + 2 * MARGIN,
+                height + 2 * MARGIN,
+            ];
             let glyph = Glyph {
-                atlas: [x, y, width, height].map(|v| v as f32),
-                advance: (rows[0].len() + GAP) as f32,
+                atlas: around.map(|v| v as f32),
+                advance: (width + GAP) as f32,
             };
             glyphs.insert(character, glyph);
-            x += width;
         }
         let space = Glyph {
             advance: SPACE as f32,
@@ -103,10 +96,7 @@ impl Font {
         };
         glyphs.insert(' ', space);
         glyphs.insert('\u{A0}', space);
-        Self {
-            atlas: device.new_mask(ATLAS_WIDTH, &pixels),
-            glyphs,
-        }
+        Self { glyphs }
     }
 
     /// Calls `place` with every character and where it starts. Returns the width without the gap
