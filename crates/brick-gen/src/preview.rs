@@ -8,7 +8,7 @@
 //! `PREVIEW_CENTER` the middle of the maps, in meters, like `1200,-300`. Maps are drawn with light
 //! from the north west. The view looks at the highest place on the widest map.
 
-use crate::{Terrain, WorldSettings, biome::DEFAULT_BIOMES, parse_biomes};
+use crate::{Terrain, WorldSettings, included};
 use brick_world::Scale;
 use std::path::PathBuf;
 
@@ -219,8 +219,8 @@ fn view(terrain: &Terrain, name: &str, eye: [f32; 3], yaw: f32) {
 #[test]
 #[ignore]
 fn preview() {
-    let biomes = parse_biomes(DEFAULT_BIOMES).expect("the included biomes are valid");
-    let terrain = Terrain::new(settings(), biomes);
+    let (biomes, trees) = included();
+    let terrain = Terrain::new(settings(), biomes, &trees);
     let voxel = terrain.settings().scale.meters();
     let height = |[x, z]: [f32; 2]| terrain.height((x / voxel) as i32, (z / voxel) as i32) as f32;
     let middle = match std::env::var("PREVIEW_CENTER") {
@@ -347,8 +347,8 @@ fn biome_map(terrain: &Terrain, name: &str, middle: [f32; 2], side: usize, spaci
 #[test]
 #[ignore]
 fn biome_maps() {
-    let biomes = parse_biomes(DEFAULT_BIOMES).expect("the included biomes are valid");
-    let terrain = Terrain::new(settings(), biomes);
+    let (biomes, trees) = included();
+    let terrain = Terrain::new(settings(), biomes, &trees);
     let middle = match std::env::var("PREVIEW_CENTER") {
         Ok(text) => {
             let numbers: Vec<f32> = text.split(',').map(|n| n.trim().parse().unwrap()).collect();
@@ -358,4 +358,33 @@ fn biome_maps() {
     };
     println!("{}", biome_map(&terrain, "biomes_wide", middle, 1024, 30.0));
     println!("{}", biome_map(&terrain, "biomes_near", middle, 1024, 6.0));
+}
+
+/// Which trees stand around the closest spot in every biome.
+#[test]
+#[ignore]
+fn census() {
+    let (biomes, trees) = included();
+    let terrain = Terrain::new(settings(), biomes, &trees);
+    let voxel = terrain.settings().scale.meters();
+    for (i, biome) in terrain.biomes().iter().enumerate() {
+        let Some(at) = terrain.find_spot([0, 0], Some(i)) else {
+            println!("{}: no place", biome.name);
+            continue;
+        };
+        let count = |found: Vec<(usize, [i32; 3])>| {
+            let all = found.len();
+            let kinds = trees.iter().enumerate().filter_map(|(kind, tree)| {
+                let mut of_kind = found.iter().filter(|(k, _)| *k == kind);
+                let example = of_kind.next()?.1;
+                Some(format!("{} {} {example:?}", tree.name, of_kind.count() + 1))
+            });
+            format!("{all}: {}", kinds.collect::<Vec<_>>().join(", "))
+        };
+        let [near, shrubs] = terrain.census(at, (120.0 / voxel) as i32).map(count);
+        println!(
+            "{} at {at:?}\n  trees {near}\n  shrubs {shrubs}",
+            biome.name
+        );
+    }
 }

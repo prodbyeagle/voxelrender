@@ -1,7 +1,8 @@
 //! What lies around the listener, further than the eye can see: asks the generator, so that the
 //! beach behind the forest can be heard before it is loaded.
 
-use brick_gen::{Terrain, TreeKind, WaterKind};
+use brick_gen::{Terrain, WaterKind};
+use brick_trees::Rustle;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
@@ -103,12 +104,14 @@ impl Survey {
                 Some(WaterKind::Lake) => {}
                 None => {
                     let biome = &terrain.biomes()[site.biome];
-                    let needles = biome.kinds.contains(&TreeKind::Pine);
-                    let leaves = [TreeKind::Round, TreeKind::Tall, TreeKind::Umbrella];
-                    if needles {
-                        add(Kind::Needles, site.trees);
-                    } else if biome.kinds.iter().any(|kind| leaves.contains(kind)) {
-                        add(Kind::Leaves, site.trees);
+                    for (kind, sound) in [
+                        (Kind::Needles, Rustle::Needles),
+                        (Kind::Leaves, Rustle::Leaves),
+                    ] {
+                        let share = terrain.rustling(site.biome, sound);
+                        if share > 0.0 {
+                            add(kind, site.trees * share);
+                        }
                     }
                     if biome.dunes > 0.0 {
                         add(Kind::Sand, biome.dunes.min(1.0));

@@ -1,19 +1,19 @@
-# Vegetation: a plan for dense, natural forests
+# Vegetation: dense, natural forests
 
-*As of 2026-12-23, for [issue #23](https://github.com/prodbyeagle/voxelrender/issues/23). A plan: nothing in here is built yet. Numbers marked with ~ are estimates, all others are measured or read from the code.*
+*As of 2026-12-24, for [issue #23](https://github.com/prodbyeagle/voxelrender/issues/23). Trees, bushes and where they grow are built (steps 2 to 4 and 6). What is left is in section 7.*
 
-**In short:** trees become models that are made once, like plants already are, instead of formulas that are worked out for every voxel. They are first stamped into the rings as they are today, so light, shadows and fallback keep working. Only if wind or density asks for it are trees nearby drawn as instances.
+**In short:** trees are models that are grown once, like plants already are, instead of formulas that are worked out for every voxel. They are stamped into the rings, so light, shadows and fallback work as before. Only if wind asks for it are trees nearby drawn as instances.
 
-## 1. What there is, and why it does not look like a forest
+## 1. How it was, and why it did not look like a forest
 
-- **A tree is a formula** (`trees.rs`): a cylinder for the trunk, and an ellipsoid or a cone with noise for the crown. No branches, so all trees of a kind look alike from below, which is where a player of half a meter stands.
-- **There is one layer.** One tree at most in each square of 4.8 m, all grown up. Nothing stands between grass of 20 cm and trees of 4 m: no saplings, no bushes.
-- **Species are mixed evenly.** Chance picks one for each tree. Real forests have groups of a kind, old and young parts, and an edge with bushes.
-- **It is expensive.** Every voxel near a tree asks the formula, with 3D noise. Ring 5, where trees are one to three voxels wide, takes 389 ms to build. Ring 6, without trees, takes 173.
-- **Every ring makes up its own tree.** Coarse voxels ask the formula at one point in their middle, and noise and holes are left out from ring 2 on. That is why trees look see-through while they change (#8).
-- **They end at 1.5 km,** see `world.md`, section 3.
+- **A tree was a formula:** a cylinder for the trunk, and an ellipsoid or a cone with noise for the crown. No branches, so all trees of a kind looked alike from below, which is where a player of half a meter stands.
+- **There was one layer.** Nothing stood between grass of 20 cm and trees of 4 m: no saplings, no bushes.
+- **Species were mixed evenly.** Chance picked one for each tree. Real forests have groups of a kind, old and young parts, and an edge with bushes.
+- **It was expensive.** Every voxel near a tree asked the formula, with 3D noise.
+- **Every ring made up its own tree.** Coarse voxels asked the formula at one point in their middle.
+- **They end at 1.5 km,** see `world.md`, section 3. That is still so.
 
-Plants close to the ground are fine: 29 kinds, stored once, placed by a number made from the place, drawn as rectangles. They cost 0.8 ms in a forest. That approach is the model for trees.
+Plants close to the ground are fine: 29 kinds, stored once, placed by a number made from the place, drawn as rectangles. That approach was the model for trees.
 
 ## 2. What it should look like
 
@@ -38,15 +38,20 @@ To be set up before any code, as views in `brick-bench`, each with an image of t
 | Sprinting from the meadow into the forest | Changes between levels, streaming (`--flights`) |
 | Taiga at night with fog | The mood |
 
-## 3. How trees are stored
+## 3. How trees are made and stored
 
-**A library of models,** made at the start like the one of `brick-plants`, in a crate of its own: `brick-trees`. It knows nothing about the land, and the land only asks it "which tree stands here".
+**A library of models** in a crate of its own, `brick-trees`. It knows nothing about the land. The generator decides which tree stands where, and copies its voxels.
 
-- **Made by growing, not by formula:** a trunk that bends, branches that split and get thinner, clumps of leaves at their ends. Each kind is a short list of numbers, in `assets/trees.cfg`, that the running game picks up like biomes.
-- **~8 variants for each kind and size** (sapling, young, old), each turned four ways. With 10 kinds, that is ~240 models that show up in ~960 ways.
-- **As bricks of 8³ voxels** in the format the world has. A tree of 4 × 5 × 4 m fills ~150 bricks, 50 KB. All models with their coarser versions: **~15 MB.**
-- **Coarser versions are made from the finer ones,** not from a formula. A coarse voxel is filled when enough of its eight are, and that limit is chosen for each model so that it hides **as much sky as the finest one**. This is what keeps outlines the same and should fix #8. The last version is one voxel, for ring 6.
-- Bushes and saplings are small trees and need nothing of their own.
+- **Grown, not a formula** (`grow.rs`). Balls of leaves come first, each as far from the others as possible within the outline of the crown. Then every ball gets a branch from wherever it is shortest and still leads upwards. Branches that share a way become thicker. So crowns have gaps, trunks fork, and roots spread. Conifers, palms, mushrooms and cacti have ways of their own to grow.
+- **Each kind is a list of numbers** in `assets/trees.cfg`: height, width, how crooked, how ragged, how far leaves hang, and colors. The running game picks changes up. `like` takes over another kind, so an autumn maple is a few lines.
+- **8 models for each kind,** from the smallest to the largest, each turned four ways and mirrored: 64 looks. They are made when they are first needed, in 1 to 5 ms each, and 25 to 35 ms for a giant.
+- **Leaves have two tones.** The light one lies on top of the balls, where the sun is. The mix of materials costs nothing, as rectangles do not care about them.
+- **Bricks of 8³ voxels** with 4 bits each. All 37 kinds with all their levels take 28 MB, if every one of them is needed.
+- **Coarser versions are made from the finer ones** (`model.rs`). A coarse voxel is filled when enough of it was, and how much is enough is chosen for each model and level so that it **hides as much sky as the finest one**. A tree is one line of voxels thick at the trunk, however thin it is. Where voxels are wider than 1.25 m, crowns stand on the ground.
+- **Bushes and young trees are small trees** and need nothing of their own.
+- **Giant trees** are the same, only larger. They still are landmarks.
+
+Pictures without the game: `PREVIEW_OUT=folder cargo test --release -p brick-trees preview -- --ignored`.
 
 ## 4. How they get on the screen
 
@@ -56,9 +61,9 @@ To be set up before any code, as views in `brick-bench`, each with an image of t
 | B. Instances, drawn next to the rings | Wind, no memory for each tree | Rays do not see them. Needs its own culling, streaming, shadows and fallback |
 | C. Billboards far away | Cheap | Against the grid of voxels. Change of light and depth is visible |
 
-**Decision: A first, for all distances.** A dense forest already fits: with twice the trees, `--flights` keeps up at 30 m/s. Rings carry trees through the same fallback that was just repaired, and it can be compared picture by picture with today.
+**Decision: A first, for all distances.** Rings carry trees through the same fallback as everything else.
 
-**B only as a second step, for rings 0 and 1, and only for wind.** The rings then keep a tree for rays, as they do for plants, which also cast the shadow they have without wind. The instances take the same rectangles from the library. To be decided once A is there, by whether a still forest looks wrong next to moving grass.
+**B only as a second step, for rings 0 and 1, and only for wind.** The rings then keep a tree for rays, as they do for plants, which also cast the shadow they have without wind. The instances take the same rectangles from the library. To be decided by whether a still forest looks wrong next to moving grass.
 
 ### Levels of detail
 
@@ -70,63 +75,60 @@ They follow the rings, so there is nothing new to blend:
 | to 95 m | 15 cm | Branches, clumps of leaves | In full | Coarser |
 | to 189 m | 30 cm | Trunk and clumps | As clumps | Color of the ground |
 | to 756 m | 60 cm, 1.2 m | Outline | Color of the ground | – |
-| to 1.5 km | 2.4 m | Two or three voxels | – | – |
-| to 3 km | 4.8 m | One voxel on the ground (step 1 of `world.md`) | – | – |
+| to 1.5 km | 2.4 m | One to three voxels | – | – |
+| to 3 km | 4.8 m | Color of the ground. One voxel each is step 1 of `world.md` | – | – |
 | beyond | from 9.6 m | Color of the ground | – | – |
 
 ## 5. Where what grows
 
-Today, a density with clearings comes from one noise. New is a small set of maps, each worked out once per tree and not per voxel:
+`assets/biomes.cfg` says which kinds grow in a biome, each with its share: `kinds` for trees, `shrubs` for what stands between them, and `giant` for landmarks. Everything is worked out from the place alone, so any part of the world can be built on its own, in any order.
 
-1. **Age:** patches of ~40 m that are young, mixed or old. Old parts have few, large trees and little below them.
-2. **Openness:** from closed to clearing. It is what `tree_density` is now, and the **edge** of the forest follows from its slope: bushes and saplings where it falls off.
-3. **Site:** height above water, slope and moisture, which the land knows already. Birches and reeds by the water, pines on rock and high up, none on steep slopes.
-4. **Groups of a kind:** each kind has a noise of its own, and the highest wins. This makes groups instead of an even mixture.
-
-**Placing in layers,** from large to small. Each has a grid of its own, with a random place inside of each square, as today:
+1. **Openness:** clearings come from one noise, as before.
+2. **Groups of a kind:** one noise with waves of 30 m picks the kind, and chance only mixes them at the edges of groups. Shares come out as written.
+3. **Age:** another noise, with waves of 40 m, picks the size, so there are young and old parts.
+4. **Water:** kinds with `shore` only grow where the ground is low, like palms and some willows. Three times as many stand there.
 
 | Layer | Square | Asks |
 |---|---|---|
-| Large trees | 6 m | Age, openness, site |
-| Trees | 3 m | No large tree within its crown |
-| Saplings, bushes | 1.2 m | Light: openness, and how close the trees are |
-| Dead wood, stumps | 5 m | Age, near trees |
-| Plants | 0.4 m, as today | The same light, so ferns grow in the shade and flowers in clearings |
+| Giants | 14 m, with other landmarks | Biome |
+| Trees | 4.8 m, trunks at least 0.9 m apart | Openness, kind, age, water, slope |
+| Bushes, young trees | 2 m | Most at the edges of forests. None at trunks. Up to 189 m away |
+| Plants | 0.4 m | As before. Their own clusters |
 
-Everything is worked out from the place alone, by looking at neighboring squares of larger layers. So any part of the world can be built on its own, in any order, as rings need it.
+Bushes stop the player, as all leaves do. To count what grows around the closest spot of every biome: `cargo test --release -p brick-gen census -- --ignored --nocapture`.
 
-`assets/biomes.cfg` keeps deciding which kinds grow in a biome. `kinds` gets a share for each, like `flora` has.
+**Not built:** plants that ask for the same light as bushes, dead wood and stumps apart from the landmark, and slope and moisture for each kind.
 
-## 6. Budgets
+## 6. What it costs
 
-| | Today | Limit |
-|---|---|---|
-| Forest, GPU at 2560×1440 | See `PLAN.md` | No more than 7.2 ms, as for every view |
-| Trees' share of that | Less than 0.1 ms, standing in a forest (`trees=0` against `trees=1`) | 0.7 ms |
-| Ring 0, moved by a step | 50 ms | 50 ms |
-| Ring 5, from nothing | 389 ms | 250 ms. Copying models should be cheaper than formulas |
-| Bricks of all rings | 240 MB | 400 MB |
-| Room for rectangles in a ring | 21 %, and 29 % with twice the trees | 60 % |
-| `--flights`, dense forest | No holes | No holes |
+Measured on 2026-12-24, on an M5 at 2560×1440, against formulas.
 
-## 7. Steps
+| | Before | Now | Limit |
+|---|---|---|---|
+| Forest, GPU | 5.7 ms | 5.3 ms | 7.2 ms |
+| All views of `brick-bench` | | From 6.0 % faster to 0.4 % slower | 3 % slower |
+| Rectangles in ring 0, taiga | 4.5 million | 2.8 million | |
+| Ring 0 grown by a step, CPU | 450 ms | 390 ms | |
+| Very first ring, with models to make | 60 ms | 150 to 190 ms | |
+| Loading a world | 5.3 to 5.8 s | 5.5 to 5.7 s, on a busy Mac | |
+| `--flights`, dense forest: missing pixels in a million, mean and worst | No holes | 0.3, 30 | 50, 300 |
 
-Each ends with images of the scenes, before and after, and `brick-bench`.
+Crowns are closed inside, which is why they need fewer rectangles than before, even with bushes in between. One view of a river in the jungle takes 6 % longer (5.6 to 6.0 ms), as thick trunks no longer hide the water. Another jungle view takes as long as before.
 
-1. **Scenes and numbers.** The views from section 2, images of today, and what trees cost in each.
-2. **`brick-trees` with one kind,** the oak of the forest, and its coarser versions. A test compares how much sky each version hides. *Stop here if* the model does not look clearly better than the formula.
-3. **Stamping into rings** instead of `Tree::voxel`, for that kind, then for all. Kinds without a model keep the formula, so the world is never half empty. #8 should be gone.
-4. **Layers and maps** from section 5, forest and meadow first.
-5. **Ring 6** gets tree tops of one voxel.
-6. **All biomes.** Cherry trees, autumn, savanna, mushrooms. The taiga last, compared at night with today's.
-7. **Wind** in trees nearby (B), if still wanted. A budget is set then.
+Before on the left, now on the right:
+
+![Trees before and after](vegetation/before-after.jpg)
+
+## 7. What is left
+
+1. **Ring 6** gets tree tops of one voxel, see `world.md`.
+2. **Wind** in trees nearby (B), if still wanted. A budget is set then.
+3. **More on the ground:** stumps, dead wood, and plants that prefer shade or light.
 
 ## 8. What the owner of the world has to decide
 
-None of these block steps 1 and 2:
-
-- **How large are trees?** They are 4 to 5 m high for a player of 0.5 m, which is like 15 m for a person. Denser forests with larger trees feel larger, but hide more of the land.
-- **Do bushes stop the player?** Plants do not, trees do. Suggestion: they do not.
-- **How dense may it be?** Dense enough to lose one's way, or always with a view through.
+- **How large are trees?** Oaks are now 2.4 to 6.2 m high, spruces up to 8.6 m and jungle trees up to 10.5 m, for a player of 0.5 m. `height` and `width` in `assets/trees.cfg`.
+- **Do bushes stop the player?** They do now, like all leaves. They are small, and there is always a way around.
+- **How dense may it be?** `trees` and `shrubs` in `assets/biomes.cfg`.
 
 Animals are not part of this. What they will need, places to hide and paths between them, comes out of section 5 by itself.
