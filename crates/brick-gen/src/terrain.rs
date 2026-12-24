@@ -938,11 +938,20 @@ impl Terrain {
         }
         let height = |x, z| self.surface(&slow, x, z, 0.0).floor() as i32;
         let base = height(x, z);
-        let step = self.scale.size(8);
+        // Roots need ground that is not steep around the trunk, so that no tree stands on a wall
+        // or on the edge of a cliff. Eight places around the trunk are measured, at a distance
+        // that covers the roots, and each must stay under the steepness that rock starts at.
+        let reach = self.scale.size(24);
+        let limit = reach as f32 * self.steep * 0.8;
+        let gentle = [-1, 0, 1].into_iter().all(|dz| {
+            [-1, 0, 1].into_iter().all(|dx| {
+                (dx, dz) == (0, 0)
+                    || (height(x + dx * reach, z + dz * reach) - base).abs() as f32 <= limit
+            })
+        });
         let grows = base > SEA_LEVEL + 5
+            && gentle
             && self.climate(&slow, base as f32).temperature > -1.25
-            && (height(x + step, z) - base).abs() <= step
-            && (height(x, z + step) - base).abs() <= step
             && !self.carved(x, base - 4, z, base)
             && !self.is_at_landmark(x, z, landmark);
         let h = hash(self.seed ^ 0x71EE, cell_x, 1, cell_z);
