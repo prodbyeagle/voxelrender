@@ -99,7 +99,7 @@ Plants do not block the way.
 
 ### 3. Biomes and terrain: done, land rebuilt 2026-12-22
 
-Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Temperature comes first, as in Minecraft: it cuts the land into zones, and moisture only splits each zone. Where two biomes meet, they blend over a stretch of ground rather than a line, with ground, trees and flora mixed in patches. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both.
+Maps of temperature, moisture and magic choose one of 14 biomes: meadow, flower field, forest, cherry grove, autumn forest, swamp, jungle, taiga, mountains, snow, savanna, desert, magic forest and mushroom land. Temperature comes first, as in Minecraft: it cuts the land into zones, and moisture only splits each zone. Where two biomes meet, they blend over a stretch of ground rather than a line, with ground, trees and flora mixed in patches. Biomes whose climates lie too close together would only exist as such a mix: with four more biomes, there was no cherry grove left without the flower field in it. So the flower field moved to a warm, dry climate, blends got narrower, and a test looks for every biome in eight worlds. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both.
 
 **The player is half a meter tall**, so land in real sizes looks empty and far too large. Mountains are 140 m wide and 45 m high, hills 60 m wide, and biomes are several hundred meters across. The setting `land_size` scales all of it at once, heights included.
 
@@ -241,5 +241,6 @@ What else is not good enough yet, and ideas that are not planned, are in `docs/i
 - Clouds do not cast shadows yet.
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.
+- **Sunlight can stay where it was after the time of day jumps**, as with the buttons in the debug menu. In one of six forests, 12 % of the pixels were still lit by the sun 800 frames after a jump from noon to 17:30, although the same picture without the jump has them in shadow. To see it, use seed 1 in `outdoors` in `crates/brick-render/tests/oracle.rs`.
 - **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.
 - **Caves are off by default** (`caves = 0`). The slider stays; the cave view in the benchmark sets `caves=1`.

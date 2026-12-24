@@ -54,8 +54,10 @@ const CAVE_VOXELS: f32 = 0.4;
 const PLANT_VOXELS: f32 = 0.16;
 /// Water lilies grow where it is at most this deep.
 const LILY_DEPTH: i32 = 14;
-/// Where two biomes meet, they blend over this much of the climate distance (see `pick_biome`).
-const BLEND: f32 = 0.06;
+/// Where two biomes meet, they blend over this much of the climate distance (see `pick_biome`). The
+/// more biomes there are, the closer they lie together, and the less of each is left without
+/// others in it. With this, that is about a quarter of its land.
+const BLEND: f32 = 0.04;
 
 /// What can be changed about a world without touching code. Factors are 1 for normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -657,8 +659,13 @@ impl Terrain {
                     })
             })?,
         };
+        // The closest good spot may already lie in the next biome.
+        let is_inside = |x, z| {
+            let found = || self.pick_biome(&self.climate_at(x, z), self.dither(x, z)) as usize;
+            biome.is_none_or(|biome| found() == biome)
+        };
         ring_search(start, self.scale.size(24), 120, |x, z| {
-            self.is_good_spot(x, z)
+            self.is_good_spot(x, z) && is_inside(x, z)
         })
     }
 
@@ -1524,7 +1531,7 @@ mod tests {
 
     #[test]
     fn every_biome_can_be_found() {
-        for seed in [1, 2] {
+        for seed in 1..=8 {
             let terrain = Terrain::with_seed(seed);
             for (i, biome) in terrain.biomes().iter().enumerate() {
                 let spot = terrain.find_spot([0, 0], Some(i));
