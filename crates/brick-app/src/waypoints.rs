@@ -2,7 +2,7 @@
 
 use brick_core::error;
 use brick_gen::{Terrain, WaterKind};
-use brick_ui::{Color, Fill, Painter, Rect};
+use brick_ui::{Painter, Picture, Rect};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
@@ -12,14 +12,11 @@ const PATH: &str = "waypoints.cfg";
 /// Characters that a name may have.
 pub const LONGEST_NAME: usize = 24;
 
-/// Pixels along each side of a picture.
-pub const ICON_SIZE: usize = 9;
-
-/// A picture made of colored pixels, row by row from the top. Dots are empty.
+/// A picture that stands for a place.
 pub struct Icon {
     /// In the file.
     pub key: &'static str,
-    rows: [&'static str; ICON_SIZE],
+    picture: Picture,
     /// What shines at its place, as on screen (sRGB).
     pub color: [f32; 3],
 }
@@ -35,7 +32,7 @@ const FLOWER: usize = 11;
 pub const ICONS: [Icon; 12] = [
     Icon {
         key: "fahne",
-        rows: [
+        picture: Picture([
             ".nrr.....",
             ".nrrrr...",
             ".nrrrrrr.",
@@ -45,12 +42,12 @@ pub const ICONS: [Icon; 12] = [
             ".n.......",
             ".n.......",
             ".n.......",
-        ],
+        ]),
         color: [0.96, 0.33, 0.33],
     },
     Icon {
         key: "haus",
-        rows: [
+        picture: Picture([
             "....r....",
             "...rrr...",
             "..rrrrr..",
@@ -60,12 +57,12 @@ pub const ICONS: [Icon; 12] = [
             ".wbbwnnw.",
             ".wbbwnnw.",
             ".wwwwnnw.",
-        ],
+        ]),
         color: [1.00, 0.62, 0.42],
     },
     Icon {
         key: "stern",
-        rows: [
+        picture: Picture([
             "....y....",
             "....y....",
             "...yyy...",
@@ -75,12 +72,12 @@ pub const ICONS: [Icon; 12] = [
             "..yyyyy..",
             ".yyy.yyy.",
             ".y.....y.",
-        ],
+        ]),
         color: [1.00, 0.82, 0.28],
     },
     Icon {
         key: "herz",
-        rows: [
+        picture: Picture([
             ".........",
             ".pp...pp.",
             "pwpp.pppp",
@@ -90,12 +87,12 @@ pub const ICONS: [Icon; 12] = [
             "..ppppp..",
             "...ppp...",
             "....p....",
-        ],
+        ]),
         color: [1.00, 0.42, 0.66],
     },
     Icon {
         key: "schatz",
-        rows: [
+        picture: Picture([
             ".........",
             "..cwccc..",
             ".cwccccc.",
@@ -105,12 +102,12 @@ pub const ICONS: [Icon; 12] = [
             "...cbb...",
             "....b....",
             ".........",
-        ],
+        ]),
         color: [0.36, 0.88, 0.98],
     },
     Icon {
         key: "gefahr",
-        rows: [
+        picture: Picture([
             "..wwwww..",
             ".wwwwwww.",
             "wwwwwwwww",
@@ -120,12 +117,12 @@ pub const ICONS: [Icon; 12] = [
             ".wwwwwww.",
             "..w.w.w..",
             "..w.w.w..",
-        ],
+        ]),
         color: [0.90, 0.92, 0.98],
     },
     Icon {
         key: "lager",
-        rows: [
+        picture: Picture([
             "....o....",
             "...oo....",
             "...ooo.o.",
@@ -135,12 +132,12 @@ pub const ICONS: [Icon; 12] = [
             ".oywwwyo.",
             "..oywyo..",
             "nnnnnnnnn",
-        ],
+        ]),
         color: [1.00, 0.56, 0.20],
     },
     Icon {
         key: "wald",
-        rows: [
+        picture: Picture([
             "...ggg...",
             "..ggggg..",
             ".gggGggg.",
@@ -150,12 +147,12 @@ pub const ICONS: [Icon; 12] = [
             "....n....",
             "....n....",
             "...nnn...",
-        ],
+        ]),
         color: [0.45, 0.86, 0.38],
     },
     Icon {
         key: "gipfel",
-        rows: [
+        picture: Picture([
             ".........",
             "....w....",
             "...www...",
@@ -165,12 +162,12 @@ pub const ICONS: [Icon; 12] = [
             ".sssssssS",
             ".ssssssSS",
             "ssssssSSS",
-        ],
+        ]),
         color: [0.74, 0.80, 0.96],
     },
     Icon {
         key: "hafen",
-        rows: [
+        picture: Picture([
             "....c....",
             "...c.c...",
             "....c....",
@@ -180,12 +177,12 @@ pub const ICONS: [Icon; 12] = [
             "cc..c..cc",
             ".ccccccc.",
             "...ccc...",
-        ],
+        ]),
         color: [0.35, 0.66, 1.00],
     },
     Icon {
         key: "pilz",
-        rows: [
+        picture: Picture([
             "..rrrrr..",
             ".rwwrrrr.",
             "rrwwrrwwr",
@@ -195,12 +192,12 @@ pub const ICONS: [Icon; 12] = [
             "...www...",
             "...www...",
             "..wwwww..",
-        ],
+        ]),
         color: [0.98, 0.34, 0.42],
     },
     Icon {
         key: "blume",
-        rows: [
+        picture: Picture([
             "...pp....",
             ".pppppp..",
             ".ppyypp..",
@@ -210,57 +207,20 @@ pub const ICONS: [Icon; 12] = [
             "....g.g..",
             "....ggg..",
             "....g....",
-        ],
+        ]),
         color: [1.00, 0.55, 0.80],
     },
 ];
 
 impl Icon {
-    /// Column, row and color of all pixels, as on screen (sRGB).
+    /// See [`Picture::pixels`].
     pub fn pixels(&self) -> impl Iterator<Item = ([usize; 2], [f32; 3])> {
-        self.rows.iter().enumerate().flat_map(move |(row, line)| {
-            let pixels = line.bytes().enumerate();
-            pixels.filter_map(move |(column, letter)| {
-                let color = match letter {
-                    b'w' => [0.97, 0.96, 0.93],
-                    b'r' => [0.90, 0.25, 0.24],
-                    b'o' => [0.98, 0.50, 0.16],
-                    b'y' => [1.00, 0.80, 0.26],
-                    b'g' => [0.42, 0.76, 0.32],
-                    b'G' => [0.26, 0.58, 0.24],
-                    b'c' => [0.38, 0.84, 0.97],
-                    b'b' => [0.22, 0.50, 0.88],
-                    b'p' => [0.98, 0.48, 0.70],
-                    b'n' => [0.52, 0.36, 0.24],
-                    b's' => [0.60, 0.62, 0.68],
-                    b'S' => [0.44, 0.45, 0.52],
-                    b'k' => [0.14, 0.14, 0.18],
-                    _ => return None,
-                };
-                Some(([column, row], color))
-            })
-        })
+        self.picture.pixels()
     }
 
     /// Draws it into a square.
     pub fn draw(&self, painter: &mut Painter, area: Rect, opacity: f32) {
-        let size = area.width / ICON_SIZE as f32;
-        for ([column, row], [r, g, b]) in self.pixels() {
-            let pixel = Rect::new(
-                area.x + column as f32 * size,
-                area.y + row as f32 * size,
-                size,
-                size,
-            );
-            let color: Color = [r, g, b, opacity];
-            painter.rect(
-                pixel,
-                Fill {
-                    color,
-                    ..Fill::default()
-                },
-            );
-        }
+        self.picture.draw(painter, area, opacity);
     }
 }
 
@@ -578,15 +538,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pictures_are_square() {
-        for (i, icon) in ICONS.iter().enumerate() {
-            assert!(icon.rows.iter().all(|row| row.len() == ICON_SIZE), "{i}");
-            let letters: usize = icon
-                .rows
-                .iter()
-                .map(|row| row.bytes().filter(|b| *b != b'.').count())
-                .sum();
-            assert_eq!(icon.pixels().count(), letters, "{}", icon.key);
+    fn pictures_are_valid() {
+        for icon in &ICONS {
+            assert!(icon.picture.is_valid(), "{}", icon.key);
         }
         assert_eq!(ICONS[HARBOR].key, "hafen");
     }

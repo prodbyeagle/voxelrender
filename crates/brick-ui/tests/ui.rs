@@ -1,6 +1,6 @@
 use brick_gpu::{Commands, Device};
 use brick_sys::AutoreleasePool;
-use brick_ui::{Align, Fill, Input, Rect, Slider, Style, Ui, theme};
+use brick_ui::{Align, Fill, Input, Picture, Rect, Slider, Style, Ui, theme};
 
 const AREA: Rect = Rect::new(0.0, 0.0, 400.0, 400.0);
 /// The first control lies below the title, the second one row further down.
@@ -264,7 +264,7 @@ fn lists_and_pictures_report_what_was_clicked() {
         ui.panel("", "", AREA, |ui| {
             for i in 0..2 {
                 let (picture, is_clicked) = ui.item("Name", "5 m", false);
-                assert_eq!((picture.x, picture.width), (16.0, 22.0));
+                assert_eq!((picture.x, picture.width), (16.0, 18.0));
                 if is_clicked {
                     clicked = Some(i);
                 }
@@ -306,4 +306,163 @@ fn fields_are_clicked_but_keep_their_text() {
     assert!(!show(at(50.0, 0)));
     assert!(show(press(50.0, 0)));
     assert!(!show(press(50.0, 0)));
+}
+
+#[test]
+fn outlines_follow_the_steps_of_corners() {
+    let size = (40, 40);
+    let pixels = draw(size, 2.0, |ui| {
+        let fill = Fill {
+            color: [0.4, 0.0, 0.0, 1.0],
+            radius: 6.0,
+            border: [1.0; 4],
+            border_width: theme::BLOCK,
+            bevel: 0.0,
+        };
+        ui.painter.rect(Rect::new(0.0, 0.0, 20.0, 20.0), fill);
+    });
+    // From every side, the first thing that is there is the outline.
+    for line in 0..size.0 {
+        let row = (0..size.0).map(|x| pixels[line * size.0 + x]);
+        let column = (0..size.1).map(|y| pixels[y * size.0 + line]);
+        assert_eq!(row.clone().find(|p| *p > 0), Some(255), "row {line}");
+        assert_eq!(row.rev().find(|p| *p > 0), Some(255), "row {line}");
+        assert_eq!(column.clone().find(|p| *p > 0), Some(255), "column {line}");
+        assert_eq!(column.rev().find(|p| *p > 0), Some(255), "column {line}");
+    }
+    assert_eq!(pixels[0], 0, "the corner is not cut");
+}
+
+#[test]
+fn letters_do_not_bleed_into_each_other() {
+    // At this scale, pixels of the font end within pixels on screen.
+    let size = (60, 40);
+    let pixels = draw(size, 2.2, |ui| {
+        ui.painter
+            .text("l", [5.0, 9.0], Style::Body, Align::Left, [1.0; 4]);
+    });
+    let right = (0..size.0).rfind(|x| (0..size.1).any(|y| pixels[y * size.0 + x] > 0));
+    // It is two pixels of the font wide.
+    let end = (5.0 + 2.0 * Style::Body.pixel()) * 2.2;
+    assert!(right.is_some_and(|x| x as f32 <= end), "{right:?} {end}");
+}
+
+#[test]
+fn text_is_shortened_to_the_room_there_is() {
+    draw((1, 1), 1.0, |ui| {
+        let long = "Bewegungsunschärfe";
+        let width = ui.painter.measure(long, Style::Body);
+        assert_eq!(ui.painter.shorten(long, Style::Body, width), long);
+        let short = ui.painter.shorten(long, Style::Body, width * 0.5);
+        assert!(short.ends_with('…') && long.starts_with(short.trim_end_matches('…')));
+        assert!(ui.painter.measure(&short, Style::Body) <= width * 0.5);
+    });
+}
+
+#[test]
+fn tabs_with_pictures_are_chosen_with_the_mouse_and_the_keyboard() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut chosen = 0;
+    let mut show = |ui: &mut Ui, input: Input| {
+        ui.begin(input, 1.0, 0.01);
+        ui.panel("Title", "", AREA, |ui| {
+            let picture = Picture(["wwwwwwwww"; 9]);
+            ui.picture_tabs(&["A", "B", "C", "D"], &[picture; 4], &mut chosen);
+        });
+        chosen
+    };
+    // Each one takes a quarter of the width between the paddings.
+    assert_eq!(show(&mut ui, at(250.0, 0)), 0);
+    assert_eq!(show(&mut ui, press(250.0, 0)), 2);
+    let key = |move_focus, change| Input {
+        move_focus,
+        change,
+        ..at(-9.0, 0)
+    };
+    show(&mut ui, key(0, 0));
+    show(&mut ui, key(1, 0));
+    assert_eq!(show(&mut ui, key(0, 1)), 3);
+    assert_eq!(show(&mut ui, key(0, 1)), 3);
+    assert_eq!(show(&mut ui, key(0, -1)), 2);
+}
+
+#[test]
+fn pixels_of_pictures_are_equal_without_gaps_at_any_size_and_place() {
+    const STRIPES: Picture = Picture(["wkwkwkwkw"; 9]);
+    let size = (160, 160);
+    for tenths in 8..=40 {
+        let scale = tenths as f32 / 10.0;
+        // Starts that are on half a pixel are the hard ones.
+        for start in [3.3, 4.5 / scale, 5.0, 7.25, 8.5 / scale] {
+            for width in [18.0, 22.5, 27.0] {
+                let pixels = draw(size, scale, |ui| {
+                    let area = Rect::new(start, start, width, width);
+                    STRIPES.draw(&mut ui.painter, area, 1.0);
+                });
+                let what = format!("scale {scale}, start {start}, width {width}");
+                let middle = ((start + width * 0.5) * scale) as usize;
+                let row = &pixels[middle * size.0..(middle + 1) * size.0];
+                let runs: Vec<&[u8]> = row.chunk_by(|a, b| a == b).collect();
+                let runs: Vec<_> = runs.into_iter().filter(|run| run[0] > 0).collect();
+                assert_eq!(runs.len(), 9, "{what}");
+                assert!(runs.iter().all(|r| r.len() == runs[0].len()), "{what}");
+                let column: Vec<u8> = (0..size.1).map(|y| pixels[y * size.0 + middle]).collect();
+                let lit = column.iter().filter(|p| **p > 0).count();
+                assert_eq!(lit, 9 * runs[0].len(), "{what}");
+                let first = column.iter().position(|p| *p > 0).unwrap();
+                assert!(column[first..first + lit].iter().all(|p| *p > 0), "{what}");
+                // Never much smaller or larger than what was asked for.
+                let share = lit as f32 / (width * scale);
+                assert!((0.7..1.3).contains(&share), "{what}: {share}");
+            }
+        }
+    }
+}
+
+#[test]
+fn choices_with_pictures_are_changed_by_clicks_on_them_and_reset() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut chosen = 0;
+    let mut show = |input: Input| {
+        ui.begin(input, 1.0, 0.01);
+        ui.panel("Title", "", AREA, |ui| {
+            let picture = Picture(["wwwwwwwww"; 9]);
+            ui.picture_choice("View", &["A", "B", "C", "D"], &[picture; 4], &mut chosen, 1);
+        });
+        chosen
+    };
+    show(at(250.0, 1));
+    assert_eq!(show(press(250.0, 1)), 2);
+    show(at(250.0, 0));
+    // The label is not one of them.
+    assert_eq!(show(press(20.0, 0)), 2);
+    show(at(250.0, 0));
+    let reset = Input {
+        reset_pressed: true,
+        ..at(250.0, 0)
+    };
+    assert_eq!(show(reset), 1);
+}
+
+#[test]
+fn tiny_text_keeps_all_of_its_strokes() {
+    // Pixels of the font are smaller than those on screen here. What is drawn has to be as much as
+    // the area that the letters cover.
+    let covered = |scale: f32| {
+        let size = (120, 30);
+        let pixels = draw(size, scale, |ui| {
+            let at = [4.0, 12.0];
+            ui.painter
+                .text("Wolkig 100 m", at, Style::Small, Align::Left, [1.0; 4]);
+        });
+        let sum: f32 = pixels.iter().map(|p| f32::from(*p) / 255.0).sum();
+        sum / (scale * scale)
+    };
+    let whole = covered(1.0);
+    for scale in [0.8, 0.9, 1.3] {
+        let share = covered(scale) / whole;
+        assert!((0.97..1.03).contains(&share), "{scale}: {share}");
+    }
 }

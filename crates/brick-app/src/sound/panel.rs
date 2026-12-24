@@ -34,12 +34,12 @@ pub fn show_controls(ui: &mut Ui, debug: &mut Debug) {
     let buses = ["Alle", "Welt", "Wasser", "Körper", "Menü"];
     ui.choice("Solo", &buses, &mut debug.solo, 0);
     for (name, muted) in buses[1..].iter().zip(&mut debug.muted) {
-        ui.switch(&format!("Stumm: {name}"), muted, false);
+        ui.switch(format!("Stumm: {name}").as_str(), muted, false);
     }
     ui.heading("Klänge abspielen");
     for row in Sound::ALL.chunks(SOUNDS_PER_ROW) {
         let labels: Vec<&str> = row.iter().map(|sound| sound.recipe().label).collect();
-        if let Some(i) = ui.buttons(&labels) {
+        if let Some(i) = ui.button_row(&labels, SOUNDS_PER_ROW) {
             debug.play = Some(row[i]);
         }
     }
@@ -99,10 +99,9 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         };
         let bar = |color| Fill {
             color,
-            radius: 2.5,
             ..Fill::default()
         };
-        ui.painter.rect(track, bar([1.0, 1.0, 1.0, 0.14]));
+        ui.painter.rect(track, bar(theme::SUNK.color));
         let color = if peak > 0.9 {
             theme::WARNING
         } else {
@@ -198,11 +197,8 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
     ui.painter.rect(
         area,
         Fill {
-            color: [1.0, 1.0, 1.0, 0.05],
             radius: RADAR * 0.5,
-            border: [1.0, 1.0, 1.0, 0.16],
-            border_width: 1.0,
-            softness: 0.0,
+            ..theme::SUNK
         },
     );
     let mut mark = |at: [f32; 2], size: f32, color| {

@@ -1,6 +1,6 @@
 //! Controls that stack from top to bottom inside a panel.
 
-use crate::{Align, Color, Fill, Painter, Rect, Style, Vec2, theme};
+use crate::{Align, Color, Fill, Label, Painter, Picture, Rect, Style, Vec2, theme};
 use brick_gpu::{Commands, Device, Texture};
 
 /// What the user did since the last frame. Positions are in points from the top left.
@@ -43,8 +43,18 @@ pub struct Slider<'a> {
     pub default: f32,
 }
 
-/// Diameter of a slider's knob.
-const KNOB: f32 = 12.0;
+/// Width and height of a slider's handle, and height of what it moves in.
+const HANDLE: (f32, f32) = (9.0, 18.0);
+const GROOVE: f32 = 6.0;
+/// Width of a picture in a list and in a tab. Those of 9 pixels get equal ones at both.
+const PICTURE: f32 = 18.0;
+const TAB_PICTURE: f32 = 22.5;
+/// Between a picture and the name next to it.
+const PICTURE_GAP: f32 = 8.0;
+
+fn mix(from: Color, to: Color, share: f32) -> Color {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share)
+}
 
 /// What happened to a control, as reported by [`Ui::control`].
 struct Response {
@@ -84,9 +94,11 @@ pub struct Ui {
     scroll_goal: f32,
     /// Height of everything in the panel, as of the last frame.
     content_height: f32,
-    /// From the middle of a slider's knob to where the mouse grabbed it.
+    /// From the middle of a slider's handle to where the mouse grabbed it.
     grab: f32,
     feedback: Option<Feedback>,
+    /// The name of what the mouse is over, and the middle of its upper edge. Lies over all else.
+    tip: Option<(String, Vec2)>,
 }
 
 impl Ui {
@@ -107,6 +119,7 @@ impl Ui {
             content_height: 0.0,
             grab: 0.0,
             feedback: None,
+            tip: None,
         })
     }
 
@@ -115,6 +128,7 @@ impl Ui {
         self.painter.begin(scale);
         self.last = std::mem::replace(&mut self.input, input);
         self.seconds = seconds;
+        self.tip = None;
         if !self.input.pressed {
             self.active = None;
         }
@@ -149,7 +163,7 @@ impl Ui {
     /// controls.
     pub fn panel(&mut self, title: &str, hint: &str, area: Rect, contents: impl FnOnce(&mut Self)) {
         self.backdrop(area);
-        let middle = area.y + theme::TITLE * 0.5 + 2.0;
+        let middle = area.y + theme::TITLE * 0.5 + 1.0;
         let left = area.x + theme::PADDING;
         let right = area.x + area.width - theme::PADDING;
         let painter = &mut self.painter;
@@ -188,9 +202,32 @@ impl Ui {
         if hidden > 0.0 {
             let share = self.view.height / height;
             let y = self.view.y + self.view.height * self.scroll / height;
-            let bar = Rect::new(area.x + area.width - 7.0, y, 3.0, self.view.height * share);
-            self.fill(bar, theme::RAISED, 1.5);
+            let bar = Rect::new(
+                area.x + area.width - 8.0,
+                y,
+                2.0 * theme::BLOCK,
+                self.view.height * share,
+            );
+            self.fill(bar, theme::RAISED_HOVER);
         }
+        if let Some((text, at)) = self.tip.take() {
+            self.show_tip(&text, at, [left, right]);
+        }
+    }
+
+    /// A small sign below something, between two sides.
+    fn show_tip(&mut self, text: &str, [x, y]: Vec2, [left, right]: [f32; 2]) {
+        let width = self.painter.measure(text, Style::Body) + 4.0 * theme::GAP;
+        let x = (x - width * 0.5).min(right - width).max(left);
+        let area = Rect::new(x, y, width, 26.0);
+        // Dark with a light edge, so that it stands out from buttons below it.
+        let fill = Fill {
+            border: theme::TEXT_DIM,
+            bevel: 0.0,
+            ..theme::SUNK
+        };
+        self.painter.rect(area, fill);
+        self.caption(area, &text, Style::Body, theme::TEXT);
     }
 
     /// Controls on top of each other, without a panel around them. Takes its place: only one of
@@ -208,18 +245,82 @@ impl Ui {
 
     /// The background of a panel, without anything on it.
     pub fn backdrop(&mut self, area: Rect) {
-        let shadow = Rect::new(area.x, area.y + 5.0, area.width, area.height);
+        let shadow = Rect::new(area.x, area.y + 2.0 * theme::BLOCK, area.width, area.height);
         self.painter.rect(shadow, theme::SHADOW);
         self.painter.rect(area, theme::PANEL);
     }
 
-    fn fill(&mut self, rect: Rect, color: Color, radius: f32) {
+    fn fill(&mut self, rect: Rect, color: Color) {
         let fill = Fill {
             color,
-            radius,
             ..Fill::default()
         };
         self.painter.rect(rect, fill);
+    }
+
+    /// Something to press, with its label in the middle. `glow` is from 0 to 1.
+    fn block(&mut self, area: Rect, label: &impl Label, style: Style, glow: f32) {
+        let fill = Fill {
+            color: mix(theme::RAISED.color, theme::RAISED_HOVER, glow),
+            ..theme::RAISED
+        };
+        self.painter.rect(area, fill);
+        self.caption(area, label, style, theme::TEXT);
+    }
+
+    /// Makes room for the outline at both sides, so that what is inside of it lines up with text.
+    fn flush(row: Rect) -> Rect {
+        Rect {
+            x: row.x - theme::BLOCK,
+            width: row.width + 2.0 * theme::BLOCK,
+            ..row
+        }
+    }
+
+    /// A name in the middle of something, after its picture if it has one. Shortened if it does
+    /// not fit.
+    fn caption(&mut self, area: Rect, label: &impl Label, style: Style, color: Color) {
+        let picture = label.picture();
+        let aside = picture.map_or(0.0, |_| PICTURE + PICTURE_GAP);
+        let room = area.width - 2.0 * theme::GAP - aside;
+        let text = self.painter.shorten(label.name(), style, room);
+        let width = aside + self.painter.measure(&text, style);
+        let left = area.x + (area.width - width) * 0.5;
+        let middle = area.y + area.height * 0.5;
+        if let Some(picture) = picture {
+            let place = Rect::new(left, middle - PICTURE * 0.5, PICTURE, PICTURE);
+            picture.draw(&mut self.painter, place, 1.0);
+        }
+        let at = [left + aside, middle];
+        self.painter.text(&text, at, style, Align::Left, color);
+    }
+
+    /// The larger style if all of these fit into a width with it, together with their pictures.
+    fn style_for(&self, labels: &[impl Label], width: f32) -> Style {
+        let fits = |label: &_| {
+            let aside = Label::picture(label).map_or(0.0, |_| PICTURE + PICTURE_GAP);
+            aside + self.painter.measure(Label::name(label), Style::Body) <= width
+        };
+        if labels.iter().all(fits) {
+            Style::Body
+        } else {
+            Style::Small
+        }
+    }
+
+    /// A square for a thing, as in an inventory. Returns where the thing goes.
+    pub fn slot(&mut self, area: Rect, is_chosen: bool) -> Rect {
+        let fill = if is_chosen {
+            Fill {
+                border: theme::ACCENT,
+                border_width: 2.0 * theme::BLOCK,
+                ..theme::SUNK
+            }
+        } else {
+            theme::SUNK
+        };
+        self.painter.rect(area, fill);
+        area.inset(4.0 * theme::BLOCK)
     }
 
     /// Takes up room for a row of the given height.
@@ -244,20 +345,29 @@ impl Ui {
     pub fn line(&mut self, left: &str, right: &str) {
         let row = self.next_row(24.0);
         let y = row.y + row.height * 0.5;
-        let dim = theme::TEXT_DIM;
+        // What is on the right matters more, so the left makes way first.
+        let widths = [left, right].map(|text| self.painter.measure(text, Style::Body));
+        let style = if widths[0] + widths[1] + 2.0 * theme::GAP <= row.width {
+            Style::Body
+        } else {
+            Style::Small
+        };
+        let right = self.painter.shorten(right, style, row.width);
+        let room = row.width - self.painter.measure(&right, style) - 2.0 * theme::GAP;
+        let left = self.painter.shorten(left, style, room);
         self.painter
-            .text(left, [row.x, y], Style::Body, Align::Left, dim);
+            .text(&left, [row.x, y], style, Align::Left, theme::TEXT_DIM);
         let end = [row.x + row.width, y];
         self.painter
-            .text(right, end, Style::Strong, Align::Right, theme::TEXT);
+            .text(&right, end, style, Align::Right, theme::TEXT);
     }
 
     /// A title for the controls below it.
     pub fn heading(&mut self, text: &str) {
-        let row = self.next_row(34.0);
-        let at = [row.x, row.y + 21.0];
+        let row = self.next_row(38.0);
+        let at = [row.x, row.y + 24.0];
         self.painter
-            .text(text, at, Style::Strong, Align::Left, theme::ACCENT);
+            .text(text, at, Style::Body, Align::Left, theme::ACCENT);
     }
 
     /// Handles the mouse and keyboard for a control that fills a row, and highlights it.
@@ -266,6 +376,17 @@ impl Ui {
     }
 
     fn control_of_height(&mut self, height: f32) -> Response {
+        self.respond(height, theme::HOVER)
+    }
+
+    /// For what is made of blocks from one side to the other. The mouse lights those up, so that
+    /// only the keyboard has to highlight all of it.
+    fn blocks_of_height(&mut self, height: f32) -> Response {
+        self.respond(height, [0.0; 4])
+    }
+
+    /// `hover` is the color behind it while the mouse is over it.
+    fn respond(&mut self, height: f32, hover: Color) -> Response {
         let id = self.count;
         self.count += 1;
         if self.motion.len() <= id {
@@ -290,12 +411,14 @@ impl Ui {
         let held = self.active == Some(id);
         let lit = hovered || held || focused;
         let glow = self.approach(id, 0, f32::from(lit));
-        let [r, g, b, a] = theme::HOVER;
-        self.fill(
-            Rect::new(row.x - 8.0, row.y, row.width + 16.0, row.height),
-            [r, g, b, a * glow * if focused { 2.2 } else { 1.0 }],
-            8.0,
-        );
+        let light = if focused { theme::FOCUS } else { hover };
+        let around = Fill {
+            color: light,
+            radius: theme::RAISED.radius,
+            ..Fill::default()
+        };
+        let wide = Rect::new(row.x - 8.0, row.y, row.width + 16.0, row.height);
+        self.painter.rect(wide, around.faded(glow));
         Response {
             row,
             glow,
@@ -318,10 +441,13 @@ impl Ui {
         *value
     }
 
-    fn label(&mut self, row: Rect, text: &str) {
+    /// Text at the left end of a row, no wider than this.
+    fn label(&mut self, row: Rect, text: &str, width: f32) {
         let at = [row.x, row.y + row.height * 0.5];
+        let style = self.style_for(&[text], width);
+        let text = self.painter.shorten(text, style, width);
         self.painter
-            .text(text, at, Style::Body, Align::Left, theme::TEXT);
+            .text(&text, at, style, Align::Left, theme::TEXT);
     }
 
     /// A number between two limits.
@@ -333,16 +459,16 @@ impl Ui {
         // The label takes the left part, and the value the last bit.
         let track = Rect::new(
             row.x + row.width * 0.42,
-            middle - 2.0,
+            middle - GROOVE * 0.5,
             row.width * 0.37,
-            4.0,
+            GROOVE,
         );
 
         let center = |value: f32| track.x + track.width * (value - min) / (max - min);
         if response.clicked {
-            // Grabbing the knob off its middle must not move it.
+            // Grabbing the handle off its middle must not move it.
             let gap = self.input.cursor[0] - center(value.clamp(min, max));
-            self.grab = if gap.abs() < KNOB { gap } else { 0.0 };
+            self.grab = if gap.abs() < HANDLE.0 { gap } else { 0.0 };
         }
         let mut wanted = None;
         if response.reset {
@@ -364,42 +490,40 @@ impl Ui {
             }
         }
 
-        self.label(row, slider.label);
+        self.label(row, slider.label, track.x - row.x - 2.0 * theme::GAP);
         let share = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+        self.painter.rect(track, theme::SUNK);
+        let inside = track.inset(theme::BLOCK);
         let filled = Rect {
             width: track.width * share,
-            ..track
+            ..inside
         };
-        self.fill(track, theme::GROOVE, 2.0);
-        self.fill(filled, theme::ACCENT, 2.0);
-        let size = KNOB + 3.0 * response.glow;
-        let center = track.x + filled.width;
-        self.knob(center, middle, size);
+        if share > 0.0 {
+            self.fill(filled, theme::ACCENT);
+        }
+        let (width, height) = HANDLE;
+        let handle = Rect::new(
+            track.x + track.width * share - width * 0.5,
+            middle - height * 0.5,
+            width,
+            height,
+        );
+        self.handle(handle, response.glow);
         let end = [row.x + row.width, middle];
         self.painter
             .text(slider.text, end, Style::Body, Align::Right, theme::TEXT_DIM);
     }
 
-    fn knob(&mut self, x: f32, y: f32, size: f32) {
-        let knob = Rect::new(x - size * 0.5, y - size * 0.5, size, size);
-        let shadow = Fill {
-            color: [0.0, 0.0, 0.0, 0.4],
-            radius: size,
-            softness: 3.0,
-            ..Fill::default()
+    fn handle(&mut self, area: Rect, glow: f32) {
+        let fill = Fill {
+            color: mix(theme::HANDLE.color, [1.0; 4], glow),
+            ..theme::HANDLE
         };
-        self.painter.rect(
-            Rect {
-                y: knob.y + 1.0,
-                ..knob
-            },
-            shadow,
-        );
-        self.fill(knob, theme::KNOB, size);
+        self.painter.rect(area, fill);
     }
 
     /// Something that is on or off.
-    pub fn switch(&mut self, label: &str, on: &mut bool, default: bool) {
+    pub fn switch(&mut self, label: impl Label, on: &mut bool, default: bool) {
         let id = self.count;
         let response = self.control();
         let before = *on;
@@ -420,26 +544,37 @@ impl Ui {
             });
         }
         let row = response.row;
-        self.label(row, label);
         let slide = self.approach(id, 1, f32::from(*on));
-        let (width, height) = (36.0, 20.0);
-        let middle = row.y + row.height * 0.5;
+        let (width, height) = (36.0, HANDLE.1);
+        let mut text = Rect {
+            width: row.width - width - 2.0 * theme::GAP,
+            ..row
+        };
+        if let Some(picture) = label.picture() {
+            let top = row.y + (row.height - PICTURE) * 0.5;
+            let place = Rect::new(row.x, top, PICTURE, PICTURE);
+            picture.draw(&mut self.painter, place, 1.0);
+            let aside = PICTURE + 2.0 * theme::GAP;
+            (text.x, text.width) = (text.x + aside, text.width - aside);
+        }
+        self.label(text, label.name(), text.width);
         let track = Rect::new(
-            row.x + row.width - width,
-            middle - height * 0.5,
+            row.x + row.width + theme::BLOCK - width,
+            row.y + (row.height - height) * 0.5,
             width,
             height,
         );
-        let color = std::array::from_fn(|i| {
-            theme::GROOVE[i] + (theme::ACCENT[i] - theme::GROOVE[i]) * slide
-        });
-        self.fill(track, color, height);
-        let travel = width - height;
-        self.knob(
-            track.x + height * 0.5 + travel * slide,
-            middle,
-            height - 4.0,
-        );
+        let fill = Fill {
+            color: mix(theme::SUNK.color, theme::ACCENT, slide),
+            ..theme::SUNK
+        };
+        self.painter.rect(track, fill);
+        let handle = Rect {
+            x: track.x + (width - height) * slide,
+            width: height,
+            ..track
+        };
+        self.handle(handle, response.glow);
     }
 
     /// One of a few options, all visible at once.
@@ -450,7 +585,7 @@ impl Ui {
             .map(|option| self.painter.measure(option, Style::Small))
             .fold(0.0, f32::max);
         // Names that would run into each other get a line of their own below the label.
-        let fits = (widest + 4.0) * options.len() as f32 <= self.row.width * 0.70;
+        let fits = (widest + 2.0 * theme::GAP) * options.len() as f32 <= self.row.width * 0.70;
         let lines = if fits { 1.0 } else { 2.0 };
         let response = self.control_of_height(theme::ROW * lines);
         let row = response.row;
@@ -458,14 +593,16 @@ impl Ui {
             height: theme::ROW,
             ..row
         };
-        self.label(first, label);
+        let room = if fits { 0.30 } else { 1.0 };
+        self.label(first, label, row.width * room - theme::GAP);
         let left = if fits { row.width * 0.30 } else { 0.0 };
         let track = Rect::new(
             row.x + left,
-            row.y + row.height - theme::ROW + 4.0,
+            row.y + row.height - theme::ROW + 3.0,
             row.width - left,
-            theme::ROW - 8.0,
+            theme::ROW - 6.0,
         );
+        let track = Self::flush(track);
         let width = track.width / options.len() as f32;
         let last = options.len() - 1;
         let before = *chosen;
@@ -481,22 +618,40 @@ impl Ui {
         *chosen = (*chosen).min(last);
         self.note_choice(before, *chosen);
 
-        self.fill(track, theme::GROOVE, 7.0);
         let slide = self.approach(id, 1, *chosen as f32);
-        let marked = Rect::new(track.x + width * slide, track.y, width, track.height).inset(2.0);
-        self.fill(marked, theme::RAISED, 5.5);
-        for (i, option) in options.iter().enumerate() {
-            let at = [
-                track.x + width * (i as f32 + 0.5),
-                track.y + track.height * 0.5,
-            ];
-            let color = if i == *chosen {
-                theme::TEXT
-            } else {
-                theme::TEXT_DIM
+        let marked = Fill {
+            color: theme::RAISED_HOVER,
+            ..theme::RAISED
+        };
+        self.segments(track, options, *chosen, slide, (marked, theme::TEXT));
+    }
+
+    /// Options side by side in a groove, with a block on the chosen one. `slide` is where that is
+    /// right now.
+    fn segments(
+        &mut self,
+        track: Rect,
+        names: &[impl Label],
+        chosen: usize,
+        slide: f32,
+        (marked, color): (Fill, Color),
+    ) {
+        self.painter.rect(track, theme::SUNK);
+        let width = track.width / names.len() as f32;
+        let part = |i: f32| Rect::new(track.x + width * i, track.y, width, track.height);
+        self.painter.rect(part(slide), marked);
+        let style = self.style_for(names, width - 2.0 * theme::GAP);
+        for (i, name) in names.iter().enumerate() {
+            let part = part(i as f32);
+            let hovered = self.view.contains(self.input.cursor)
+                && part.contains(self.input.cursor)
+                && self.active.is_none();
+            let color = match () {
+                () if i == chosen => color,
+                () if hovered => theme::TEXT,
+                () => theme::TEXT_DIM,
             };
-            self.painter
-                .text(option, at, Style::Small, Align::Center, color);
+            self.caption(part, name, style, color);
         }
     }
 
@@ -507,50 +662,139 @@ impl Ui {
     }
 
     /// Chooses between pages of controls.
-    pub fn tabs(&mut self, names: &[&str], chosen: &mut usize) {
+    pub fn tabs(&mut self, names: &[impl Label], chosen: &mut usize) {
+        let (track, slide) = self.choose_tab(40.0, names.len(), chosen);
+        self.segments(track, names, *chosen, slide, (theme::CHOSEN, theme::INK));
+    }
+
+    /// The same with a picture for each page, for more pages than there is room for names. The name
+    /// shows up when the mouse is over one.
+    pub fn picture_tabs(&mut self, names: &[&str], pictures: &[Picture], chosen: &mut usize) {
         let id = self.count;
-        let response = self.control_of_height(40.0);
+        let (track, slide) = self.choose_tab(46.0, names.len(), chosen);
+        self.picture_segments(id, track, (names, pictures), *chosen, slide);
+    }
+
+    /// Like [`Ui::choice`], with a picture for each option. The name of the chosen one is next to
+    /// the label.
+    pub fn picture_choice(
+        &mut self,
+        label: &str,
+        names: &[&str],
+        pictures: &[Picture],
+        chosen: &mut usize,
+        default: usize,
+    ) {
+        const HEIGHT: f32 = 46.0;
+        let id = self.count;
+        let response = self.control_of_height(theme::ROW + HEIGHT);
+        let row = response.row;
+        let first = Rect {
+            height: theme::ROW,
+            ..row
+        };
+        let track = Rect {
+            y: row.y + theme::ROW,
+            height: HEIGHT - 6.0,
+            ..Self::flush(row)
+        };
+        let before = *chosen;
+        if response.clicked && track.contains(self.input.cursor) {
+            let share = (self.input.cursor[0] - track.x) / track.width;
+            *chosen = (share * names.len() as f32) as usize;
+        }
+        *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
+        if response.reset {
+            *chosen = default;
+        }
+        *chosen = (*chosen).min(names.len() - 1);
+        self.note_choice(before, *chosen);
+
+        self.label(first, label, row.width * 0.6);
+        let end = [row.x + row.width, first.y + first.height * 0.5];
+        let dim = theme::TEXT_DIM;
+        self.painter
+            .text(names[*chosen], end, Style::Body, Align::Right, dim);
+        let slide = self.approach(id, 1, *chosen as f32);
+        self.picture_segments(id, track, (names, pictures), *chosen, slide);
+    }
+
+    /// Pictures side by side in a groove, with a frame around the chosen one. They belong to the
+    /// control with the number `id`.
+    fn picture_segments(
+        &mut self,
+        id: usize,
+        track: Rect,
+        (names, pictures): (&[&str], &[Picture]),
+        chosen: usize,
+        slide: f32,
+    ) {
+        self.painter.rect(track, theme::SUNK);
+        let width = track.width / names.len() as f32;
+        let part = |i: f32| Rect::new(track.x + width * i, track.y, width, track.height);
+        self.painter.rect(part(slide), theme::PICKED);
+        // Not while something else is being dragged.
+        let is_free = self.active.is_none_or(|active| active == id);
+        for (i, (name, picture)) in names.iter().zip(pictures).enumerate() {
+            let part = part(i as f32);
+            let hovered = is_free
+                && self.view.contains(self.input.cursor)
+                && part.contains(self.input.cursor);
+            if hovered {
+                let below = [part.x + width * 0.5, part.y + part.height + theme::GAP];
+                self.tip = Some(((*name).into(), below));
+            }
+            let place = Rect::new(
+                part.x + (width - TAB_PICTURE) * 0.5,
+                part.y + (part.height - TAB_PICTURE) * 0.5,
+                TAB_PICTURE,
+                TAB_PICTURE,
+            );
+            let opacity = if hovered || i == chosen { 1.0 } else { 0.65 };
+            picture.draw(&mut self.painter, place, opacity);
+        }
+    }
+
+    /// Handles a row of tabs. Returns where it goes, and which tab is marked, which may be between
+    /// two of them.
+    fn choose_tab(&mut self, height: f32, count: usize, chosen: &mut usize) -> (Rect, f32) {
+        let id = self.count;
+        let response = self.blocks_of_height(height);
         let track = Rect {
             y: response.row.y + 3.0,
             height: response.row.height - 6.0,
-            ..response.row
+            ..Self::flush(response.row)
         };
-        let width = track.width / names.len() as f32;
+        let width = track.width / count as f32;
         let before = *chosen;
         if response.clicked {
             *chosen = ((self.input.cursor[0] - track.x) / width).max(0.0) as usize;
         }
         *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
-        *chosen = (*chosen).min(names.len() - 1);
+        *chosen = (*chosen).min(count - 1);
         self.note_choice(before, *chosen);
-        self.fill(track, theme::GROOVE, 9.0);
-        let slide = self.approach(id, 1, *chosen as f32);
-        let marked = Rect::new(track.x + width * slide, track.y, width, track.height).inset(3.0);
-        self.fill(marked, theme::ACCENT, 7.0);
-        for (i, name) in names.iter().enumerate() {
-            let x = track.x + width * (i as f32 + 0.5);
-            let at = [x, track.y + track.height * 0.5];
-            self.painter
-                .text(name, at, Style::Strong, Align::Center, theme::TEXT);
-        }
+        (track, self.approach(id, 1, *chosen as f32))
     }
 
     /// A large button. Returns whether it was clicked.
-    pub fn button(&mut self, label: &str) -> bool {
-        let response = self.control_of_height(50.0);
+    pub fn button(&mut self, label: impl Label) -> bool {
+        let response = self.blocks_of_height(50.0);
         let row = response.row;
-        let grow = 2.0 * response.glow;
-        let button = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0).inset(-grow);
+        let button = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0);
+        let button = Self::flush(button);
         let fill = Fill {
-            radius: 11.0,
-            ..theme::PANEL
+            color: mix(theme::RAISED.color, theme::CHOSEN.color, response.glow),
+            ..theme::RAISED
         };
         self.painter.rect(button, fill);
-        let [r, g, b, _] = theme::ACCENT;
-        self.fill(button, [r, g, b, 0.85 * response.glow], 11.0);
-        let at = [row.x + row.width * 0.5, row.y + row.height * 0.5];
-        self.painter
-            .text(label, at, Style::Strong, Align::Center, theme::TEXT);
+        let color = mix(theme::TEXT, theme::INK, response.glow);
+        // The picture stays at the side, where those of buttons below each other line up.
+        if let Some(picture) = label.picture() {
+            let aside = (button.height - TAB_PICTURE) * 0.5;
+            let place = Rect::new(button.x + aside, button.y + aside, TAB_PICTURE, TAB_PICTURE);
+            picture.draw(&mut self.painter, place, 1.0);
+        }
+        self.caption(button, &label.name(), Style::Body, color);
         let pressed = response.clicked || response.activated;
         if pressed {
             self.feedback = Some(Feedback::Pressed);
@@ -562,7 +806,6 @@ impl Ui {
     /// whether the entry was clicked.
     pub fn item(&mut self, label: &str, detail: &str, is_marked: bool) -> (Rect, bool) {
         const HEIGHT: f32 = 38.0;
-        const PICTURE: f32 = 22.0;
         let response = self.control_of_height(HEIGHT);
         let row = response.row;
         let middle = row.y + row.height * 0.5;
@@ -575,9 +818,11 @@ impl Ui {
         let dim = theme::TEXT_DIM;
         self.painter
             .text(detail, end, Style::Small, Align::Right, dim);
-        let at = [row.x + PICTURE + 12.0, middle];
+        let left = row.x + PICTURE + 2.0 * theme::GAP;
+        let room = end[0] - self.painter.measure(detail, Style::Small) - theme::GAP - left;
+        let label = self.painter.shorten(label, Style::Body, room);
         self.painter
-            .text(label, at, Style::Body, Align::Left, color);
+            .text(&label, [left, middle], Style::Body, Align::Left, color);
         let pressed = response.clicked || response.activated;
         if pressed {
             self.feedback = Some(Feedback::Pressed);
@@ -593,14 +838,15 @@ impl Ui {
         chosen: &mut usize,
         mut draw: impl FnMut(&mut Painter, usize, Rect),
     ) {
-        const GAP: f32 = 6.0;
-        let width = (self.row.width + GAP) / across as f32;
+        const GAP: f32 = theme::GAP;
+        let line = Self::flush(self.row);
+        let width = (line.width + GAP) / across as f32;
         let rows = count.div_ceil(across);
-        let response = self.control_of_height(width * rows as f32);
+        let response = self.blocks_of_height(width * rows as f32);
         let before = *chosen;
         for i in 0..count {
             let place = Rect::new(
-                response.row.x + width * (i % across) as f32,
+                line.x + width * (i % across) as f32,
                 response.row.y + width * (i / across) as f32 + GAP * 0.5,
                 width - GAP,
                 width - GAP,
@@ -609,13 +855,16 @@ impl Ui {
             if response.clicked && hovered {
                 *chosen = i;
             }
-            let color = match () {
-                () if i == *chosen => theme::ACCENT,
-                () if hovered => theme::RAISED,
-                () => theme::GROOVE,
+            let fill = match () {
+                () if i == *chosen => theme::PICKED,
+                () if hovered => Fill {
+                    color: theme::RAISED_HOVER,
+                    ..theme::RAISED
+                },
+                () => theme::RAISED,
             };
-            self.fill(place, color, 8.0);
-            draw(&mut self.painter, i, place.inset(place.width * 0.2));
+            self.painter.rect(place, fill);
+            draw(&mut self.painter, i, place.inset(theme::GAP));
         }
         if response.change != 0 {
             let next = *chosen as isize + response.change.signum() as isize;
@@ -627,41 +876,50 @@ impl Ui {
     /// Text that can be changed. Whoever shows it takes care of what is typed. Returns whether it
     /// was clicked.
     pub fn field(&mut self, text: &str, is_editing: bool) -> bool {
-        let response = self.control_of_height(40.0);
+        let response = self.blocks_of_height(40.0);
         let row = response.row;
-        let area = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0);
+        let area = Self::flush(Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0));
         let fill = Fill {
-            color: theme::GROOVE,
-            radius: 8.0,
-            border: theme::ACCENT,
-            border_width: if is_editing { 1.5 } else { 0.0 },
-            ..Fill::default()
+            border: if is_editing {
+                theme::ACCENT
+            } else {
+                theme::SUNK.border
+            },
+            ..theme::SUNK
         };
         self.painter.rect(area, fill);
         let middle = area.y + area.height * 0.5;
         let left = area.x + 10.0;
-        self.painter.text(
-            text,
-            [left, middle],
-            Style::Strong,
-            Align::Left,
-            theme::TEXT,
-        );
+        let text = self.painter.shorten(text, Style::Body, area.width - 24.0);
+        self.painter
+            .text(&text, [left, middle], Style::Body, Align::Left, theme::TEXT);
         if is_editing {
-            let end = left + self.painter.measure(text, Style::Strong) + 1.0;
-            let caret = Rect::new(end, middle - 8.0, 1.5, 16.0);
-            self.fill(caret, theme::ACCENT, 0.0);
+            let end = left + self.painter.measure(&text, Style::Body) + 2.0 * theme::BLOCK;
+            let caret = Rect::new(end, middle - 7.5, theme::BLOCK, 15.0);
+            self.fill(caret, theme::ACCENT);
         }
         response.clicked || response.activated
     }
 
     /// Buttons side by side. Returns the number of the one that was clicked.
-    pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
-        const GAP: f32 = 8.0;
-        let response = self.control();
-        let row = response.row;
-        let count = labels.len() as f32;
-        let width = (row.width - GAP * (count - 1.0)) / count;
+    pub fn buttons(&mut self, labels: &[impl Label]) -> Option<usize> {
+        self.button_row(labels, labels.len())
+    }
+
+    /// The same with room for `across` buttons, so that several rows of them line up even if the
+    /// last one is not full.
+    pub fn button_row(&mut self, labels: &[impl Label], across: usize) -> Option<usize> {
+        const GAP: f32 = theme::GAP;
+        /// Narrower ones all have small text, or it would change from row to row.
+        const WIDE: f32 = 130.0;
+        let response = self.blocks_of_height(theme::ROW);
+        let row = Self::flush(response.row);
+        let width = (row.width - GAP * (across as f32 - 1.0)) / across as f32;
+        let style = if width < WIDE {
+            Style::Small
+        } else {
+            self.style_for(labels, width - 2.0 * GAP)
+        };
         let mut clicked = None;
         for (i, label) in labels.iter().enumerate() {
             let x = row.x + (width + GAP) * i as f32;
@@ -670,15 +928,7 @@ impl Ui {
             if response.clicked && hovered {
                 clicked = Some(i);
             }
-            let color = if hovered {
-                theme::RAISED
-            } else {
-                theme::GROOVE
-            };
-            self.fill(button, color, 7.0);
-            let at = [x + width * 0.5, row.y + row.height * 0.5];
-            self.painter
-                .text(label, at, Style::Small, Align::Center, theme::TEXT);
+            self.block(button, label, style, f32::from(hovered) * response.glow);
         }
         // With the keyboard, left chooses the first one and right the last.
         let chosen = match response.change {

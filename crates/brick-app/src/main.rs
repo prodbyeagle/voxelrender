@@ -2,6 +2,7 @@ mod args;
 mod assets;
 mod flight;
 mod guide;
+mod icons;
 mod input;
 mod look;
 mod map;

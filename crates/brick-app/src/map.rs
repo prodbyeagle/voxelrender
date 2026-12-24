@@ -2,13 +2,13 @@
 //! around it. `brick-map` draws the land.
 
 use crate::input::{BACKSPACE, Input, key};
-use crate::waypoints::{self, ICON_SIZE, ICONS, LONGEST_NAME, Waypoint, Waypoints};
+use crate::waypoints::{self, ICONS, LONGEST_NAME, Waypoint, Waypoints};
 use brick_core::{Vec3, error, math::vec3};
 use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
 use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
+use brick_ui::{Align, Color, Fill, Picture, Rect, Style, Ui, theme};
 use std::f32::consts::{PI, TAU};
 use std::fs;
 use std::path::PathBuf;
@@ -959,7 +959,7 @@ impl MapScreen {
             };
             let yaw = self.view.yaw + sway;
             let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
-            let middle = (ICON_SIZE as f64 - 1.0) * 0.5;
+            let middle = (Picture::SIZE as f64 - 1.0) * 0.5;
             let half = size as f32 * 0.5;
             for ([column, row], color) in icon.pixels() {
                 let aside = (column as f64 - middle) * size;
@@ -1158,16 +1158,11 @@ impl MapScreen {
         let middle = [area.x + COMPASS, area.y + COMPASS];
         self.covered.push(area);
         let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
-        ui.painter.rect(
-            area,
-            Fill {
-                color: faded(theme::PANEL.color),
-                border: faded(theme::PANEL.border),
-                border_width: 1.0,
-                radius: COMPASS,
-                softness: 0.0,
-            },
-        );
+        let dial = Fill {
+            radius: COMPASS,
+            ..theme::PANEL
+        };
+        ui.painter.rect(area, dial.faded(opacity));
         for (i, name) in ["N", "", "O", "", "S", "", "W", ""].iter().enumerate() {
             let angle = i as f32 * TAU / 8.0 - self.view.yaw;
             let (sin, cos) = angle.sin_cos();
@@ -1179,7 +1174,6 @@ impl MapScreen {
                 let dot = Rect::new(at[0] - 1.0, at[1] - 1.0, 2.0, 2.0);
                 let fill = Fill {
                     color: faded([1.0, 1.0, 1.0, 0.4]),
-                    radius: 1.0,
                     ..Fill::default()
                 };
                 ui.painter.rect(dot, fill);
@@ -1190,7 +1184,7 @@ impl MapScreen {
             } else {
                 theme::TEXT_DIM
             };
-            let style = if i == 0 { Style::Strong } else { Style::Small };
+            let style = if i == 0 { Style::Body } else { Style::Small };
             ui.painter
                 .text(name, at, style, Align::Center, faded(color));
         }
@@ -1208,29 +1202,16 @@ impl MapScreen {
         let area = self.modes();
         self.covered.push(area);
         let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
-        let radius = area.height * 0.5;
-        let backing = Fill {
-            color: faded(theme::PANEL.color),
-            border: faded(theme::PANEL.border),
-            border_width: 1.0,
-            radius,
-            softness: 0.0,
-        };
-        ui.painter.rect(area, backing);
+        ui.painter.rect(area, theme::SUNK.faded(opacity));
         let half = area.width * 0.5;
         for (i, name) in MODES.iter().enumerate() {
             let part = Rect::new(area.x + half * i as f32, area.y, half, area.height);
             let is_chosen = (i == 1) == around.is_creative;
             if is_chosen {
-                let fill = Fill {
-                    color: faded(theme::ACCENT),
-                    radius,
-                    ..Fill::default()
-                };
-                ui.painter.rect(part.inset(3.0), fill);
+                ui.painter.rect(part, theme::CHOSEN.faded(opacity));
             }
             let color = if is_chosen {
-                theme::TEXT
+                theme::INK
             } else {
                 theme::TEXT_DIM
             };
@@ -1294,7 +1275,6 @@ impl MapScreen {
         let y = self.size.1 - MARGIN - 6.0;
         let fill = Fill {
             color: [1.0, 1.0, 1.0, 0.8 * opacity],
-            radius: 1.0,
             ..Fill::default()
         };
         ui.painter
@@ -1315,8 +1295,16 @@ impl MapScreen {
             ("Doppelklick", "Wegpunkt"),
             ("Leertaste", "Zu dir"),
         ];
-        // Not over the name of the place.
-        if self.size.0 > 940.0 {
+        // Not over the name of the place and what is below it. Those change with the mouse, so
+        // this is about long ones, or the keys would come and go.
+        let longest = [
+            ("Unerforscht", Style::Huge),
+            ("100 m hoch  ·  10,0 km entfernt", Style::Body),
+        ];
+        let widths = longest.map(|(text, style)| ui.painter.measure(text, style));
+        let taken = MARGIN + 6.0 + widths[0].max(widths[1]) + 2.0 * theme::GAP;
+        let left = (self.size.0 - crate::stats::keys_width(ui, &KEYS)) * 0.5;
+        if left > taken {
             crate::stats::show_keys(ui, &KEYS, self.size, opacity * 0.9);
         }
     }
@@ -1367,7 +1355,7 @@ impl MapScreen {
 
         let point = points.all()[i].clone();
         let is_target = points.target_index() == Some(i);
-        let area = area(284.0);
+        let area = area(274.0);
         self.covered.push(area);
         let away = describe_distance(distance(point.at, player));
         let mut icon = point.icon;
@@ -1491,7 +1479,8 @@ pub fn describe_distance(meters: f64) -> String {
 
 /// Text that can be read on anything.
 fn shadowed(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
-    let below = [at[0], at[1] + 1.0];
+    // One pixel of the font down and to the right.
+    let below = [at[0] + style.pixel(), at[1] + style.pixel()];
     let shadow = [0.0, 0.0, 0.0, 0.55 * opacity];
     ui.painter.text(text, below, style, align, shadow);
     let color = [1.0, 1.0, 1.0, 0.95 * opacity];
@@ -1502,13 +1491,12 @@ fn shadowed(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align
 pub fn label(ui: &mut Ui, text: &str, [x, y]: [f32; 2], opacity: f32) {
     let width = ui.painter.measure(text, Style::Small) + 16.0;
     let area = Rect::new(x - width * 0.5, y - 10.0, width, 20.0);
-    let [r, g, b, a] = theme::PANEL.color;
     let fill = Fill {
-        color: [r, g, b, a * opacity * 0.9],
-        radius: 10.0,
-        ..Fill::default()
+        radius: 3.0,
+        bevel: 0.0,
+        ..theme::PANEL
     };
-    ui.painter.rect(area, fill);
+    ui.painter.rect(area, fill.faded(opacity * 0.9));
     let color = [1.0, 1.0, 1.0, 0.95 * opacity];
     ui.painter
         .text(text, [x, y], Style::Small, Align::Center, color);

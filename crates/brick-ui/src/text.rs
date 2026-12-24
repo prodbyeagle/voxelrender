@@ -1,258 +1,227 @@
-//! Text with the system font. CoreText draws every glyph once into a texture, the atlas. Showing
-//! text is then only a matter of copying rectangles from it.
+//! Text in a pixel font of our own, drawn in `font.txt`. Every pixel of the font is one byte in a
+//! small texture, the atlas. The shader makes them as large as they should be, so that one atlas
+//! serves all sizes and scales.
 
 use brick_gpu::{Device, Texture};
-use brick_sys::ffi::{self, Point, Rect, Size};
-use brick_sys::{Id, Obj};
 use std::collections::HashMap;
-use std::ptr::null_mut;
 
-/// Kinds from `CTFontUIFontType`.
-const SYSTEM_FONT: u32 = 2;
-const SYSTEM_FONT_BOLD: u32 = 3;
-/// `kCGImageAlphaOnly`: one byte of coverage per pixel.
-const ALPHA_ONLY: u32 = 7;
-const ATLAS_WIDTH: usize = 1024;
-/// Printable ASCII, and Latin-1 for umlauts and the like.
-const RANGES: [std::ops::RangeInclusive<u16>; 2] = [0x20..=0x7E, 0xA0..=0xFF];
-const EXTRA: &str = "–—…•„“”’←→↑↓∞";
+const FONT: &str = include_str!("font.txt");
+/// Rows of a capital letter, which are also those above the baseline in `font.txt`.
+pub(crate) const CAPITAL: usize = 7;
+const BELOW: usize = 2;
+/// Room above capitals for accents.
+const ABOVE: usize = 3;
+const ROWS: usize = ABOVE + CAPITAL + BELOW;
+/// Between letters, in pixels of the font.
+const GAP: usize = 1;
+const SPACE: usize = 3;
+const ATLAS_WIDTH: usize = 256;
+
+/// Accents, and the letters that they go on. Those in the second list are the results.
+const ACCENTS: [(&[&str], &str, &str); 6] = [
+    (&["#.", ".#"], "AEIOUaeiou", "ÀÈÌÒÙàèìòù"),
+    (&[".#", "#."], "AEIOUYaeiouy", "ÁÉÍÓÚÝáéíóúý"),
+    (&[".#.", "#.#"], "AEIOUaeiou", "ÂÊÎÔÛâêîôû"),
+    (&[".#.#", "#.#."], "ANOano", "ÃÑÕãñõ"),
+    (&["##", "##"], "Aa", "Åå"),
+    // The width of two dots depends on the letter. See `put_on`.
+    (&[], "AEIOUaeiouy", "ÄËÏÖÜäëïöüÿ"),
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Style {
     Small,
     Body,
-    Strong,
     Title,
     Huge,
     Logo,
 }
 
 impl Style {
-    const ALL: [Self; 6] = [
-        Self::Small,
-        Self::Body,
-        Self::Strong,
-        Self::Title,
-        Self::Huge,
-        Self::Logo,
-    ];
-
-    /// Size in points.
-    fn size(self) -> f64 {
+    /// Points for each pixel of the font. On a screen with two pixels per point, all of these are
+    /// whole pixels.
+    pub fn pixel(self) -> f32 {
         match self {
-            Self::Small => 11.0,
-            Self::Body | Self::Strong => 13.0,
-            Self::Title => 17.0,
-            Self::Huge => 28.0,
-            Self::Logo => 68.0,
-        }
-    }
-
-    fn kind(self) -> u32 {
-        match self {
-            Self::Small | Self::Body => SYSTEM_FONT,
-            Self::Strong | Self::Title | Self::Huge | Self::Logo => SYSTEM_FONT_BOLD,
+            Self::Small => 1.0,
+            Self::Body => 1.5,
+            Self::Title => 2.0,
+            Self::Huge => 3.0,
+            Self::Logo => 7.5,
         }
     }
 }
 
-/// Where a glyph is in the atlas, and where it goes relative to the pen. In pixels.
+/// Where a character is in the atlas, and how far the next one is away. In pixels of the font.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Glyph {
     pub atlas: [f32; 4],
-    pub left: f32,
-    /// From the baseline to the top edge. Negative is up.
-    pub top: f32,
     pub advance: f32,
 }
 
-pub(crate) struct Face {
-    glyphs: HashMap<char, Glyph>,
-    pub ascent: f32,
-    pub descent: f32,
-    /// Width that every digit takes up, so that changing numbers do not jitter.
-    digit: f32,
-}
+/// Empty pixels of the font around every character in the atlas. Edges can lie within a pixel on
+/// screen, which then needs something of what is next to the character.
+pub(crate) const MARGIN: usize = 1;
+/// From the top of a character's place in the atlas to the baseline.
+pub(crate) const BASELINE: f32 = (MARGIN + ABOVE + CAPITAL) as f32;
 
-/// All styles at one scale.
-pub(crate) struct Fonts {
+pub(crate) struct Font {
     pub atlas: Texture,
-    faces: HashMap<Style, Face>,
+    glyphs: HashMap<char, Glyph>,
 }
 
-impl Fonts {
-    /// `scale` is the number of pixels per point.
-    pub fn new(device: &Device, scale: f32) -> Self {
-        let characters: Vec<u16> = RANGES
-            .into_iter()
-            .flatten()
-            .chain(EXTRA.encode_utf16())
-            .collect();
-        let mut packer = Packer::default();
-        let mut faces = HashMap::new();
-        let mut drawings = Vec::new();
-        for style in Style::ALL {
-            let size = style.size() * f64::from(scale);
-            let font = unsafe {
-                let font = ffi::CTFontCreateUIFontForLanguage(style.kind(), size, null_mut());
-                Obj::from_owned(font).expect("no system font")
-            };
-            let (face, glyphs) = load_face(&font, &characters, &mut packer);
-            faces.insert(style, face);
-            drawings.push((font, glyphs));
-        }
+/// A character as rows of pixels, from [`ABOVE`] rows over a capital to [`BELOW`] the baseline.
+type Drawing = Vec<Vec<bool>>;
 
-        let height = packer.height();
-        let mut pixels = vec![0u8; ATLAS_WIDTH * height];
-        unsafe {
-            let context = ffi::CGBitmapContextCreate(
-                pixels.as_mut_ptr(),
-                ATLAS_WIDTH,
-                height,
-                8,
-                ATLAS_WIDTH,
-                null_mut(),
-                ALPHA_ONLY,
-            );
-            let context = Obj::from_owned(context).expect("no bitmap context");
-            for (font, glyphs) in &drawings {
-                draw_glyphs(font.id(), context.id(), height, glyphs);
+impl Font {
+    pub fn new(device: &Device) -> Self {
+        let drawings = draw_all();
+        let (mut glyphs, mut pixels) = (HashMap::new(), Vec::new());
+        let height = ROWS + 2 * MARGIN;
+        let (mut x, mut y) = (ATLAS_WIDTH, 0);
+        for (character, rows) in drawings {
+            let width = rows[0].len() + 2 * MARGIN;
+            if x + width > ATLAS_WIDTH {
+                y = pixels.len() / ATLAS_WIDTH;
+                x = 0;
+                pixels.resize(pixels.len() + ATLAS_WIDTH * height, 0);
             }
+            for (row, line) in rows.iter().enumerate() {
+                for (column, _) in line.iter().enumerate().filter(|(_, on)| **on) {
+                    pixels[(y + MARGIN + row) * ATLAS_WIDTH + x + MARGIN + column] = 255;
+                }
+            }
+            let glyph = Glyph {
+                atlas: [x, y, width, height].map(|v| v as f32),
+                advance: (rows[0].len() + GAP) as f32,
+            };
+            glyphs.insert(character, glyph);
+            x += width;
         }
+        let space = Glyph {
+            advance: SPACE as f32,
+            ..Glyph::default()
+        };
+        glyphs.insert(' ', space);
+        glyphs.insert('\u{A0}', space);
         Self {
             atlas: device.new_mask(ATLAS_WIDTH, &pixels),
-            faces,
+            glyphs,
         }
     }
 
-    pub fn face(&self, style: Style) -> &Face {
-        &self.faces[&style]
-    }
-}
-
-impl Face {
-    /// Calls `place` with every glyph and the position of the pen. Returns the width.
+    /// Calls `place` with every character and where it starts. Returns the width without the gap
+    /// after the last one, so that centered text is really in the middle.
     pub fn layout(&self, text: &str, mut place: impl FnMut(&Glyph, f32)) -> f32 {
         let mut pen = 0.0;
         for character in text.chars() {
-            let Some(glyph) = self
-                .glyphs
-                .get(&character)
-                .or_else(|| self.glyphs.get(&'?'))
-            else {
+            let glyph = self.glyphs.get(&character);
+            let Some(glyph) = glyph.or_else(|| self.glyphs.get(&'?')) else {
                 continue;
             };
-            if character.is_ascii_digit() {
-                place(glyph, pen + (self.digit - glyph.advance) * 0.5);
-                pen += self.digit;
-            } else {
-                place(glyph, pen);
-                pen += glyph.advance;
+            place(glyph, pen);
+            pen += glyph.advance;
+        }
+        (pen - GAP as f32).max(0.0)
+    }
+}
+
+/// Every character of the font, always in the same order.
+fn draw_all() -> Vec<(char, Drawing)> {
+    let mut all = Vec::new();
+    for block in FONT.split("\n: ").skip(1) {
+        let mut lines = block.lines();
+        let names = lines.next().unwrap_or_default().split_whitespace();
+        let rows: Vec<Vec<&str>> = lines
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| line.split_whitespace().collect())
+            .collect();
+        for (i, name) in names.enumerate() {
+            let width = rows[0][i].len();
+            let mut drawing = vec![vec![false; width]; ABOVE];
+            drawing.extend(rows.iter().map(|row| parse(row[i])));
+            all.extend(name.chars().next().map(|character| (character, drawing)));
+        }
+    }
+    let mut accented = Vec::new();
+    for (accent, letters, results) in ACCENTS {
+        for (letter, result) in letters.chars().zip(results.chars()) {
+            if let Some((_, base)) = all.iter().find(|(c, _)| *c == letter) {
+                accented.push((result, put_on(base, letter, accent)));
             }
         }
-        pen
     }
-}
-
-/// A glyph that still has to be drawn: its number, and where the pen goes in the atlas.
-type Drawing = (u16, Point);
-
-fn load_face(font: &Obj, characters: &[u16], packer: &mut Packer) -> (Face, Vec<Drawing>) {
-    let count = characters.len();
-    let mut ids = vec![0u16; count];
-    let mut advances = vec![Size::default(); count];
-    let mut bounds = vec![Rect::default(); count];
-    let length = count as isize;
-    let (ascent, descent) = unsafe {
-        let font = font.id();
-        // Returns false if a glyph is missing. Those get the number 0 and are left out below.
-        ffi::CTFontGetGlyphsForCharacters(font, characters.as_ptr(), ids.as_mut_ptr(), length);
-        ffi::CTFontGetAdvancesForGlyphs(font, 0, ids.as_ptr(), advances.as_mut_ptr(), length);
-        ffi::CTFontGetBoundingRectsForGlyphs(font, 0, ids.as_ptr(), bounds.as_mut_ptr(), length);
-        (ffi::CTFontGetAscent(font), ffi::CTFontGetDescent(font))
-    };
-
-    let mut glyphs = HashMap::new();
-    let mut drawings = Vec::new();
-    for i in 0..count {
-        let Some(character) = char::from_u32(characters[i].into()).filter(|_| ids[i] != 0) else {
-            continue;
-        };
-        let Rect { origin, size } = bounds[i];
-        let advance = advances[i].width as f32;
-        if size.width <= 0.0 || size.height <= 0.0 {
-            let space = Glyph {
-                advance,
-                ..Glyph::default()
-            };
-            glyphs.insert(character, space);
-            continue;
+    for (letter, result) in [('C', 'Ç'), ('c', 'ç')] {
+        if let Some((_, base)) = all.iter().find(|(c, _)| *c == letter) {
+            let mut drawing = base.clone();
+            let middle = drawing[0].len() / 2;
+            drawing[ROWS - 2][middle] = true;
+            drawing[ROWS - 1][middle - 1] = true;
+            accented.push((result, drawing));
         }
-        // Whole pixels, with one to spare for smooth edges. CoreText counts y upwards.
-        let left = origin.x.floor() - 1.0;
-        let bottom = origin.y.floor() - 1.0;
-        let width = (origin.x + size.width).ceil() + 1.0 - left;
-        let height = (origin.y + size.height).ceil() + 1.0 - bottom;
-        let (x, y) = packer.place(width as usize, height as usize);
-        let glyph = Glyph {
-            atlas: [x as f32, y as f32, width as f32, height as f32],
-            left: left as f32,
-            top: -(bottom + height) as f32,
-            advance,
-        };
-        glyphs.insert(character, glyph);
-        let pen = Point {
-            x: x as f64 - left,
-            y: y as f64 + height + bottom,
-        };
-        drawings.push((ids[i], pen));
     }
-    let digit = ('0'..='9')
-        .filter_map(|c| glyphs.get(&c))
-        .fold(0.0, |widest: f32, glyph| widest.max(glyph.advance));
-    let face = Face {
-        glyphs,
-        ascent: ascent as f32,
-        descent: descent as f32,
-        digit,
+    all.extend(accented);
+    all
+}
+
+fn parse(row: &str) -> Vec<bool> {
+    row.bytes().map(|b| b == b'#').collect()
+}
+
+/// A letter with an accent over it, with one empty row in between. No accent means two dots.
+fn put_on(base: &Drawing, letter: char, accent: &[&str]) -> Drawing {
+    let width = base[0].len();
+    let dots = if width.is_multiple_of(2) {
+        "#..#"
+    } else {
+        "#.#"
     };
-    (face, drawings)
-}
-
-unsafe fn draw_glyphs(font: Id, context: Id, height: usize, drawings: &[Drawing]) {
-    let ids: Vec<u16> = drawings.iter().map(|(id, _)| *id).collect();
-    let pens: Vec<Point> = drawings
-        .iter()
-        .map(|(_, pen)| Point {
-            x: pen.x,
-            y: height as f64 - pen.y,
-        })
-        .collect();
-    unsafe { ffi::CTFontDrawGlyphs(font, ids.as_ptr(), pens.as_ptr(), ids.len(), context) }
-}
-
-/// Places rectangles in rows from top to bottom.
-#[derive(Default)]
-struct Packer {
-    x: usize,
-    y: usize,
-    row_height: usize,
-}
-
-impl Packer {
-    fn place(&mut self, width: usize, height: usize) -> (usize, usize) {
-        assert!(width <= ATLAS_WIDTH, "glyph is too wide");
-        if self.x + width > ATLAS_WIDTH {
-            self.y += self.row_height;
-            (self.x, self.row_height) = (0, 0);
+    let accent = if accent.is_empty() { &[dots] } else { accent };
+    let wide = width.max(accent[0].len());
+    let aside = (wide - width) / 2;
+    let mut drawing = vec![vec![false; wide]; ROWS];
+    // Small letters are two rows lower. The dot of an i makes way.
+    let top = ABOVE + if letter.is_lowercase() { 2 } else { 0 };
+    for row in top..ROWS {
+        drawing[row][aside..aside + width].copy_from_slice(&base[row]);
+    }
+    let first = top - 1 - accent.len();
+    let left = (wide - accent[0].len()) / 2;
+    for (row, line) in accent.iter().enumerate() {
+        for (column, on) in parse(line).into_iter().enumerate() {
+            drawing[first + row][left + column] = on;
         }
-        let place = (self.x, self.y);
-        self.x += width;
-        self.row_height = self.row_height.max(height);
-        place
+    }
+    drawing
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_font_is_drawn_on_a_grid_and_has_all_letters() {
+        let all = draw_all();
+        for (character, rows) in &all {
+            assert_eq!(rows.len(), ROWS, "{character}");
+            assert!(rows.iter().all(|r| r.len() == rows[0].len()), "{character}");
+            let copies = all.iter().filter(|(c, _)| c == character).count();
+            assert_eq!(copies, 1, "{character}");
+        }
+        let needed = ('!'..='~').chain("ÄÖÜäöüßéèçñå–—…•„“”’←→↑↓∞·×°²³µ±".chars());
+        for character in needed {
+            assert!(all.iter().any(|(c, _)| *c == character), "{character}");
+        }
     }
 
-    fn height(&self) -> usize {
-        (self.y + self.row_height).max(1)
+    #[test]
+    fn digits_are_equally_wide() {
+        let all = draw_all();
+        let digits = all.iter().filter(|(c, _)| c.is_ascii_digit());
+        assert!(digits.clone().count() == 10);
+        assert!(
+            digits
+                .map(|(_, rows)| rows[0].len())
+                .all(|width| width == 4)
+        );
     }
 }

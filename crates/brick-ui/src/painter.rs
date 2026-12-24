@@ -1,8 +1,10 @@
 //! Draws rectangles and text. Everything drawn in a frame goes to the GPU in one call.
 
-use crate::text::{Fonts, Style};
+use crate::text::{BASELINE, CAPITAL, Font, MARGIN, Style};
+use crate::theme;
 use brick_core::Pod;
 use brick_gpu::{Commands, Device, DrawPipeline, Format, Math, Texture};
+use std::borrow::Cow;
 
 /// Red, green, blue and alpha, as on screen (sRGB).
 pub type Color = [f32; 4];
@@ -43,15 +45,26 @@ impl Rect {
     }
 }
 
-/// How a rectangle is filled.
+/// How a rectangle is filled. Corners are round, but made of blocks of [`theme::BLOCK`] points.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fill {
     pub color: Color,
     pub radius: f32,
+    /// The outline lies inside of the rectangle, over the filling.
     pub border: Color,
     pub border_width: f32,
-    /// Blurs the edge over this distance in both directions.
-    pub softness: f32,
+    /// Makes it a block that is lit from above: how much brighter its upper edge is, and how much
+    /// darker the lower one, from 0 to 1. Below 0 it looks sunk in instead.
+    pub bevel: f32,
+}
+
+impl Fill {
+    /// The same, but this opaque. 1 changes nothing.
+    pub fn faded(mut self, opacity: f32) -> Self {
+        self.color[3] *= opacity;
+        self.border[3] *= opacity;
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -72,8 +85,8 @@ struct Quad {
     glyph: [f32; 4],
     radius: f32,
     border_width: f32,
-    softness: f32,
-    padding: f32,
+    block: f32,
+    bevel: f32,
 }
 
 unsafe impl Pod for Quad {}
@@ -84,7 +97,7 @@ pub struct Painter {
     device: Device,
     /// For the window, and for images that can be saved.
     pipelines: [(Format, DrawPipeline); 2],
-    fonts: Fonts,
+    font: Font,
     scale: f32,
     clip: [f32; 4],
     quads: Vec<Quad>,
@@ -99,7 +112,7 @@ impl Painter {
         };
         Ok(Self {
             pipelines: [pipeline(Format::Bgra8)?, pipeline(Format::Rgba8)?],
-            fonts: Fonts::new(device, 1.0),
+            font: Font::new(device),
             scale: 1.0,
             clip: NO_CLIP,
             quads: Vec::new(),
@@ -109,10 +122,7 @@ impl Painter {
 
     /// Starts over with an empty image. `scale` is the number of pixels per point.
     pub fn begin(&mut self, scale: f32) {
-        if scale != self.scale {
-            self.fonts = Fonts::new(&self.device, scale);
-            self.scale = scale;
-        }
+        self.scale = scale;
         self.quads.clear();
         self.clip = NO_CLIP;
     }
@@ -122,6 +132,11 @@ impl Painter {
         self.clip = area.map_or(NO_CLIP, |r| {
             [r.x, r.y, r.x + r.width, r.y + r.height].map(|v| v * self.scale)
         });
+    }
+
+    /// Pixels on screen per point.
+    pub fn scale(&self) -> f32 {
+        self.scale
     }
 
     pub fn rect(&mut self, rect: Rect, fill: Fill) {
@@ -139,18 +154,34 @@ impl Painter {
             border: fill.border,
             glyph: [0.0; 4],
             radius: fill.radius * self.scale,
-            border_width: fill.border_width * self.scale,
-            softness: fill.softness * self.scale,
-            padding: 0.0,
+            border_width: snap(fill.border_width),
+            block: snap(theme::BLOCK).max(1.0),
+            bevel: fill.bevel,
         });
     }
 
     /// Width of a line of text in points.
     pub fn measure(&self, text: &str, style: Style) -> f32 {
-        self.fonts.face(style).layout(text, |_, _| {}) / self.scale
+        self.font.layout(text, |_, _| {}) * style.pixel()
     }
 
-    /// Draws a line of text, centered on the height `y`. `x` is its left end, middle or right end.
+    /// The text, or as much of its beginning as fits into a width, with dots at the end.
+    pub fn shorten<'a>(&self, text: &'a str, style: Style, width: f32) -> Cow<'a, str> {
+        if self.measure(text, style) <= width {
+            return text.into();
+        }
+        let mut short: String = text.into();
+        while short.pop().is_some() {
+            let dotted = format!("{}…", short.trim_end());
+            if self.measure(&dotted, style) <= width {
+                return dotted.into();
+            }
+        }
+        "".into()
+    }
+
+    /// Draws a line of text whose capital letters are centered on the height `y`. `x` is its left
+    /// end, middle or right end.
     pub fn text(&mut self, text: &str, [x, y]: Vec2, style: Style, align: Align, color: Color) {
         let width = self.measure(text, style);
         let x = match align {
@@ -158,25 +189,32 @@ impl Painter {
             Align::Center => x - width * 0.5,
             Align::Right => x - width,
         };
-        let face = self.fonts.face(style);
-        let baseline = (y * self.scale + (face.ascent - face.descent) * 0.5).round();
-        let start = x * self.scale;
+        // Pixels on screen for each pixel of the font.
+        let size = style.pixel() * self.scale;
+        let start = (x * self.scale).round();
+        let top = (y * self.scale - CAPITAL as f32 * size * 0.5).round();
+        let top = top - (BASELINE - CAPITAL as f32) * size;
         let (quads, clip) = (&mut self.quads, self.clip);
-        face.layout(text, |glyph, pen| {
+        self.font.layout(text, |glyph, pen| {
             if glyph.atlas[2] == 0.0 {
                 return;
             }
-            let left = (start + pen).round() + glyph.left;
+            let [_, _, width, height] = glyph.atlas;
             quads.push(Quad {
-                rect: [left, baseline + glyph.top, glyph.atlas[2], glyph.atlas[3]],
+                rect: [
+                    start + (pen - MARGIN as f32) * size,
+                    top,
+                    width * size,
+                    height * size,
+                ],
                 clip,
                 color,
                 border: [0.0; 4],
                 glyph: glyph.atlas,
                 radius: 0.0,
                 border_width: 0.0,
-                softness: 0.0,
-                padding: 0.0,
+                block: 0.0,
+                bevel: 0.0,
             });
         });
     }
@@ -194,7 +232,7 @@ impl Painter {
             pipeline,
             target,
             &self.quads,
-            &self.fonts.atlas,
+            &self.font.atlas,
             &[size.0 as f32, size.1 as f32],
             &self.device,
         );

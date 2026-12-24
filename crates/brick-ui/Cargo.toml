@@ -8,6 +8,8 @@ publish.workspace = true
 [dependencies]
 brick-core.workspace = true
 brick-gpu.workspace = true
+
+[dev-dependencies]
 brick-sys.workspace = true
 
 [lints]

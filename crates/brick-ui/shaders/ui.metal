@@ -10,20 +10,20 @@ struct Quad {
     float4 glyph;  // Position and size in the atlas. A width of 0 makes a shape instead.
     float radius;
     float border_width;
-    float softness; // Blurs the edge, for shadows.
-    float padding;
+    float block; // Size of the steps that corners are made of.
+    float bevel; // How much light falls on the upper edge, and is missing at the lower one.
 };
 
 struct Corner {
     float4 position [[position]];
     float2 local; // From the middle of the rectangle.
     float2 atlas;
-    uint index [[flat]];
     float4 color [[flat]];
     float4 border [[flat]];
     float4 clip [[flat]];
     float2 half_size [[flat]];
-    float3 shape [[flat]]; // Radius, border width, softness.
+    float4 shape [[flat]]; // Radius, border width, block, bevel.
+    float2 texel [[flat]]; // Size of a pixel on screen, in the atlas.
     bool is_glyph [[flat]];
 };
 
@@ -31,47 +31,72 @@ vertex Corner quad_vertex(uint corner [[vertex_id]], uint i [[instance_id]],
                           const device Quad *quads [[buffer(0)]],
                           constant float2 &screen [[buffer(1)]]) {
     const device Quad &quad = quads[i];
-    bool is_glyph = quad.glyph.z > 0.0;
     float2 share = float2(corner & 1, corner >> 1);
     float2 half_size = quad.rect.zw * 0.5;
-    // Room for the smooth edge.
-    float margin = is_glyph ? 0.0 : quad.softness + 1.0;
-    float2 local = (share * 2.0 - 1.0) * (half_size + margin);
-    float2 position = quad.rect.xy + half_size + local;
+    float2 position = quad.rect.xy + share * quad.rect.zw;
 
     Corner out;
     out.position = float4(position / screen * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0);
-    out.local = local;
+    out.local = (share * 2.0 - 1.0) * half_size;
     out.atlas = quad.glyph.xy + share * quad.glyph.zw;
-    out.index = i;
     out.color = quad.color;
     out.border = quad.border;
     out.clip = quad.clip;
     out.half_size = half_size;
-    out.shape =
-        float3(min(quad.radius, min(half_size.x, half_size.y)), quad.border_width, quad.softness);
-    out.is_glyph = is_glyph;
+    out.shape = float4(min(quad.radius, min(half_size.x, half_size.y)), quad.border_width,
+                       quad.block, quad.bevel);
+    out.texel = quad.glyph.zw / quad.rect.zw;
+    out.is_glyph = quad.glyph.z > 0.0;
     return out;
+}
+
+// How much of a pixel on screen the letter covers. Each pixel of the font stays a sharp square.
+// Where its edge lies within a pixel on screen, that pixel gets a share of it.
+static float letter(texture2d<float> atlas, float2 at, float2 texel) {
+    float2 low = at - texel * 0.5, high = at + texel * 0.5;
+    // Several, if a pixel of the font is smaller than one on screen.
+    int2 first = int2(floor(low)), last = int2(ceil(high)) - 1;
+    float sum = 0.0;
+    for (int y = first.y; y <= last.y; ++y) {
+        for (int x = first.x; x <= last.x; ++x) {
+            float2 corner = float2(x, y);
+            float2 share = saturate((min(high, corner + 1.0) - max(low, corner)) / texel);
+            sum += atlas.read(uint2(max(int2(x, y), 0))).r * share.x * share.y;
+        }
+    }
+    return saturate(sum);
+}
+
+// Whether a point belongs to the shape: a rectangle whose corners are quarter circles of blocks.
+static bool covers(float2 at, float2 half_size, float radius, float block) {
+    float2 inward = half_size - abs(at);
+    if (min(inward.x, inward.y) < 0.0) return false;
+    if (max(inward.x, inward.y) >= radius) return true;
+    float2 middle = (floor(inward / block) + 0.5) * block;
+    return distance(middle, float2(radius)) <= radius;
 }
 
 fragment float4 quad_fragment(Corner in [[stage_in]], texture2d<float> atlas [[texture(0)]]) {
     float2 at = in.position.xy;
     if (any(at < in.clip.xy) || any(at > in.clip.zw)) discard_fragment();
     if (in.is_glyph) {
-        // Glyphs lie on whole pixels, so each one maps to exactly one in the atlas.
-        float coverage = atlas.read(uint2(in.atlas)).r;
-        float alpha = in.color.a * coverage;
+        float alpha = in.color.a * letter(atlas, in.atlas, in.texel);
         return float4(in.color.rgb * alpha, alpha);
     }
-    float radius = in.shape.x;
-    float2 q = abs(in.local) - in.half_size + radius;
-    float distance = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius;
-    float softness = in.shape.z;
-    float inside =
-        softness > 0.0 ? 1.0 - smoothstep(-softness, softness, distance) : saturate(0.5 - distance);
-    float edge = in.shape.y > 0.0 ? saturate(0.5 + distance + in.shape.y) * in.border.a : 0.0;
-    // The outline lies over the filling.
-    float alpha = in.color.a * (1.0 - edge) + edge;
-    float3 color = in.color.rgb * in.color.a * (1.0 - edge) + in.border.rgb * edge;
-    return float4(color, alpha) * inside;
+    float radius = in.shape.x, outline = in.shape.y, block = in.shape.z, bevel = in.shape.w;
+    if (!covers(in.local, in.half_size, radius, block)) discard_fragment();
+
+    // The outline and the lit edges follow the steps of the corners: they are where the shape ends
+    // close by.
+    float2 out = select(float2(-1.0), float2(1.0), in.local > 0.0);
+    auto ends = [&](float2 by) { return !covers(in.local + by, in.half_size, radius, block); };
+    if (outline > 0.0 && (ends(float2(out.x * outline, 0.0)) || ends(float2(0.0, out.y * outline))))
+        return float4(in.border.rgb * in.border.a, in.border.a);
+    float3 color = in.color.rgb;
+    if (bevel != 0.0 && ends(float2(0.0, out.y * (outline + block)))) {
+        // A negative one is for something sunk in, which is dark at the top.
+        float light = -out.y * bevel;
+        color = mix(color, float3(light > 0.0), abs(light));
+    }
+    return float4(color * in.color.a, in.color.a);
 }

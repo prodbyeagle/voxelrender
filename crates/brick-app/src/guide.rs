@@ -162,9 +162,9 @@ impl Guide {
         let backing = Fill {
             color: [0.05, 0.055, 0.08, 0.55 * opacity],
             border: [icon.color[0], icon.color[1], icon.color[2], 0.9 * opacity],
-            border_width: 1.5,
-            radius: 9.0,
-            softness: 0.0,
+            border_width: theme::BLOCK,
+            radius: 3.0,
+            bevel: 0.0,
         };
         let frame = side + 12.0;
         let area = Rect::new(at[0] - frame * 0.5, at[1] - frame * 0.5, frame, frame);
@@ -205,14 +205,8 @@ fn show_strip(
         (middle + share * strip * 0.5, share, fade)
     };
     let painter = &mut ui.painter;
-    let [r, g, b, a] = theme::PANEL.color;
-    let backing = Fill {
-        color: [r, g, b, a * 0.55],
-        radius: 14.0,
-        ..Fill::default()
-    };
-    let area = Rect::new(middle - strip * 0.5, TOP - 14.0, strip, 28.0);
-    painter.rect(area, backing);
+    let area = Rect::new(middle - strip * 0.5, TOP - 15.0, strip, 30.0);
+    painter.rect(area, theme::PANEL.faded(0.7));
     for i in 0..24 {
         let (x, _, fade) = place(i as f32 * TAU / 24.0);
         if fade <= 0.0 {
@@ -220,7 +214,7 @@ fn show_strip(
         }
         if i % 3 == 0 {
             let is_main = i % 6 == 0;
-            let style = if is_main { Style::Strong } else { Style::Small };
+            let style = if is_main { Style::Body } else { Style::Small };
             let color: Color = [1.0, 1.0, 1.0, fade * if is_main { 0.95 } else { 0.55 }];
             painter.text(NAMES[i / 3], [x, TOP], style, Align::Center, color);
         } else {
@@ -228,7 +222,7 @@ fn show_strip(
                 color: [1.0, 1.0, 1.0, 0.28 * fade],
                 ..Fill::default()
             };
-            painter.rect(Rect::new(x - 0.75, TOP - 3.0, 1.5, 6.0), fill);
+            painter.rect(Rect::new(x - 0.75, TOP - 3.0, theme::BLOCK, 6.0), fill);
         }
     }
     let angle = ((target.at[0] - eye[0]) as f32).atan2(-(target.at[1] - eye[2]) as f32);
@@ -236,13 +230,8 @@ fn show_strip(
     let x = middle + share.clamp(-1.0, 1.0) * (strip * 0.5 - 10.0);
     let icon = &ICONS[target.icon];
     let side = 18.0;
-    let backing = Fill {
-        color: [0.05, 0.055, 0.08, 0.95],
-        radius: 6.0,
-        ..Fill::default()
-    };
     let area = Rect::new(x - side * 0.5, TOP - side * 0.5, side, side);
-    painter.rect(area.inset(-4.0), backing);
+    painter.rect(area.inset(-6.0), theme::RAISED);
     icon.draw(painter, area, 1.0);
 }
 
@@ -251,13 +240,7 @@ fn show_note(ui: &mut Ui, text: &str, (width, height): (f32, f32), opacity: f32)
     let painter = &mut ui.painter;
     let wide = painter.measure(text, Style::Title) + 44.0;
     let area = Rect::new((width - wide) * 0.5, height * 0.17, wide, 44.0);
-    let fill = Fill {
-        color: faded(theme::PANEL.color),
-        border: faded(theme::PANEL.border),
-        radius: 22.0,
-        ..theme::PANEL
-    };
-    painter.rect(area, fill);
+    painter.rect(area, theme::PANEL.faded(opacity));
     let at = [width * 0.5, area.y + 22.0];
     painter.text(text, at, Style::Title, Align::Center, faded(theme::TEXT));
 }

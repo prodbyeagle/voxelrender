@@ -1,8 +1,9 @@
 //! The screens around the game: main menu, pause, the player's settings, and loading.
 
+use crate::icons;
 use crate::menu::{control, find};
 use brick_core::Config;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
+use brick_ui::{Align, Color, Fill, Picture, Rect, Style, Ui, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Screen {
@@ -86,6 +87,14 @@ const PAGES: [(&str, &[&str]); 4] = [
             "ui_scale",
         ],
     ),
+];
+
+/// In the order of [`PAGES`].
+const PICTURES: [Picture; PAGES.len()] = [
+    icons::MONITOR,
+    icons::CAMERA,
+    icons::LOUDSPEAKER,
+    icons::GAMEPAD,
 ];
 
 const KEYS: [(&str, &str); 11] = [
@@ -175,10 +184,10 @@ pub fn show(
                 size,
                 size.1 * 0.42,
                 &[
-                    ("Spielen", Choice::Play),
-                    ("Neue Welt", Choice::NewWorld),
-                    ("Einstellungen", Choice::OpenSettings),
-                    ("Beenden", Choice::Quit),
+                    ("Spielen", &icons::PLAY, Choice::Play),
+                    ("Neue Welt", &icons::GLOBE, Choice::NewWorld),
+                    ("Einstellungen", &icons::GEAR, Choice::OpenSettings),
+                    ("Beenden", &icons::CROSS, Choice::Quit),
                 ],
             )
         }
@@ -192,10 +201,10 @@ pub fn show(
                 size,
                 size.1 * 0.36,
                 &[
-                    ("Weiterspielen", Choice::Play),
-                    ("Einstellungen", Choice::OpenSettings),
-                    ("Zum Hauptmenü", Choice::GoToTitle),
-                    ("Beenden", Choice::Quit),
+                    ("Weiterspielen", &icons::PLAY, Choice::Play),
+                    ("Einstellungen", &icons::GEAR, Choice::OpenSettings),
+                    ("Zum Hauptmenü", &icons::HOUSE, Choice::GoToTitle),
+                    ("Beenden", &icons::CROSS, Choice::Quit),
                 ],
             )
         }
@@ -226,7 +235,8 @@ fn settings(
     let defaults = Config::default();
     let mut choice = None;
     ui.panel("Einstellungen", "Rechtsklick: Standardwert", area, |ui| {
-        ui.tabs(&PAGES.map(|(name, _)| name), page);
+        let names: [_; 4] = std::array::from_fn(|i| (PAGES[i].0, &PICTURES[i]));
+        ui.tabs(&names, page);
         ui.space(6.0);
         if *page == 0 {
             ui.heading("Qualität");
@@ -240,7 +250,10 @@ fn settings(
         }
         match page {
             0 => {
-                if ui.buttons(&["Vollbild an oder aus"]).is_some() {
+                if ui
+                    .buttons(&[("Vollbild an oder aus", &icons::CORNERS)])
+                    .is_some()
+                {
                     choice = Some(Choice::ToggleFullScreen);
                 }
             }
@@ -253,7 +266,7 @@ fn settings(
             _ => {}
         }
         ui.space(8.0);
-        if ui.button("Fertig") {
+        if ui.button(("Fertig", &icons::CHECK)) {
             choice = Some(Choice::CloseSettings);
         }
     });
@@ -273,14 +286,14 @@ fn buttons(
     ui: &mut Ui,
     (width, height): (f32, f32),
     top: f32,
-    entries: &[(&str, Choice)],
+    entries: &[(&str, &Picture, Choice)],
 ) -> Option<Choice> {
     let width = (width - MENU_WIDTH) * 0.5;
     let area = Rect::new(width, top, MENU_WIDTH, (height - top).max(0.0));
     let mut choice = None;
     ui.column(area, |ui| {
-        for (label, action) in entries {
-            if ui.button(label) {
+        for (label, picture, action) in entries {
+            if ui.button((*label, *picture)) {
                 choice = Some(*action);
             }
         }
@@ -307,18 +320,23 @@ pub fn show_loading(ui: &mut Ui, size: (f32, f32), progress: Option<f32>, opacit
         Align::Center,
         color,
     );
-    let track = Rect::new(middle - 150.0, y, 300.0, 6.0);
-    let bar = |color| Fill {
-        color: faded(color),
-        radius: 3.0,
+    let track = Rect::new(middle - 150.0, y - 6.0, 300.0, 12.0);
+    // Lighter than usual, as it lies on black instead of a panel.
+    let groove = Fill {
+        color: theme::RAISED.color,
+        ..theme::SUNK
+    };
+    painter.rect(track, groove.faded(opacity));
+    let inside = track.inset(2.0 * theme::BLOCK);
+    let filled = Rect {
+        width: inside.width * progress.clamp(0.0, 1.0),
+        ..inside
+    };
+    let fill = Fill {
+        color: theme::ACCENT,
         ..Fill::default()
     };
-    painter.rect(track, bar([1.0, 1.0, 1.0, 0.14]));
-    let filled = Rect {
-        width: track.width * progress.clamp(0.0, 1.0),
-        ..track
-    };
-    painter.rect(filled, bar(theme::ACCENT));
+    painter.rect(filled, fill.faded(opacity));
     let percent = format!("{:.0} %", progress * 100.0);
     let color = faded(theme::TEXT_DIM);
     painter.text(
@@ -347,14 +365,15 @@ fn logo(ui: &mut Ui, x: f32, y: f32) {
     let painter = &mut ui.painter;
     let (first, second) = ("BRICK", "STORM");
     let widths = [first, second].map(|word| painter.measure(word, Style::Logo));
-    let left = x - (widths[0] + widths[1]) * 0.5;
+    let second_at = widths[0] + Style::Logo.pixel();
+    let left = x - (second_at + widths[1]) * 0.5;
     for (offset, colors) in [
         (4.0, [[0.0, 0.0, 0.0, 0.45]; 2]),
         (0.0, [theme::TEXT, theme::ACCENT]),
     ] {
         let at = [left, y + offset];
         painter.text(first, at, Style::Logo, Align::Left, colors[0]);
-        let at = [left + widths[0], y + offset];
+        let at = [left + second_at, y + offset];
         painter.text(second, at, Style::Logo, Align::Left, colors[1]);
     }
 }

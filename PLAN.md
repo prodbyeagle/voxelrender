@@ -248,7 +248,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-gen` | Terrain, biomes, which tree stands where, and loading it all around the viewer |
 | `brick-render` | Ray tracing, light, sky, final image |
 | `brick-map` | The map: land as a model made of blocks, at any scale |
-| `brick-ui` | Interface toolkit, independent of the game |
+| `brick-ui` | Interface toolkit, independent of the game. Its look is in `theme.rs`, its pixel font in `font.txt` |
 | `brick-app` | The game: window, input, camera, menu |
 | `brick-bench` | Compares the speed of the working tree with a commit |
 
