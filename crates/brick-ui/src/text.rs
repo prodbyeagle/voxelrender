@@ -34,7 +34,6 @@ pub enum Style {
     Body,
     Title,
     Huge,
-    Logo,
 }
 
 impl Style {
@@ -46,7 +45,6 @@ impl Style {
             Self::Body => 1.5,
             Self::Title => 2.0,
             Self::Huge => 3.0,
-            Self::Logo => 7.5,
         }
     }
 }
@@ -64,6 +62,7 @@ pub(crate) const BASELINE: f32 = (MARGIN + ABOVE + CAPITAL) as f32;
 
 pub(crate) struct Font {
     glyphs: HashMap<char, Glyph>,
+    drawings: HashMap<char, Drawing>,
 }
 
 /// A character as rows of pixels, from [`ABOVE`] rows over a capital to [`BELOW`] the baseline.
@@ -72,6 +71,7 @@ type Drawing = Vec<Vec<bool>>;
 impl Font {
     pub fn new(atlas: &mut Atlas) -> Self {
         let mut glyphs = HashMap::new();
+        let mut drawings = HashMap::new();
         for (character, rows) in draw_all() {
             let pixel = |on: &bool| if *on { [255; 4] } else { [0; 4] };
             let [x, y, width, height] = atlas.add(&Image {
@@ -89,6 +89,7 @@ impl Font {
                 advance: (width + GAP) as f32,
             };
             glyphs.insert(character, glyph);
+            drawings.insert(character, rows);
         }
         let space = Glyph {
             advance: SPACE as f32,
@@ -96,7 +97,27 @@ impl Font {
         };
         glyphs.insert(' ', space);
         glyphs.insert('\u{A0}', space);
-        Self { glyphs }
+        Self { glyphs, drawings }
+    }
+
+    /// Every pixel of a line of capital letters: its column and row, and whether there is none
+    /// above it.
+    pub fn pixels(&self, text: &str) -> Vec<([usize; 2], bool)> {
+        let mut pixels = Vec::new();
+        let mut left = 0;
+        for character in text.chars() {
+            let Some(rows) = self.drawings.get(&character) else {
+                left += SPACE + GAP;
+                continue;
+            };
+            for (y, row) in rows.iter().enumerate().skip(ABOVE) {
+                for (x, _) in row.iter().enumerate().filter(|(_, on)| **on) {
+                    pixels.push(([left + x, y - ABOVE], !rows[y - 1][x]));
+                }
+            }
+            left += rows[0].len() + GAP;
+        }
+        pixels
     }
 
     /// Calls `place` with every character and where it starts. Returns the width without the gap

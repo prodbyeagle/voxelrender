@@ -135,6 +135,72 @@ impl Footprints {
     }
 }
 
+/// Pixels of [`Drawing`] are as wide as this many tiny voxels.
+const DRAWN: usize = 2;
+
+/// A plant seen from the front, without anything around it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Drawing {
+    pub width: usize,
+    /// Row by row from the top: the material, and how bright it is, with 1 for as it is.
+    pub pixels: Vec<Option<(Voxel, f32)>>,
+}
+
+/// Draws one of the variants of a plant that grows on `ground`, from the side that shows most of it.
+pub fn draw(shape: usize, variant: usize, ground: Voxel) -> Drawing {
+    let model = &library().models[shape * VARIANTS + variant % VARIANTS];
+    let tint = if TINTS.contains(&ground) {
+        ground
+    } else {
+        materials::STEM
+    };
+    let count = |drawing: &Drawing| drawing.pixels.iter().flatten().count();
+    let [front, side] = [false, true].map(|aside| draw_from(model, aside, tint));
+    if count(&side) > count(&front) {
+        side
+    } else {
+        front
+    }
+}
+
+fn draw_from(model: &Canvas, aside: bool, tint: Voxel) -> Drawing {
+    let (columns, rows) = (WIDTH / DRAWN, model.height / DRAWN);
+    let mut pixels = Vec::with_capacity(columns * rows);
+    for row in (0..rows).rev() {
+        for column in 0..columns {
+            // What is closest, of all tiny voxels behind this pixel.
+            let seen = (0..WIDTH * DRAWN * DRAWN).find_map(|i| {
+                let (deep, i) = (i / (DRAWN * DRAWN), i % (DRAWN * DRAWN));
+                let along = column * DRAWN + i % DRAWN;
+                let y = row * DRAWN + i / DRAWN;
+                let (x, z) = if aside {
+                    (WIDTH - 1 - deep, along)
+                } else {
+                    (along, deep)
+                };
+                let voxel = model.voxels[x + WIDTH * (z + WIDTH * y)];
+                (voxel != 0).then_some((voxel, deep))
+            });
+            pixels.push(seen.map(|(voxel, deep)| {
+                let material = voxel & 0xFF;
+                let material = if material == TINT { tint } else { material };
+                // What is further back gets less light.
+                let light = 1.1 - 0.35 * deep as f32 / WIDTH as f32;
+                (material, f32::from(voxel >> 8) / 128.0 * light)
+            }));
+        }
+    }
+    let used = |column: &usize| (0..rows).any(|row| pixels[row * columns + column].is_some());
+    let first = (0..columns).find(used).unwrap_or(0);
+    let last = (0..columns).rfind(used).unwrap_or(0);
+    let top = pixels.iter().position(Option::is_some).unwrap_or(0) / columns;
+    let rows = pixels.chunks(columns).skip(top);
+    Drawing {
+        width: last - first + 1,
+        pixels: rows.flat_map(|row| &row[first..=last]).copied().collect(),
+    }
+}
+
 pub struct Library {
     models: Vec<Canvas>,
 }
@@ -295,6 +361,23 @@ fn blocks(voxels: &[u16], width: usize) -> Vec<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drawings_show_the_whole_plant_and_nothing_else() {
+        for (shape, plant) in SHAPES.iter().enumerate() {
+            let drawing = draw(shape, 0, materials::GRASS);
+            let rows: Vec<_> = drawing.pixels.chunks(drawing.width).collect();
+            let name = plant.name;
+            assert!(rows.iter().all(|row| row.len() == drawing.width), "{name}");
+            assert!(rows[0].iter().any(Option::is_some), "{name}");
+            for column in [0, drawing.width - 1] {
+                assert!(rows.iter().any(|row| row[column].is_some()), "{name}");
+            }
+        }
+        let grass = |ground| draw(0, 0, ground).pixels.into_iter().flatten().next();
+        assert_eq!(grass(materials::MYCELIUM).unwrap().0, materials::MYCELIUM);
+        assert_eq!(grass(materials::SAND).unwrap().0, materials::STEM);
+    }
 
     #[test]
     fn every_plant_is_drawn_and_fits() {

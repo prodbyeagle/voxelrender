@@ -1,7 +1,9 @@
 use brick_core::png::Image;
 use brick_gpu::{Commands, Device};
 use brick_sys::AutoreleasePool;
-use brick_ui::{Align, Fill, Input, Picture, Rect, Slider, Style, Ui, theme};
+use brick_ui::{
+    Align, Entry, Fill, Input, Materials, Picture, Plant, Rect, Slider, Style, Ui, theme,
+};
 
 /// A white square, stripes side by side, and a large picture whose left half is see-through red.
 const WHITE: Picture = Picture(0);
@@ -46,7 +48,7 @@ fn new_ui() -> Ui {
 
 const AREA: Rect = Rect::new(0.0, 0.0, 400.0, 400.0);
 /// The first control lies below the title, the second one row further down.
-const FIRST_ROW: f32 = 48.0 + 16.0;
+const FIRST_ROW: f32 = 58.0 + 16.0;
 const ROW: f32 = 32.0;
 
 /// Values that the controls of the test panel change.
@@ -103,8 +105,8 @@ fn play(inputs: &[Input]) -> Values {
 
 #[test]
 fn sliders_follow_the_mouse() {
-    // The track starts at 16 + 42 % of the 368 points between the paddings, and is 37 % long.
-    let (start, length) = (170.56, 136.16);
+    // The track starts at 18 + 42 % of the 364 points between the paddings, and is 37 % long.
+    let (start, length) = (170.88, 134.68);
     assert_eq!(play(&[at(start, 0)]), START, "hovering changes nothing");
     let middle = press(start + length * 0.5, 0);
     assert_eq!(play(&[at(0.0, 0), middle]).volume, 5.0);
@@ -211,7 +213,7 @@ fn digits_are_equally_wide_and_unknown_characters_visible() {
 fn clipping_cuts_shapes_off() {
     let pixels = draw((20, 10), 1.0, |ui| {
         let fill = Fill {
-            color: theme::ACCENT,
+            color: [1.0; 4],
             ..Fill::default()
         };
         ui.painter.set_clip(Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
@@ -224,7 +226,7 @@ fn clipping_cuts_shapes_off() {
 
 #[test]
 fn knobs_stay_put_when_grabbed_and_at_the_ends() {
-    let (start, length) = (170.56, 136.16);
+    let (start, length) = (170.88, 134.68);
     // The knob sits in the middle. Grab it five points off.
     let grabbed = press(start + length * 0.5 + 5.0, 0);
     assert_eq!(play(&[at(0.0, 0), grabbed]), START);
@@ -271,11 +273,11 @@ fn scrolling_stops_at_the_ends_without_jumping() {
     assert_eq!(click(0.0), Some(0));
     assert_eq!(click(50.0), Some(0), "nothing is above the start");
     assert_eq!(click(-ROW * 3.0), Some(3));
-    // 30 rows of 32 points, of which 344 are visible.
+    // 30 rows of 32 points, of which 328.5 are visible.
     let last = click(-1e5);
-    assert_eq!(last, Some(19));
+    assert_eq!(last, Some(20));
     assert_eq!(click(-500.0), last, "nothing is below the end");
-    assert_eq!(click(ROW), Some(18), "going back works at once");
+    assert_eq!(click(ROW), Some(19), "going back works at once");
 }
 
 #[test]
@@ -306,7 +308,7 @@ fn lists_and_pictures_report_what_was_clicked() {
         ui.panel("", "", AREA, |ui| {
             for i in 0..2 {
                 let (picture, is_clicked) = ui.item("Name", "5 m", false);
-                assert_eq!((picture.x, picture.width), (16.0, 18.0));
+                assert_eq!((picture.x, picture.width), (18.0, 13.5));
                 if is_clicked {
                     clicked = Some(i);
                 }
@@ -321,7 +323,7 @@ fn lists_and_pictures_report_what_was_clicked() {
         ..Input::default()
     };
     // Two entries of 38 points below the title, and then pictures of about 93 points.
-    let start = 48.0;
+    let start = 58.0;
     for (y, expected) in [(20.0, 0), (57.0, 1)] {
         show(at(0.0, 0));
         assert_eq!(show(press_at(100.0, start + y)).0, Some(expected));
@@ -357,7 +359,7 @@ fn outlines_follow_the_steps_of_corners() {
             radius: 6.0,
             border: [1.0; 4],
             border_width: theme::BLOCK,
-            bevel: 0.0,
+            ..Fill::default()
         };
         ui.painter.rect(Rect::new(0.0, 0.0, 20.0, 20.0), fill);
     });
@@ -541,4 +543,109 @@ fn tiny_text_keeps_all_of_its_strokes() {
         let share = covered(scale) / whole;
         assert!((0.97..1.03).contains(&share), "{scale}: {share}");
     }
+}
+
+#[test]
+fn boards_of_a_signpost_are_clicked_even_with_little_room() {
+    let _pool = AutoreleasePool::new();
+    let entry = |label, is_back| Entry {
+        label,
+        picture: WHITE,
+        is_back,
+    };
+    for height in [400.0, 200.0] {
+        let mut ui = new_ui();
+        let mut show = |y: f32, pressed| {
+            let input = Input {
+                cursor: [200.0, y],
+                pressed,
+                ..Input::default()
+            };
+            ui.begin(input, 1.0, 0.1);
+            let entries = [
+                entry("Play", false),
+                entry("Map", false),
+                entry("Quit", true),
+            ];
+            ui.signpost(Rect::new(50.0, 0.0, 300.0, height), height, &entries)
+        };
+        let mut hits: Vec<usize> = Vec::new();
+        for y in (0..height as i32).step_by(4) {
+            assert_eq!(show(y as f32, false), None);
+            hits.extend(show(y as f32, true));
+        }
+        hits.dedup();
+        assert_eq!(hits, [0, 1, 2], "{height}");
+    }
+}
+
+#[test]
+fn the_foot_of_a_panel_stays_in_place_and_can_be_clicked() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut switches = [false; 30];
+    let mut show = |y: f32, pressed| {
+        let input = Input {
+            cursor: [380.0, y],
+            pressed,
+            ..Input::default()
+        };
+        ui.begin(input, 1.0, 0.1);
+        let mut is_done = false;
+        let contents = |ui: &mut Ui| {
+            for on in &mut switches {
+                ui.switch("", on, false);
+            }
+        };
+        ui.panel_with_foot("", "", AREA, contents, 50.0, |ui| {
+            is_done = ui.button("Done");
+        });
+        (is_done, switches.contains(&true))
+    };
+    let y = 400.0 - 13.5 - 25.0;
+    assert_eq!(show(y, false), (false, false));
+    // Switches that are scrolled out of sight lie below, and must not notice.
+    assert_eq!(show(y, true), (true, false));
+}
+
+#[test]
+fn the_look_follows_the_place_slowly() {
+    draw((1, 1), 1.0, |ui| {
+        let snow = Materials {
+            turf: [1.0; 3],
+            ..Materials::default()
+        };
+        let lava = Materials {
+            turf: [1.0, 0.0, 0.0],
+            ..Materials::default()
+        };
+        let green = |ui: &Ui| ui.theme.turf.color[1];
+        ui.build_from(snow, &[]);
+        assert_eq!(green(ui), 1.0, "the first one is there at once");
+        ui.build_from(lava, &[]);
+        ui.begin(Input::default(), 1.0, 0.1);
+        assert!((0.5..0.99).contains(&green(ui)));
+        for _ in 0..100 {
+            ui.begin(Input::default(), 1.0, 0.1);
+        }
+        assert!(green(ui) < 0.01);
+    });
+}
+
+#[test]
+fn plants_stand_on_panels() {
+    let lit_above = |plants: &[Plant]| {
+        let pixels = draw((200, 100), 1.0, |ui| {
+            ui.build_from(Materials::default(), plants);
+            ui.land(Rect::new(10.0, 50.0, 180.0, 40.0), 1.0);
+        });
+        // Turf begins a little above the panel.
+        pixels[..200 * 46].iter().filter(|p| **p > 0).count()
+    };
+    assert_eq!(lit_above(&[]), 0);
+    let plant = Plant {
+        picture: WHITE,
+        share: 0.1,
+    };
+    assert!(lit_above(&[plant]) > 50);
 }

@@ -101,11 +101,11 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
             color,
             ..Fill::default()
         };
-        ui.painter.rect(track, bar(theme::SUNK.color));
+        ui.painter.rect(track, bar(ui.theme.sunk.color));
         let color = if peak > 0.9 {
             theme::WARNING
         } else {
-            theme::ACCENT
+            ui.theme.accent
         };
         ui.painter.rect(filled, bar(color));
         top += 9.0;
@@ -198,9 +198,10 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
         area,
         Fill {
             radius: RADAR * 0.5,
-            ..theme::SUNK
+            ..ui.theme.sunk
         },
     );
+    let accent = ui.theme.accent;
     let mut mark = |at: [f32; 2], size: f32, color| {
         let mark = Rect::new(at[0] - size * 0.5, at[1] - size * 0.5, size, size);
         ui.painter.rect(mark, dot(color, size * 0.5));
@@ -221,7 +222,7 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
         let color = match note.sound.bus() {
             Bus::Water => [0.45, 0.75, 1.0, 1.0],
             Bus::World => [0.6, 0.95, 0.6, 1.0],
-            _ => theme::ACCENT,
+            _ => accent,
         };
         mark(at, 4.0 + 8.0 * note.gain.sqrt().min(1.0), color);
     }

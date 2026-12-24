@@ -151,7 +151,7 @@ impl Guide {
         }
         let at = [width * 0.5 + at[0], height * 0.5 + at[1]];
         let icon = &ICONS[target.icon];
-        let side = if is_seen { 27.0 } else { 22.0 };
+        let side = 18.0;
         // In the way as little as possible, when looking right at it.
         let to_middle = (at[0] - width * 0.5).hypot(at[1] - height * 0.5);
         let opacity = if to_middle < 40.0 && away < 60.0 {
@@ -164,7 +164,7 @@ impl Guide {
             border: [icon.color[0], icon.color[1], icon.color[2], 0.9 * opacity],
             border_width: theme::BLOCK,
             radius: 3.0,
-            bevel: 0.0,
+            ..Fill::default()
         };
         let frame = side + 12.0;
         let area = Rect::new(at[0] - frame * 0.5, at[1] - frame * 0.5, frame, frame);
@@ -204,9 +204,10 @@ fn show_strip(
         let fade = ((1.0 - share.abs()) * 3.5).clamp(0.0, 1.0);
         (middle + share * strip * 0.5, share, fade)
     };
+    let (sign, raised) = (ui.theme.sign, ui.theme.raised);
     let painter = &mut ui.painter;
     let area = Rect::new(middle - strip * 0.5, TOP - 15.0, strip, 30.0);
-    painter.rect(area, theme::PANEL.faded(0.7));
+    painter.rect(area, sign.faded(0.85));
     for i in 0..24 {
         let (x, _, fade) = place(i as f32 * TAU / 24.0);
         if fade <= 0.0 {
@@ -229,18 +230,19 @@ fn show_strip(
     let (_, share, _) = place(angle);
     let x = middle + share.clamp(-1.0, 1.0) * (strip * 0.5 - 10.0);
     let icon = &ICONS[target.icon];
-    let side = 18.0;
+    let side = 13.5;
     let area = Rect::new(x - side * 0.5, TOP - side * 0.5, side, side);
-    painter.rect(area.inset(-6.0), theme::RAISED);
+    painter.rect(area.inset(-6.0), raised);
     painter.picture(icon.picture, area, 1.0);
 }
 
 fn show_note(ui: &mut Ui, text: &str, (width, height): (f32, f32), opacity: f32) {
     let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
+    let sign = ui.theme.sign;
     let painter = &mut ui.painter;
     let wide = painter.measure(text, Style::Title) + 44.0;
     let area = Rect::new((width - wide) * 0.5, height * 0.17, wide, 44.0);
-    painter.rect(area, theme::PANEL.faded(opacity));
+    painter.rect(area, sign.faded(opacity));
     let at = [width * 0.5, area.y + 22.0];
     painter.text(text, at, Style::Title, Align::Center, faded(theme::TEXT));
 }

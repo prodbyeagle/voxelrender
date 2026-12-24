@@ -67,6 +67,8 @@ const ROUTE_GAP: f64 = 0.021;
 const TRAIL_STEP: f64 = 3.0;
 const TRAIL_MARKS: usize = 3000;
 
+/// Above the panel, for what grows on it.
+const GROWING: f32 = 14.0;
 const PANEL_WIDTH: f32 = 268.0;
 const MARGIN: f32 = 18.0;
 const COMPASS: f32 = 30.0;
@@ -1144,14 +1146,14 @@ impl MapScreen {
         };
         let left = MARGIN + 6.0;
         let bottom = self.size.1 - MARGIN;
-        shadowed(
+        bright(
             ui,
             name,
             [left, bottom - 34.0],
             (Style::Huge, Align::Left),
             opacity,
         );
-        shadowed(
+        bright(
             ui,
             &text,
             [left, bottom - 8.0],
@@ -1168,7 +1170,7 @@ impl MapScreen {
         let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
         let dial = Fill {
             radius: COMPASS,
-            ..theme::PANEL
+            ..ui.theme.sign
         };
         ui.painter.rect(area, dial.faded(opacity));
         for (i, name) in ["N", "", "O", "", "S", "", "W", ""].iter().enumerate() {
@@ -1188,7 +1190,7 @@ impl MapScreen {
                 continue;
             }
             let color = if i == 0 {
-                theme::ACCENT
+                ui.theme.accent
             } else {
                 theme::TEXT_DIM
             };
@@ -1210,16 +1212,16 @@ impl MapScreen {
         let area = self.modes();
         self.covered.push(area);
         let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
-        ui.painter.rect(area, theme::SUNK.faded(opacity));
+        ui.painter.rect(area, ui.theme.sunk.faded(opacity));
         let half = area.width * 0.5;
         for (i, name) in MODES.iter().enumerate() {
             let part = Rect::new(area.x + half * i as f32, area.y, half, area.height);
             let is_chosen = (i == 1) == around.is_creative;
             if is_chosen {
-                ui.painter.rect(part, theme::CHOSEN.faded(opacity));
+                ui.mark(part, opacity);
             }
             let color = if is_chosen {
-                theme::INK
+                theme::TEXT
             } else {
                 theme::TEXT_DIM
             };
@@ -1292,7 +1294,7 @@ impl MapScreen {
         }
         let at = [right - width * 0.5, y - 14.0];
         let text = describe_distance(length);
-        shadowed(ui, &text, at, (Style::Small, Align::Center), opacity);
+        bright(ui, &text, at, (Style::Small, Align::Center), opacity);
     }
 
     fn show_keys(&self, ui: &mut Ui, opacity: f32) {
@@ -1328,8 +1330,14 @@ impl MapScreen {
         let player = around.player();
         self.selected = self.selected.filter(|i| *i < points.all().len());
         let area = |height: f32| {
-            let most = self.size.1 - top - MARGIN - 90.0;
-            Rect::new(MARGIN, top, PANEL_WIDTH, height.min(most.max(120.0)))
+            let most = self.size.1 - top - GROWING - MARGIN - 90.0;
+            let height = Ui::panel_height(height);
+            Rect::new(
+                MARGIN,
+                top + GROWING,
+                PANEL_WIDTH,
+                height.min(most.max(120.0)),
+            )
         };
         let Some(i) = self.selected else {
             let mut order: Vec<(usize, f64)> = points
@@ -1339,7 +1347,7 @@ impl MapScreen {
                 .map(|(i, point)| (i, distance(point.at, player)))
                 .collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let area = area(64.0 + 38.0 * order.len() as f32);
+            let area = area(38.0 * order.len() as f32);
             self.covered.push(area);
             let mut chosen = None;
             ui.panel("Wegpunkte", "", area, |ui| {
@@ -1363,7 +1371,7 @@ impl MapScreen {
 
         let point = points.all()[i].clone();
         let is_target = points.target_index() == Some(i);
-        let area = area(274.0);
+        let area = area(216.0);
         self.covered.push(area);
         let away = describe_distance(distance(point.at, player));
         let mut icon = point.icon;
@@ -1483,12 +1491,7 @@ pub fn describe_distance(meters: f64) -> String {
     }
 }
 
-/// Text that can be read on anything.
-fn shadowed(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
-    // One pixel of the font down and to the right.
-    let below = [at[0] + style.pixel(), at[1] + style.pixel()];
-    let shadow = [0.0, 0.0, 0.0, 0.55 * opacity];
-    ui.painter.text(text, below, style, align, shadow);
+fn bright(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
     let color = [1.0, 1.0, 1.0, 0.95 * opacity];
     ui.painter.text(text, at, style, align, color);
 }
@@ -1498,9 +1501,9 @@ pub fn label(ui: &mut Ui, text: &str, [x, y]: [f32; 2], opacity: f32) {
     let width = ui.painter.measure(text, Style::Small) + 16.0;
     let area = Rect::new(x - width * 0.5, y - 10.0, width, 20.0);
     let fill = Fill {
-        radius: 3.0,
         bevel: 0.0,
-        ..theme::PANEL
+        grain: 0.0,
+        ..ui.theme.sign
     };
     ui.painter.rect(area, fill.faded(opacity * 0.9));
     let color = [1.0, 1.0, 1.0, 0.95 * opacity];

@@ -42,6 +42,8 @@ pub struct Biome {
     pub name: String,
     /// What stands for it in menus, by name. The game knows the names.
     pub icon: Option<String>,
+    /// The material whose color everything chosen or switched on has in menus.
+    pub accent: Voxel,
     pub climate: Climate,
     pub ground: Voxel,
     pub soil: Voxel,
@@ -84,6 +86,7 @@ impl Biome {
         Self {
             name: name.into(),
             icon: None,
+            accent: materials::FLOWER,
             climate: Climate::default(),
             ground: materials::GRASS,
             soil: materials::DIRT,
@@ -125,6 +128,7 @@ impl Biome {
         let list = || value.split(',').map(str::trim);
         match key {
             "icon" => self.icon = Some(value.into()),
+            "accent" => self.accent = find_material(value)?,
             "temperature" => self.climate.temperature = number(-1.0, 1.0)?,
             "moisture" => self.climate.moisture = number(-1.0, 1.0)?,
             "magic" => self.climate.magic = number(0.0, 1.0)?,

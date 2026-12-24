@@ -13,6 +13,8 @@ use brick_world::{Voxel, is_plant, materials};
 
 const WIDTH: f32 = 460.0;
 const MARGIN: f32 = 14.0;
+/// Above the menu, for what grows on it.
+const TURF_ROOM: f32 = 16.0;
 const BIOMES_PER_ROW: usize = 4;
 const PRESETS_PER_ROW: usize = 4;
 /// Cells along each side of the biome map, and how many meters each one is wide.
@@ -284,9 +286,9 @@ pub fn show(
     let panel_width = WIDTH.min(width - 2.0 * MARGIN);
     let area = Rect::new(
         width - panel_width - MARGIN,
-        MARGIN,
+        MARGIN + TURF_ROOM,
         panel_width,
-        height - 2.0 * MARGIN,
+        height - 2.0 * MARGIN - TURF_ROOM,
     );
     let mut action = None;
     let title = format!("Debug · {}", PAGES[menu.page].0);
@@ -668,6 +670,7 @@ fn draw_map(ui: &mut Ui, menu: &mut Menu, world: &World) {
     let area = ui.reserve(side + 8.0);
     let left = area.x + (area.width - side) * 0.5;
     let size = side / MAP_CELLS as f32;
+    let accent = ui.theme.accent;
     let painter = &mut ui.painter;
     for (i, biome) in map.cells.iter().enumerate() {
         let (row, column) = (i as i32 / MAP_CELLS, i as i32 % MAP_CELLS);
@@ -703,7 +706,7 @@ fn draw_map(ui: &mut Ui, menu: &mut Menu, world: &World) {
     }
     painter.rect(
         Rect::new(at[0] - 4.0, at[1] - 4.0, 8.0, 8.0),
-        solid(theme::ACCENT, 4.0),
+        solid(accent, 4.0),
     );
 
     // Which color is which biome, in two columns.

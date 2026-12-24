@@ -33,7 +33,7 @@ static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
 fn color(span: &Span) -> Color {
     match span.lane {
-        Lane::Main => theme::ACCENT,
+        Lane::Main => [0.98, 0.47, 0.63, 1.0],
         Lane::Generation => theme::WARNING,
         Lane::Gpu => GPU,
         Lane::GpuSteps => {

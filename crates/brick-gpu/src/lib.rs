@@ -862,6 +862,8 @@ impl Commands {
                 0 => usize; ()];
             msg![encoder, sel::set_vertex_bytes(), bytes.as_ptr() => *const u8,
                 bytes.len() => usize, 1 => usize; ()];
+            msg![encoder, sel::set_fragment_buffer(), buffer.obj.id() => Id, 0 => usize,
+                0 => usize; ()];
             msg![encoder, sel::set_fragment_texture(), texture.0.id() => Id, 0 => usize; ()];
             msg![encoder, sel::draw_primitives(), PRIMITIVE_TRIANGLE_STRIP => usize, 0 => usize,
                 4 => usize, instances.len() => usize; ()];

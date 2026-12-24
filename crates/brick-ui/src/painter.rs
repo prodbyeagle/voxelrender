@@ -46,6 +46,23 @@ impl Rect {
     }
 }
 
+/// What a rectangle is made of. The numbers are those in `shaders/ui.metal`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[repr(u32)]
+pub enum Pattern {
+    #[default]
+    Plain,
+    /// Voxels of [`theme::VOXEL`] points.
+    Voxels,
+    Wood,
+    /// The same with fibers from top to bottom.
+    UprightWood,
+    /// Voxels that hang down from the upper edge. Nothing is drawn below them.
+    Turf,
+    /// Light that gets weaker over the width of the radius.
+    Glow,
+}
+
 /// How a rectangle is filled. Corners are round, but made of blocks of [`theme::BLOCK`] points.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Fill {
@@ -57,6 +74,17 @@ pub struct Fill {
     /// Makes it a block that is lit from above: how much brighter its upper edge is, and how much
     /// darker the lower one, from 0 to 1. Below 0 it looks sunk in instead.
     pub bevel: f32,
+    pub pattern: Pattern,
+    /// How much the parts of the pattern differ in brightness, from 0 to 1.
+    pub grain: f32,
+    /// Things with the same number and size have the same pattern.
+    pub seed: u32,
+    /// Color of a second layer at the bottom. There is none if it is see-through.
+    pub under: Color,
+    /// How far the right end is a point like that of an arrow, or the left one if negative.
+    pub tip: f32,
+    /// How far voxels are missing at the lower edge.
+    pub ragged: f32,
 }
 
 impl Fill {
@@ -83,11 +111,19 @@ struct Quad {
     clip: [f32; 4],
     color: Color,
     border: Color,
+    under: Color,
     atlas: [f32; 4],
     radius: f32,
     border_width: f32,
     block: f32,
     bevel: f32,
+    tip: f32,
+    ragged: f32,
+    voxel: f32,
+    grain: f32,
+    pattern: u32,
+    seed: u32,
+    unused: [u32; 2],
 }
 
 unsafe impl Pod for Quad {}
@@ -100,11 +136,19 @@ impl Quad {
             clip,
             color,
             border: [0.0; 4],
+            under: [0.0; 4],
             atlas,
             radius: 0.0,
             border_width: 0.0,
             block: 0.0,
             bevel: 0.0,
+            tip: 0.0,
+            ragged: 0.0,
+            voxel: 0.0,
+            grain: 0.0,
+            pattern: 0,
+            seed: 0,
+            unused: [0; 2],
         }
     }
 }
@@ -124,28 +168,40 @@ pub struct Painter {
     quads: Vec<Quad>,
 }
 
+/// Puts letters and pictures into one texture. Returns where the pictures are.
+fn pack(device: &Device, pictures: &[Image]) -> (Font, Vec<[f32; 4]>, Texture) {
+    let mut atlas = Atlas::new();
+    let font = Font::new(&mut atlas);
+    let place = |image| atlas.add(image).map(|v| v as f32);
+    let places = pictures.iter().map(place).collect();
+    let atlas = atlas.finish();
+    let texture = device.new_image(atlas.width, &atlas.pixels);
+    (font, places, texture)
+}
+
 impl Painter {
     pub fn new(device: &Device, pictures: &[Image]) -> Result<Self, String> {
+        let (font, pictures, atlas) = pack(device, pictures);
         let library = device.compile(include_str!("../shaders/ui.metal"), Math::Fast)?;
         let pipeline = |format| {
             let pipeline = library.draw_pipeline("quad_vertex", "quad_fragment", format)?;
             Ok::<_, String>((format, pipeline))
         };
-        let mut atlas = Atlas::new();
-        let font = Font::new(&mut atlas);
-        let place = |image| atlas.add(image).map(|v| v as f32);
-        let pictures = pictures.iter().map(place).collect();
-        let atlas = atlas.finish();
         Ok(Self {
             pipelines: [pipeline(Format::Bgra8)?, pipeline(Format::Rgba8)?],
             font,
             pictures,
-            atlas: device.new_image(atlas.width, &atlas.pixels),
+            atlas,
             scale: 1.0,
             clip: NO_CLIP,
             quads: Vec::new(),
             device: device.clone(),
         })
+    }
+
+    /// Shows other images for each [`Picture`] from now on.
+    pub fn set_pictures(&mut self, pictures: &[Image]) {
+        (self.font, self.pictures, self.atlas) = pack(&self.device, pictures);
     }
 
     /// Starts over with an empty image. `scale` is the number of pixels per point.
@@ -175,16 +231,26 @@ impl Painter {
         if right <= x || bottom <= y {
             return;
         }
+        // Whole pixels, or patterns would look uneven.
+        let block = snap(theme::BLOCK).max(1.0);
         self.quads.push(Quad {
             rect: [x, y, right - x, bottom - y],
             clip: self.clip,
             color: fill.color,
             border: fill.border,
+            under: fill.under,
             atlas: [0.0; 4],
             radius: fill.radius * self.scale,
             border_width: snap(fill.border_width),
-            block: snap(theme::BLOCK).max(1.0),
+            block,
             bevel: fill.bevel,
+            tip: fill.tip * self.scale,
+            ragged: fill.ragged * self.scale,
+            voxel: block * (theme::VOXEL / theme::BLOCK),
+            grain: fill.grain,
+            pattern: fill.pattern as u32,
+            seed: fill.seed,
+            unused: [0; 2],
         });
     }
 
@@ -209,8 +275,17 @@ impl Painter {
     }
 
     /// Draws a line of text whose capital letters are centered on the height `y`. `x` is its left
-    /// end, middle or right end.
+    /// end, middle or right end. Light text has a shadow, so that it can be read on anything.
     pub fn text(&mut self, text: &str, [x, y]: Vec2, style: Style, align: Align, color: Color) {
+        if theme::brightness([color[0], color[1], color[2]]) > 0.4 {
+            let shadow = [0.0, 0.0, 0.0, 0.5 * color[3]];
+            let below = [x, y + style.pixel()];
+            self.letters(text, below, style, align, shadow);
+        }
+        self.letters(text, [x, y], style, align, color);
+    }
+
+    fn letters(&mut self, text: &str, [x, y]: Vec2, style: Style, align: Align, color: Color) {
         let width = self.measure(text, style);
         let x = match align {
             Align::Left => x,
@@ -264,6 +339,25 @@ impl Painter {
         let color = [1.0, 1.0, 1.0, opacity];
         self.quads
             .push(Quad::cut_out(atlas, rect, self.clip, color));
+    }
+
+    /// Draws a picture whose lower edge stands on a height, with its middle at `x`. Each of its
+    /// pixels is as large as those of body text.
+    pub fn stand(&mut self, picture: Picture, [x, y]: Vec2, shade: f32, opacity: f32) {
+        let atlas = self.pictures[usize::from(picture.0)];
+        let size = (theme::BLOCK * self.scale).round().max(1.0);
+        let [width, height] = [atlas[2] * size, atlas[3] * size];
+        let left = (x * self.scale - width * 0.5).round();
+        let rect = [left, (y * self.scale).round() - height, width, height];
+        let color = [shade, shade, shade, opacity];
+        self.quads
+            .push(Quad::cut_out(atlas, rect, self.clip, color));
+    }
+
+    /// The pixels of a line of text as squares of this size, from its upper left corner: column
+    /// and row, and whether there is none above.
+    pub(crate) fn pixels_of(&self, text: &str) -> Vec<([usize; 2], bool)> {
+        self.font.pixels(text)
     }
 
     /// Records drawing everything over `target`, which must be BGRA8 or RGBA8.

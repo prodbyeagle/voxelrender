@@ -1,6 +1,7 @@
 //! Controls that stack from top to bottom inside a panel.
 
-use crate::{Align, Color, Fill, Label, Painter, Picture, Rect, Style, Vec2, theme};
+use crate::theme::{Materials, Theme};
+use crate::{Align, Color, Fill, Label, Painter, Pattern, Picture, Rect, Style, Vec2, theme};
 use brick_core::png::Image;
 use brick_gpu::{Commands, Device, Texture};
 
@@ -44,14 +45,47 @@ pub struct Slider<'a> {
     pub default: f32,
 }
 
+/// Something that grows on turf.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plant {
+    pub picture: Picture,
+    /// How common it is, compared to the others.
+    pub share: f32,
+}
+
+/// A board of [`Ui::signpost`].
+pub struct Entry<'a> {
+    pub label: &'a str,
+    pub picture: Picture,
+    /// Whether it points to where one came from.
+    pub is_back: bool,
+}
+
 /// Width and height of a slider's handle, and height of what it moves in.
-const HANDLE: (f32, f32) = (9.0, 18.0);
-const GROOVE: f32 = 6.0;
-/// Width of a picture in a list and in a tab. Those of 9 pixels get equal ones at both.
-const PICTURE: f32 = 18.0;
-const TAB_PICTURE: f32 = 22.5;
+const HANDLE: (f32, f32) = (12.0, 18.0);
+const GROOVE: f32 = 9.0;
+/// Width of a picture that stands for itself, without a name next to it.
+const LARGE_PICTURE: f32 = 9.0 * 2.0;
 /// Between a picture and the name next to it.
-const PICTURE_GAP: f32 = 8.0;
+const PICTURE_GAP: f32 = 7.5;
+/// Points between the places where a plant may stand.
+const PLANT_STEP: f32 = 7.5;
+/// How quickly everything takes on the look of another place.
+const CHANGE_SPEED: f32 = 1.5;
+
+/// Width of a picture next to text. Its pixels are as large as those of the letters, or it would
+/// look coarse and too large. Only the smallest text would make it hard to see.
+fn picture_side(style: Style) -> f32 {
+    9.0 * style.pixel().max(Style::Body.pixel())
+}
+
+/// A random number from 0 to 1.
+fn random(a: u32, b: u32) -> f32 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77);
+    h = (h ^ h >> 15).wrapping_mul(0x2C1B_3C6D);
+    h = (h ^ h >> 12).wrapping_mul(0x297A_2D39);
+    ((h ^ h >> 15) & 0xFFFF) as f32 / 65535.0
+}
 
 fn mix(from: Color, to: Color, share: f32) -> Color {
     std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share)
@@ -75,6 +109,11 @@ struct Response {
 
 pub struct Ui {
     pub painter: Painter,
+    /// Colors that belong to the place. The others are in [`theme`].
+    pub theme: Theme,
+    /// What `theme` is turning into. `None` before anything was chosen.
+    goal: Option<Materials>,
+    plants: Vec<Plant>,
     input: Input,
     last: Input,
     seconds: f32,
@@ -107,6 +146,9 @@ impl Ui {
     pub fn new(device: &Device, pictures: &[Image]) -> Result<Self, String> {
         Ok(Self {
             painter: Painter::new(device, pictures)?,
+            theme: Theme::new(Materials::default()),
+            goal: None,
+            plants: Vec::new(),
             input: Input::default(),
             last: Input::default(),
             seconds: 0.0,
@@ -125,12 +167,27 @@ impl Ui {
         })
     }
 
+    /// Says what everything is built from, and what grows on it. If that was something else before,
+    /// it changes slowly.
+    pub fn build_from(&mut self, materials: Materials, plants: &[Plant]) {
+        if self.goal.is_none() {
+            self.theme = Theme::new(materials);
+        }
+        self.goal = Some(materials);
+        self.plants.clear();
+        self.plants.extend_from_slice(plants);
+    }
+
     /// Starts a new frame. `scale` is the number of pixels per point, `seconds` the time passed.
     pub fn begin(&mut self, input: Input, scale: f32, seconds: f32) {
         self.painter.begin(scale);
         self.last = std::mem::replace(&mut self.input, input);
         self.seconds = seconds;
         self.tip = None;
+        if let Some(goal) = self.goal.filter(|goal| *goal != self.theme.materials) {
+            let share = 1.0 - (-seconds * CHANGE_SPEED).exp();
+            self.theme = Theme::new(self.theme.materials.towards(&goal, share));
+        }
         if !self.input.pressed {
             self.active = None;
         }
@@ -164,8 +221,26 @@ impl Ui {
     /// A panel with a title. Its contents scroll if they do not fit. Only one per frame may hold
     /// controls.
     pub fn panel(&mut self, title: &str, hint: &str, area: Rect, contents: impl FnOnce(&mut Self)) {
-        self.backdrop(area);
-        let middle = area.y + theme::TITLE * 0.5 + 1.0;
+        self.panel_with_foot(title, hint, area, contents, 0.0, |_| {});
+    }
+
+    /// How high a panel has to be for controls that are this high together.
+    pub fn panel_height(contents: f32) -> f32 {
+        theme::TITLE + contents + 0.75 * theme::RAGGED + theme::GAP
+    }
+
+    /// The same with something at the bottom that always stays in place, and is `foot` high.
+    pub fn panel_with_foot(
+        &mut self,
+        title: &str,
+        hint: &str,
+        area: Rect,
+        contents: impl FnOnce(&mut Self),
+        foot: f32,
+        foot_contents: impl FnOnce(&mut Self),
+    ) {
+        self.land(area, 1.0);
+        let middle = area.y + theme::TURF + (theme::TITLE - theme::TURF) * 0.5;
         let left = area.x + theme::PADDING;
         let right = area.x + area.width - theme::PADDING;
         let painter = &mut self.painter;
@@ -179,11 +254,12 @@ impl Ui {
         let dim = theme::TEXT_DIM;
         painter.text(hint, [right, middle], Style::Small, Align::Right, dim);
 
+        let below = theme::RAGGED * 0.75 + foot;
         self.view = Rect::new(
             area.x,
             area.y + theme::TITLE,
             area.width,
-            area.height - theme::TITLE - 8.0,
+            area.height - theme::TITLE - below,
         );
         if self.view.contains(self.input.cursor) {
             self.scroll_goal -= self.input.scroll;
@@ -205,12 +281,18 @@ impl Ui {
             let share = self.view.height / height;
             let y = self.view.y + self.view.height * self.scroll / height;
             let bar = Rect::new(
-                area.x + area.width - 8.0,
+                area.x + area.width - 10.5,
                 y,
                 2.0 * theme::BLOCK,
                 self.view.height * share,
             );
-            self.fill(bar, theme::RAISED_HOVER);
+            self.fill(bar, self.theme.raised_hover);
+        }
+        if foot > 0.0 {
+            let y = self.view.y + self.view.height;
+            self.view = Rect::new(area.x, y, area.width, foot);
+            self.row = Rect::new(left, y, right - left, theme::ROW);
+            foot_contents(self);
         }
         if let Some((text, at)) = self.tip.take() {
             self.show_tip(&text, at, [left, right]);
@@ -222,34 +304,276 @@ impl Ui {
         let width = self.painter.measure(text, Style::Body) + 4.0 * theme::GAP;
         let x = (x - width * 0.5).min(right - width).max(left);
         let area = Rect::new(x, y, width, 26.0);
-        // Dark with a light edge, so that it stands out from buttons below it.
+        let face = self.board(area, 0.0, 0.0, 3);
+        self.caption(face, &text, Style::Body, theme::TEXT);
+    }
+
+    /// A piece of land with turf and plants on it: the background of a panel, without anything on
+    /// it.
+    pub fn land(&mut self, area: Rect, opacity: f32) {
+        let seed = area.height as u32;
+        self.grow(area, opacity, seed);
+        let shadow = Rect::new(area.x, area.y + theme::VOXEL, area.width, area.height);
+        let ragged = theme::RAGGED;
+        let shadow_fill = Fill {
+            ragged,
+            seed,
+            ..self.theme.shadow
+        };
+        self.painter.rect(shadow, shadow_fill.faded(opacity));
+        let land = Fill {
+            ragged,
+            seed,
+            ..self.theme.panel
+        };
+        self.painter.rect(area, land.faded(opacity));
+        self.turf(area, opacity, seed);
+    }
+
+    /// Turf along the upper edge of something. It reaches a little beyond the sides.
+    fn turf(&mut self, area: Rect, opacity: f32, seed: u32) {
+        let turf = Rect::new(
+            area.x - 2.0 * theme::BLOCK,
+            area.y - 2.0 * theme::BLOCK,
+            area.width + 4.0 * theme::BLOCK,
+            theme::TURF + 2.0 * theme::VOXEL,
+        );
         let fill = Fill {
-            border: theme::TEXT_DIM,
-            bevel: 0.0,
-            ..theme::SUNK
+            seed,
+            ..self.theme.turf
         };
-        self.painter.rect(area, fill);
-        self.caption(area, &text, Style::Body, theme::TEXT);
+        self.painter.rect(turf, fill.faded(opacity));
     }
 
-    /// Controls on top of each other, without a panel around them. Takes its place: only one of
-    /// both per frame may hold controls.
-    pub fn column(&mut self, area: Rect, contents: impl FnOnce(&mut Self)) {
-        self.view = area;
-        self.scroll = 0.0;
-        self.scroll_goal = 0.0;
-        self.row = Rect {
-            height: theme::ROW,
-            ..area
-        };
-        contents(self);
+    /// Plants that stand on the upper edge of something.
+    fn grow(&mut self, area: Rect, opacity: f32, seed: u32) {
+        let total: f32 = self.plants.iter().map(|plant| plant.share).sum();
+        let places = ((area.width - 2.0 * PLANT_STEP) / PLANT_STEP) as u32;
+        if total <= 0.0 {
+            return;
+        }
+        for i in 0..places {
+            // They stand in groups, with gaps in between.
+            let group = random(seed, i / 6 + 1000);
+            if random(seed, i) > 0.15 + 0.7 * group * group {
+                continue;
+            }
+            let mut pick = random(seed, i + 2000) * total;
+            let plant = self.plants.iter().find(|plant| {
+                pick -= plant.share;
+                pick <= 0.0
+            });
+            let Some(plant) = plant.or(self.plants.last()) else {
+                continue;
+            };
+            let x = area.x + PLANT_STEP * (i as f32 + 1.0 + random(seed, i + 3000));
+            let shade = 0.85 + 0.2 * random(seed, i + 4000);
+            let at = [x, area.y];
+            self.painter.stand(plant.picture, at, shade, opacity);
+        }
     }
 
-    /// The background of a panel, without anything on it.
+    /// A dark board for what is there all the time, and should not draw attention.
     pub fn backdrop(&mut self, area: Rect) {
         let shadow = Rect::new(area.x, area.y + 2.0 * theme::BLOCK, area.width, area.height);
-        self.painter.rect(shadow, theme::SHADOW);
-        self.painter.rect(area, theme::PANEL);
+        self.painter.rect(shadow, self.theme.shadow);
+        self.painter.rect(area, self.theme.sign);
+    }
+
+    /// A board of wood that can be pressed. `glow` and `press` go from 0 to 1. Returns its front,
+    /// which moves when it is pressed.
+    fn board(&mut self, area: Rect, glow: f32, press: f32, seed: u32) -> Rect {
+        let side = Fill {
+            seed,
+            ..self.theme.raised_side
+        };
+        self.painter.rect(area, side);
+        let face = Rect {
+            y: area.y + theme::THICK * press,
+            height: area.height - theme::THICK,
+            ..area
+        };
+        let fill = Fill {
+            color: mix(self.theme.raised.color, self.theme.raised_hover, glow),
+            seed,
+            ..self.theme.raised
+        };
+        self.painter.rect(face, fill);
+        face
+    }
+
+    /// Light around something that is on. `strength` goes from 0 to 1.
+    fn glow(&mut self, around: Rect, strength: f32) {
+        const REACH: f32 = 9.0;
+        if strength <= 0.01 {
+            return;
+        }
+        let fill = Fill {
+            color: self.theme.accent,
+            radius: REACH,
+            pattern: Pattern::Glow,
+            ..Fill::default()
+        };
+        self.painter
+            .rect(around.inset(-REACH), fill.faded(0.45 * strength));
+    }
+
+    /// A key of the keyboard with its name on it, with its left end at `x` and its middle at `y`.
+    /// Returns how wide it is.
+    pub fn key(&mut self, name: &str, [x, y]: Vec2, opacity: f32) -> f32 {
+        let width = self.key_width(name);
+        let area = Rect::new(x, y - 10.5, width, 21.0);
+        self.painter
+            .rect(area, self.theme.raised_side.faded(opacity));
+        let face = Rect {
+            height: area.height - theme::THICK,
+            ..area
+        };
+        self.painter.rect(face, self.theme.raised.faded(opacity));
+        let at = [x + width * 0.5, face.y + face.height * 0.5];
+        let color = [theme::TEXT[0], theme::TEXT[1], theme::TEXT[2], opacity];
+        self.painter
+            .text(name, at, Style::Body, Align::Center, color);
+        width
+    }
+
+    pub fn key_width(&self, name: &str) -> f32 {
+        (self.painter.measure(name, Style::Body) + 13.5).max(21.0)
+    }
+
+    /// A word made of large blocks, with turf and plants on it. Its upper left corner is at `at`,
+    /// and `pixel` is the size of the blocks.
+    pub fn blocks_of_text(&mut self, text: &str, at: Vec2, pixel: f32, color: Color) {
+        let pixels = self.painter.pixels_of(text);
+        let place = |[x, y]: [usize; 2]| {
+            let corner = [at[0] + x as f32 * pixel, at[1] + y as f32 * pixel];
+            Rect::new(corner[0], corner[1], pixel, pixel)
+        };
+        let seed = text.len() as u32;
+        let around = 2.0 * theme::BLOCK;
+        let thick = pixel * 0.75;
+        // Each layer lies over all of the last one: the outline, the side, and the front.
+        for (spot, _) in &pixels {
+            let mut outline = place(*spot).inset(-around);
+            outline.height += thick;
+            self.fill(outline, self.theme.sunk.border);
+        }
+        for (spot, _) in &pixels {
+            let mut side = place(*spot);
+            side.y += thick;
+            let dark = mix(color, [0.0, 0.0, 0.0, 1.0], 0.55);
+            self.fill(side, dark);
+        }
+        for ([x, y], is_top) in &pixels {
+            let front = Fill {
+                color,
+                pattern: Pattern::Voxels,
+                grain: 0.22,
+                seed: seed + (x * 16 + y) as u32,
+                ..Fill::default()
+            };
+            let spot = place([*x, *y]);
+            self.painter.rect(spot, front);
+            if *is_top {
+                let edge = Rect {
+                    height: theme::BLOCK,
+                    ..spot
+                };
+                self.fill(edge, [1.0, 1.0, 1.0, 0.35]);
+            }
+        }
+    }
+
+    /// The width of [`Ui::blocks_of_text`].
+    pub fn width_of_blocks(&self, text: &str, pixel: f32) -> f32 {
+        let pixels = self.painter.pixels_of(text);
+        let columns = pixels.iter().map(|([x, _], _)| x + 1).max();
+        columns.unwrap_or(0) as f32 * pixel
+    }
+
+    /// Boards on a post, for a menu with only a few entries. The post starts at the upper edge of
+    /// the area and reaches down to `ground`. Takes the place of a panel. Returns the number of the
+    /// board that was clicked.
+    pub fn signpost(&mut self, area: Rect, ground: f32, entries: &[Entry]) -> Option<usize> {
+        const POST: f32 = 18.0;
+        const TIP: f32 = 18.0;
+        // They move closer together where there is little room.
+        let room = (ground - area.y - 24.0) / entries.len().max(1) as f32;
+        let step = room.clamp(30.0, 57.0);
+        let high = step * 0.84;
+        self.view = area;
+        (self.scroll, self.scroll_goal) = (0.0, 0.0);
+        self.row = area;
+        let middle = area.x + area.width * 0.5;
+        let post = Rect::new(middle - POST * 0.5, area.y, POST, ground - area.y);
+        let wood = Fill {
+            pattern: Pattern::UprightWood,
+            color: mix(self.theme.raised_side.color, self.theme.raised.color, 0.3),
+            ..self.theme.raised
+        };
+        self.painter.rect(post, wood);
+        self.space(15.0);
+        let mut chosen = None;
+        for (i, entry) in entries.iter().enumerate() {
+            let id = self.count;
+            let response = self.respond(step, [0.0; 4], [0.0; 4]);
+            let press = self.approach(id, 1, f32::from(response.held));
+            let way = if entry.is_back { -1.0 } else { 1.0 };
+            // Nobody nails them on perfectly straight, and the one under the mouse comes forward.
+            let aside = [0.0, 4.5, -3.0, 0.0][i % 4] + way * (7.5 * response.glow);
+            let board = Rect::new(area.x + aside, response.row.y, area.width, high);
+            let shape = Fill {
+                tip: way * TIP,
+                seed: i as u32,
+                ..self.theme.raised_side
+            };
+            let shadow = Fill {
+                tip: shape.tip,
+                ..self.theme.shadow
+            };
+            let below = Rect {
+                y: board.y + 2.0 * theme::THICK,
+                ..board
+            };
+            self.painter.rect(below, shadow);
+            self.painter.rect(board, shape);
+            let face = Rect {
+                y: board.y + theme::THICK * press,
+                height: high - theme::THICK,
+                ..board
+            };
+            let color = mix(
+                self.theme.raised.color,
+                self.theme.raised_hover,
+                response.glow,
+            );
+            let front = Fill {
+                color,
+                bevel: self.theme.raised.bevel,
+                ..shape
+            };
+            self.painter.rect(face, front);
+            let center = face.y + face.height * 0.5;
+            // Nails, where the post is.
+            for x in [middle - 6.0, middle + 3.0] {
+                for y in [face.y + 6.0, face.y + face.height - 9.0] {
+                    let nail = Rect::new(x, y, 2.0 * theme::BLOCK, 2.0 * theme::BLOCK);
+                    self.fill(nail, [0.0, 0.0, 0.0, 0.28]);
+                }
+            }
+            let side = picture_side(Style::Title);
+            let left = face.x + if entry.is_back { TIP + 6.0 } else { 16.5 };
+            let picture = Rect::new(left, center - side * 0.5, side, side);
+            self.painter.picture(entry.picture, picture, 1.0);
+            let at = [left + side + 12.0, center];
+            self.painter
+                .text(entry.label, at, Style::Title, Align::Left, theme::TEXT);
+            if response.clicked || response.activated {
+                self.feedback = Some(Feedback::Pressed);
+                chosen = Some(i);
+            }
+        }
+        chosen
     }
 
     fn fill(&mut self, rect: Rect, color: Color) {
@@ -258,16 +582,6 @@ impl Ui {
             ..Fill::default()
         };
         self.painter.rect(rect, fill);
-    }
-
-    /// Something to press, with its label in the middle. `glow` is from 0 to 1.
-    fn block(&mut self, area: Rect, label: &impl Label, style: Style, glow: f32) {
-        let fill = Fill {
-            color: mix(theme::RAISED.color, theme::RAISED_HOVER, glow),
-            ..theme::RAISED
-        };
-        self.painter.rect(area, fill);
-        self.caption(area, label, style, theme::TEXT);
     }
 
     /// Makes room for the outline at both sides, so that what is inside of it lines up with text.
@@ -283,14 +597,15 @@ impl Ui {
     /// not fit.
     fn caption(&mut self, area: Rect, label: &impl Label, style: Style, color: Color) {
         let picture = label.picture();
-        let aside = picture.map_or(0.0, |_| PICTURE + PICTURE_GAP);
+        let side = picture_side(style);
+        let aside = picture.map_or(0.0, |_| side + PICTURE_GAP);
         let room = area.width - 2.0 * theme::GAP - aside;
         let text = self.painter.shorten(label.name(), style, room);
         let width = aside + self.painter.measure(&text, style);
         let left = area.x + (area.width - width) * 0.5;
         let middle = area.y + area.height * 0.5;
         if let Some(picture) = picture {
-            let place = Rect::new(left, middle - PICTURE * 0.5, PICTURE, PICTURE);
+            let place = Rect::new(left, middle - side * 0.5, side, side);
             self.painter.picture(picture, place, 1.0);
         }
         let at = [left + aside, middle];
@@ -300,7 +615,8 @@ impl Ui {
     /// The larger style if all of these fit into a width with it, together with their pictures.
     fn style_for(&self, labels: &[impl Label], width: f32) -> Style {
         let fits = |label: &_| {
-            let aside = Label::picture(label).map_or(0.0, |_| PICTURE + PICTURE_GAP);
+            let aside =
+                Label::picture(label).map_or(0.0, |_| picture_side(Style::Body) + PICTURE_GAP);
             aside + self.painter.measure(Label::name(label), Style::Body) <= width
         };
         if labels.iter().all(fits) {
@@ -314,12 +630,12 @@ impl Ui {
     pub fn slot(&mut self, area: Rect, is_chosen: bool) -> Rect {
         let fill = if is_chosen {
             Fill {
-                border: theme::ACCENT,
+                border: self.theme.accent,
                 border_width: 2.0 * theme::BLOCK,
-                ..theme::SUNK
+                ..self.theme.sunk
             }
         } else {
-            theme::SUNK
+            self.theme.sunk
         };
         self.painter.rect(area, fill);
         area.inset(4.0 * theme::BLOCK)
@@ -364,12 +680,37 @@ impl Ui {
             .text(&right, end, style, Align::Right, theme::TEXT);
     }
 
+    /// What a key does, with the key at the right end of the row.
+    pub fn key_line(&mut self, action: &str, key: &str) {
+        let row = self.next_row(27.0);
+        let y = row.y + row.height * 0.5;
+        let at = [row.x, y];
+        self.painter
+            .text(action, at, Style::Body, Align::Left, theme::TEXT);
+        let width = self.key_width(key);
+        self.key(key, [row.x + row.width - width, y], 1.0);
+    }
+
     /// A title for the controls below it.
     pub fn heading(&mut self, text: &str) {
         let row = self.next_row(38.0);
-        let at = [row.x, row.y + 24.0];
+        let middle = row.y + 24.0;
+        let accent = self.theme.accent;
         self.painter
-            .text(text, at, Style::Body, Align::Left, theme::ACCENT);
+            .text(text, [row.x, middle], Style::Body, Align::Left, accent);
+        // Voxels up to the other side, fewer and fewer.
+        let start = row.x + self.painter.measure(text, Style::Body) + 9.0;
+        let count = ((row.x + row.width - start) / theme::VOXEL).max(0.0) as u32;
+        for i in 0..count {
+            let far = i as f32 / count as f32;
+            if random(i, text.len() as u32) < far * 1.1 {
+                continue;
+            }
+            let x = start + i as f32 * theme::VOXEL;
+            let voxel = Rect::new(x, middle - theme::BLOCK, theme::VOXEL, 2.0 * theme::BLOCK);
+            let [r, g, b, _] = self.theme.turf.color;
+            self.fill(voxel, [r, g, b, 0.55 * (1.0 - far)]);
+        }
     }
 
     /// Handles the mouse and keyboard for a control that fills a row, and highlights it.
@@ -378,17 +719,18 @@ impl Ui {
     }
 
     fn control_of_height(&mut self, height: f32) -> Response {
-        self.respond(height, theme::HOVER)
+        self.respond(height, theme::HOVER, theme::FOCUS)
     }
 
     /// For what is made of blocks from one side to the other. The mouse lights those up, so that
     /// only the keyboard has to highlight all of it.
     fn blocks_of_height(&mut self, height: f32) -> Response {
-        self.respond(height, [0.0; 4])
+        self.respond(height, [0.0; 4], theme::FOCUS)
     }
 
-    /// `hover` is the color behind it while the mouse is over it.
-    fn respond(&mut self, height: f32, hover: Color) -> Response {
+    /// `hover` is the color behind it while the mouse is over it, and `focus` after the keyboard
+    /// has selected it.
+    fn respond(&mut self, height: f32, hover: Color, focus: Color) -> Response {
         let id = self.count;
         self.count += 1;
         if self.motion.len() <= id {
@@ -413,10 +755,10 @@ impl Ui {
         let held = self.active == Some(id);
         let lit = hovered || held || focused;
         let glow = self.approach(id, 0, f32::from(lit));
-        let light = if focused { theme::FOCUS } else { hover };
+        let light = if focused { focus } else { hover };
         let around = Fill {
             color: light,
-            radius: theme::RAISED.radius,
+            radius: self.theme.raised.radius,
             ..Fill::default()
         };
         let wide = Rect::new(row.x - 8.0, row.y, row.width + 16.0, row.height);
@@ -494,15 +836,19 @@ impl Ui {
 
         self.label(row, slider.label, track.x - row.x - 2.0 * theme::GAP);
         let share = ((*value - min) / (max - min)).clamp(0.0, 1.0);
-        self.painter.rect(track, theme::SUNK);
+        self.painter.rect(track, self.theme.sunk);
         let inside = track.inset(theme::BLOCK);
         let filled = Rect {
-            width: track.width * share,
+            width: inside.width * share,
             ..inside
         };
-        if share > 0.0 {
-            self.fill(filled, theme::ACCENT);
-        }
+        let light = Fill {
+            radius: 0.0,
+            border_width: 0.0,
+            grain: 0.14,
+            ..self.theme.chosen
+        };
+        self.painter.rect(filled, light);
         let (width, height) = HANDLE;
         let handle = Rect::new(
             track.x + track.width * share - width * 0.5,
@@ -518,8 +864,8 @@ impl Ui {
 
     fn handle(&mut self, area: Rect, glow: f32) {
         let fill = Fill {
-            color: mix(theme::HANDLE.color, [1.0; 4], glow),
-            ..theme::HANDLE
+            color: mix(self.theme.handle.color, [1.0; 4], glow),
+            ..self.theme.handle
         };
         self.painter.rect(area, fill);
     }
@@ -553,10 +899,11 @@ impl Ui {
             ..row
         };
         if let Some(picture) = label.picture() {
-            let top = row.y + (row.height - PICTURE) * 0.5;
-            let place = Rect::new(row.x, top, PICTURE, PICTURE);
+            let side = picture_side(Style::Body);
+            let top = row.y + (row.height - side) * 0.5;
+            let place = Rect::new(row.x, top, side, side);
             self.painter.picture(picture, place, 1.0);
-            let aside = PICTURE + 2.0 * theme::GAP;
+            let aside = side + 1.5 * theme::GAP;
             (text.x, text.width) = (text.x + aside, text.width - aside);
         }
         self.label(text, label.name(), text.width);
@@ -566,17 +913,21 @@ impl Ui {
             width,
             height,
         );
-        let fill = Fill {
-            color: mix(theme::SUNK.color, theme::ACCENT, slide),
-            ..theme::SUNK
-        };
-        self.painter.rect(track, fill);
-        let handle = Rect {
+        // A lamp that is pushed out of its hole.
+        self.painter.rect(track, self.theme.sunk);
+        let lamp = Rect {
             x: track.x + (width - height) * slide,
             width: height,
             ..track
         };
-        self.handle(handle, response.glow);
+        self.glow(lamp, slide);
+        let off = mix(self.theme.panel.under, [1.0, 1.0, 1.0, 1.0], 0.22);
+        let color = mix(off, self.theme.accent, slide);
+        let fill = Fill {
+            color: mix(color, [1.0; 4], 0.25 * response.glow),
+            ..self.theme.chosen
+        };
+        self.painter.rect(lamp, fill);
     }
 
     /// One of a few options, all visible at once.
@@ -621,27 +972,16 @@ impl Ui {
         self.note_choice(before, *chosen);
 
         let slide = self.approach(id, 1, *chosen as f32);
-        let marked = Fill {
-            color: theme::RAISED_HOVER,
-            ..theme::RAISED
-        };
-        self.segments(track, options, *chosen, slide, (marked, theme::TEXT));
+        self.segments(track, options, *chosen, slide);
     }
 
     /// Options side by side in a groove, with a block on the chosen one. `slide` is where that is
     /// right now.
-    fn segments(
-        &mut self,
-        track: Rect,
-        names: &[impl Label],
-        chosen: usize,
-        slide: f32,
-        (marked, color): (Fill, Color),
-    ) {
-        self.painter.rect(track, theme::SUNK);
+    fn segments(&mut self, track: Rect, names: &[impl Label], chosen: usize, slide: f32) {
+        self.painter.rect(track, self.theme.sunk);
         let width = track.width / names.len() as f32;
         let part = |i: f32| Rect::new(track.x + width * i, track.y, width, track.height);
-        self.painter.rect(part(slide), marked);
+        self.mark(part(slide), 1.0);
         let style = self.style_for(names, width - 2.0 * theme::GAP);
         for (i, name) in names.iter().enumerate() {
             let part = part(i as f32);
@@ -649,12 +989,25 @@ impl Ui {
                 && part.contains(self.input.cursor)
                 && self.active.is_none();
             let color = match () {
-                () if i == chosen => color,
+                () if i == chosen => theme::TEXT,
                 () if hovered => theme::TEXT,
                 () => theme::TEXT_DIM,
             };
             self.caption(part, name, style, color);
         }
+    }
+
+    /// The board on what is chosen, with light at its lower edge.
+    pub fn mark(&mut self, area: Rect, opacity: f32) {
+        self.painter.rect(area, self.theme.raised.faded(opacity));
+        let light = Rect::new(
+            area.x + theme::BLOCK,
+            area.y + area.height - 3.0 * theme::BLOCK,
+            area.width - 2.0 * theme::BLOCK,
+            2.0 * theme::BLOCK,
+        );
+        let [r, g, b, a] = self.theme.accent;
+        self.fill(light, [r, g, b, a * opacity]);
     }
 
     fn note_choice(&mut self, before: usize, after: usize) {
@@ -663,10 +1016,16 @@ impl Ui {
         }
     }
 
+    /// Like [`Ui::choice`] over the whole width, without a label.
+    pub fn options(&mut self, options: &[&str], chosen: &mut usize) {
+        let (track, slide) = self.choose_tab(theme::ROW + 4.0, options.len(), chosen);
+        self.segments(track, options, *chosen, slide);
+    }
+
     /// Chooses between pages of controls.
     pub fn tabs(&mut self, names: &[impl Label], chosen: &mut usize) {
         let (track, slide) = self.choose_tab(40.0, names.len(), chosen);
-        self.segments(track, names, *chosen, slide, (theme::CHOSEN, theme::INK));
+        self.segments(track, names, *chosen, slide);
     }
 
     /// The same with a picture for each page, for more pages than there is room for names. The name
@@ -730,10 +1089,10 @@ impl Ui {
         chosen: usize,
         slide: f32,
     ) {
-        self.painter.rect(track, theme::SUNK);
+        self.painter.rect(track, self.theme.sunk);
         let width = track.width / options.len() as f32;
         let part = |i: f32| Rect::new(track.x + width * i, track.y, width, track.height);
-        self.painter.rect(part(slide), theme::PICKED);
+        self.mark(part(slide), 1.0);
         // Not while something else is being dragged.
         let is_free = self.active.is_none_or(|active| active == id);
         for (i, (name, picture)) in options.iter().enumerate() {
@@ -746,10 +1105,10 @@ impl Ui {
                 self.tip = Some(((*name).into(), below));
             }
             let place = Rect::new(
-                part.x + (width - TAB_PICTURE) * 0.5,
-                part.y + (part.height - TAB_PICTURE) * 0.5,
-                TAB_PICTURE,
-                TAB_PICTURE,
+                part.x + (width - LARGE_PICTURE) * 0.5,
+                part.y + (part.height - LARGE_PICTURE) * 0.5,
+                LARGE_PICTURE,
+                LARGE_PICTURE,
             );
             let opacity = if hovered || i == chosen { 1.0 } else { 0.65 };
             self.painter.picture(*picture, place, opacity);
@@ -779,23 +1138,13 @@ impl Ui {
 
     /// A large button. Returns whether it was clicked.
     pub fn button(&mut self, label: impl Label) -> bool {
-        let response = self.blocks_of_height(50.0);
+        let id = self.count;
+        let response = self.blocks_of_height(46.0);
         let row = response.row;
-        let button = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0);
-        let button = Self::flush(button);
-        let fill = Fill {
-            color: mix(theme::RAISED.color, theme::CHOSEN.color, response.glow),
-            ..theme::RAISED
-        };
-        self.painter.rect(button, fill);
-        let color = mix(theme::TEXT, theme::INK, response.glow);
-        // The picture stays at the side, where those of buttons below each other line up.
-        if let Some(picture) = label.picture() {
-            let aside = (button.height - TAB_PICTURE) * 0.5;
-            let place = Rect::new(button.x + aside, button.y + aside, TAB_PICTURE, TAB_PICTURE);
-            self.painter.picture(picture, place, 1.0);
-        }
-        self.caption(button, &label.name(), Style::Body, color);
+        let press = self.approach(id, 1, f32::from(response.held));
+        let area = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0);
+        let face = self.board(Self::flush(area), response.glow, press, id as u32);
+        self.caption(face, &label, Style::Body, theme::TEXT);
         let pressed = response.clicked || response.activated;
         if pressed {
             self.feedback = Some(Feedback::Pressed);
@@ -811,7 +1160,7 @@ impl Ui {
         let row = response.row;
         let middle = row.y + row.height * 0.5;
         let color = if is_marked {
-            theme::ACCENT
+            self.theme.accent
         } else {
             theme::TEXT
         };
@@ -819,7 +1168,8 @@ impl Ui {
         let dim = theme::TEXT_DIM;
         self.painter
             .text(detail, end, Style::Small, Align::Right, dim);
-        let left = row.x + PICTURE + 2.0 * theme::GAP;
+        let side = picture_side(Style::Body);
+        let left = row.x + side + 1.5 * theme::GAP;
         let room = end[0] - self.painter.measure(detail, Style::Small) - theme::GAP - left;
         let label = self.painter.shorten(label, Style::Body, room);
         self.painter
@@ -828,7 +1178,7 @@ impl Ui {
         if pressed {
             self.feedback = Some(Feedback::Pressed);
         }
-        let picture = Rect::new(row.x, middle - PICTURE * 0.5, PICTURE, PICTURE);
+        let picture = Rect::new(row.x, middle - side * 0.5, side, side);
         (picture, pressed)
     }
 
@@ -851,16 +1201,15 @@ impl Ui {
             if response.clicked && hovered {
                 *chosen = i;
             }
-            let fill = match () {
-                () if i == *chosen => theme::PICKED,
-                () if hovered => Fill {
-                    color: theme::RAISED_HOVER,
-                    ..theme::RAISED
-                },
-                () => theme::RAISED,
-            };
-            self.painter.rect(place, fill);
-            self.painter.picture(*picture, place.inset(theme::GAP), 1.0);
+            if i == *chosen {
+                self.glow(place, 0.8);
+            }
+            let inside = self.slot(place, i == *chosen);
+            if hovered {
+                self.fill(inside.inset(-2.0 * theme::BLOCK), theme::FOCUS);
+            }
+            let away = (place.width - LARGE_PICTURE) * 0.5;
+            self.painter.picture(*picture, place.inset(away), 1.0);
         }
         if response.change != 0 {
             let next = *chosen as isize + response.change.signum() as isize;
@@ -877,11 +1226,11 @@ impl Ui {
         let area = Self::flush(Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0));
         let fill = Fill {
             border: if is_editing {
-                theme::ACCENT
+                self.theme.accent
             } else {
-                theme::SUNK.border
+                self.theme.sunk.border
             },
-            ..theme::SUNK
+            ..self.theme.sunk
         };
         self.painter.rect(area, fill);
         let middle = area.y + area.height * 0.5;
@@ -892,7 +1241,7 @@ impl Ui {
         if is_editing {
             let end = left + self.painter.measure(&text, Style::Body) + 2.0 * theme::BLOCK;
             let caret = Rect::new(end, middle - 7.5, theme::BLOCK, 15.0);
-            self.fill(caret, theme::ACCENT);
+            self.fill(caret, self.theme.accent);
         }
         response.clicked || response.activated
     }
@@ -908,6 +1257,7 @@ impl Ui {
         const GAP: f32 = theme::GAP;
         /// Narrower ones all have small text, or it would change from row to row.
         const WIDE: f32 = 130.0;
+        let id = self.count as u32;
         let response = self.blocks_of_height(theme::ROW);
         let row = Self::flush(response.row);
         let width = (row.width - GAP * (across as f32 - 1.0)) / across as f32;
@@ -919,12 +1269,15 @@ impl Ui {
         let mut clicked = None;
         for (i, label) in labels.iter().enumerate() {
             let x = row.x + (width + GAP) * i as f32;
-            let button = Rect::new(x, row.y + 3.0, width, row.height - 6.0);
+            let button = Rect::new(x, row.y + 2.0, width, row.height - 4.0);
             let hovered = button.contains(self.input.cursor) && response.glow > 0.0;
             if response.clicked && hovered {
                 clicked = Some(i);
             }
-            self.block(button, label, style, f32::from(hovered) * response.glow);
+            let press = f32::from(hovered && response.held);
+            let glow = f32::from(hovered) * response.glow;
+            let face = self.board(button, glow, press, id * 8 + i as u32);
+            self.caption(face, label, style, theme::TEXT);
         }
         // With the keyboard, left chooses the first one and right the last.
         let chosen = match response.change {
