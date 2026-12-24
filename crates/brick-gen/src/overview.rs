@@ -1,10 +1,10 @@
 //! What the land looks like from above, for maps: one [`Spot`] for every voxel of some level of
 //! detail, without building any voxels.
 
+use crate::Biome;
 use crate::landmarks::layer;
 use crate::noise::hash;
 use crate::terrain::{Grounds, Terrain};
-use crate::{Biome, TreeKind};
 use brick_world::{
     BRICK_SIZE, Voxel,
     materials::{AIR, ICE, SNOW, WATER},
@@ -16,6 +16,9 @@ const COVER: f32 = 0.72;
 /// Stand-ins for trees are this much lower. A forest seen from afar is a cover with an even top, and
 /// not a field of towers.
 const FLAT: f32 = 0.42;
+/// Where there is this much air between leaves in a column, in meters, only what is above it counts.
+/// Small mushrooms grow at the foot of large ones, for example.
+const GAP: f32 = 1.0;
 
 /// What there is in one column of voxels. Heights are in world voxels, and the sea is at 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,12 +41,14 @@ pub struct Crown {
     /// Where it stands, seen from the ground here. All parts of a tree have the same foot, also on
     /// a slope.
     pub foot: [i32; 3],
-    /// Below this, there is only the trunk, if there is one in this column.
+    /// 0 where it comes out of the ground, as a trunk does. One can walk under it elsewhere.
     pub low: i32,
+    /// Up to here it is bark, of a trunk or a branch, and from here on `material`.
+    pub stem: i32,
     pub high: i32,
     pub material: Voxel,
-    /// `AIR` where one can walk underneath.
-    pub trunk: Voxel,
+    /// `AIR` where there is none.
+    pub bark: Voxel,
 }
 
 impl Terrain {
@@ -86,7 +91,7 @@ impl Terrain {
         let crown = if self.has_trees(level) || bare {
             None
         } else {
-            self.distant_crown(biome, at, [x, z])
+            self.distant_crown(biome, at, [x, ground.height, z])
         };
         Spot {
             height: ground.height,
@@ -99,124 +104,181 @@ impl Terrain {
     }
 
     /// Stands in for trees where voxels are wider than they are.
-    fn distant_crown(&self, biome: &Biome, at: [i32; 2], [x, z]: [i32; 2]) -> Option<Crown> {
+    fn distant_crown(&self, biome: &Biome, at: [i32; 2], [x, y, z]: [i32; 3]) -> Option<Crown> {
         let h = hash(self.settings().seed ^ 0xC201, at[0], 0, at[1]);
         let cover = self.tree_density(biome, x, z).min(1.0) * COVER;
         if (h & 0xFFFF) as f32 / 65536.0 >= cover {
             return None;
         }
-        let kind = biome.kinds[(h >> 16 & 0xFF) as usize * biome.kinds.len() / 256];
-        let meters = match kind {
-            TreeKind::Round => 4.6,
-            TreeKind::Tall => 5.6,
-            TreeKind::Pine => 6.4,
-            TreeKind::Umbrella => 4.0,
-            TreeKind::Cactus => 1.9,
-            TreeKind::Mushroom => 4.8,
-        };
-        let vary = 0.7 + 0.5 * (h >> 24) as f32 / 255.0;
-        let leaves = match kind {
-            TreeKind::Mushroom => biome.leaves[0],
-            _ => biome.leaves[(h >> 20 & 0xFF) as usize * biome.leaves.len() / 256],
+        let own = |shift: u32| (h >> shift & 0xFF) as f32 / 255.0;
+        let kind = &self.trees()[self.kind_of_tree(biome, [x, y, z], own(16) - 0.5)?];
+        let [small, large] = kind.height;
+        let meters = small + (large - small) * (0.35 + 0.5 * own(24));
+        let [.., main, light, _, cover] = brick_trees::colors(kind, own(20));
+        let material = match () {
+            () if own(18) < kind.cover.1 => cover,
+            // Seen from above, most leaves are in the sun.
+            () if own(22) < 0.6 => light,
+            () => main,
         };
         Some(Crown {
             foot: [0; 3],
             low: 0,
-            high: ((meters * vary * FLAT / self.settings().scale.meters()) as i32).max(1),
-            material: leaves,
-            trunk: AIR,
+            stem: 0,
+            high: ((meters * FLAT / self.settings().scale.meters()) as i32).max(1),
+            material,
+            bark: AIR,
         })
     }
 
     /// Looks up the voxels of all trees and landmarks. `first` counts voxels of the level.
     fn add_crowns(&self, grounds: &Grounds, level: usize, first: [i32; 2], spots: &mut [Spot]) {
         let across = (spots.len() as f32).sqrt() as i32;
-        let voxel = 1 << level;
-        let middle = |c: i32| c * voxel + voxel / 2;
-        let mut add = |[foot_x, foot_z]: [i32; 2],
-                       radius: i32,
-                       heights: [i32; 2],
-                       trunk: Voxel,
-                       voxel_at: &dyn Fn([i32; 3]) -> Voxel| {
-            let range = |at: i32, first: i32| {
-                let from = ((at - radius) >> level) - first;
-                let to = ((at + radius) >> level) - first;
-                from.max(0)..(to + 1).min(across)
+        let voxel = self.settings().scale.meters() * (1 << level) as f32;
+        let gap = ((GAP / voxel) as i32).max(2);
+        let from = first.map(|c| c << level);
+        let to = first.map(|c| (c + across) << level);
+        for tree in self.trees_around(grounds, from, to) {
+            let thing = Thing {
+                foot: [tree.x, tree.base, tree.z],
+                radius: tree.radius + (1 << level),
+                // Roots reach into the ground.
+                heights: [tree.base - (2 << level), tree.top],
+                bark: Some(tree.bark()),
+                gap,
             };
-            for row in range(foot_z, first[1]) {
-                for column in range(foot_x, first[0]) {
-                    let spot = &mut spots[(column + row * across) as usize];
-                    let [x, z] = [middle(first[0] + column), middle(first[1] + row)];
-                    let crown = column_of(heights.map(|y| y >> level), trunk, |y| {
-                        voxel_at([x, middle(y), z])
-                    });
-                    let Some((low, high, material, has_trunk)) = crown else {
-                        continue;
-                    };
-                    let [low, high] = [low, high].map(|y| y * voxel - spot.height);
-                    if high <= 0 {
-                        continue;
-                    }
-                    let crown = Crown {
-                        foot: [foot_x - x, heights[0] - spot.height, foot_z - z],
-                        low: low.max(0),
-                        high,
-                        material,
-                        trunk: if has_trunk { trunk } else { AIR },
-                    };
-                    // The highest one hides the others.
-                    if spot.crown.is_none_or(|old| old.high < high) {
-                        spot.crown = Some(crown);
-                    }
-                }
-            }
-        };
-        let end = first.map(|c| (c + across) << level);
-        for tree in self.trees_around(grounds, first.map(|c| c << level), end) {
-            let heights = [tree.base, tree.top()];
-            let radius = tree.radius + voxel;
-            add(
-                [tree.x, tree.z],
-                radius,
-                heights,
-                tree.trunk_material(),
-                &|at| tree.voxel(level, at),
-            );
-        }
-        for mark in self.landmarks_around(grounds, first.map(|c| c << level), end) {
-            let heights = [mark.base, mark.top()];
-            add([mark.x, mark.z], mark.radius, heights, AIR, &|at| {
-                mark.voxel(level, at)
+            thing.add(level, first, spots, |at| {
+                let voxel = self.tree_voxel(&tree, level, at);
+                (voxel, tree.is_bark(voxel))
             });
+        }
+        for mark in self.landmarks_around(grounds, from, to) {
+            // Those are among the trees.
+            if mark.tree.is_some() {
+                continue;
+            }
+            let thing = Thing {
+                foot: [mark.x, mark.base, mark.z],
+                radius: mark.radius,
+                heights: [mark.base, mark.top()],
+                bark: None,
+                gap,
+            };
+            thing.add(level, first, spots, |at| (mark.voxel(level, at), false));
         }
     }
 }
 
-/// Finds the lowest and the highest voxel in a column, the material on top, and whether part of it
-/// is a trunk, which does not count as the lowest unless there is nothing else.
-fn column_of(
-    [bottom, top]: [i32; 2],
-    trunk: Voxel,
-    voxel_at: impl Fn(i32) -> Voxel,
-) -> Option<(i32, i32, Voxel, bool)> {
-    let mut low = None;
-    let mut high = None;
-    let mut has_trunk = false;
-    for y in bottom..=top {
-        match voxel_at(y) {
-            AIR => {}
-            material => {
-                if material == trunk {
-                    has_trunk = true;
-                } else {
-                    low = low.or(Some(y));
+/// A tree or a landmark. In world voxels.
+struct Thing {
+    foot: [i32; 3],
+    radius: i32,
+    /// Nothing of it is outside of these.
+    heights: [i32; 2],
+    /// What its trunk is made of, if it has one.
+    bark: Option<Voxel>,
+    /// See [`GAP`], in voxels of the level.
+    gap: i32,
+}
+
+impl Thing {
+    /// Adds it to all spots that it covers. `voxel_at` gives the material at a place, and whether that
+    /// is part of a trunk or a branch. `first` counts voxels of the level.
+    fn add(
+        &self,
+        level: usize,
+        first: [i32; 2],
+        spots: &mut [Spot],
+        voxel_at: impl Fn([i32; 3]) -> (Voxel, bool),
+    ) {
+        let across = (spots.len() as f32).sqrt() as i32;
+        let voxel = 1 << level;
+        let middle = |c: i32| c * voxel + voxel / 2;
+        let range = |at: i32, first: i32| {
+            let from = ((at - self.radius) >> level) - first;
+            let to = ((at + self.radius) >> level) - first;
+            from.max(0)..(to + 1).min(across)
+        };
+        for row in range(self.foot[2], first[1]) {
+            for column in range(self.foot[0], first[0]) {
+                let spot = &mut spots[(column + row * across) as usize];
+                let [x, z] = [middle(first[0] + column), middle(first[1] + row)];
+                // Voxels whose middle is above the ground.
+                let ground = (spot.height + voxel / 2 - 1) >> level;
+                let [bottom, top] = self.heights.map(|y| y >> level);
+                // On a slope, trunks may start above the ground here. They still reach down to it.
+                let foot = ground.max(self.foot[1] >> level);
+                let found = column_of([bottom.max(ground), top], (foot, self.gap), |y| {
+                    voxel_at([x, middle(y), z])
+                });
+                let Some(found) = found else {
+                    continue;
+                };
+                let [low, stem, high] =
+                    [found.low, found.stem, found.high].map(|y| (y * voxel - spot.height).max(0));
+                // The highest one hides the others.
+                if high <= 0 || spot.crown.is_some_and(|old| old.high >= high) {
+                    continue;
                 }
-                high = Some((y + 1, material));
+                let [foot_x, foot_y, foot_z] = self.foot;
+                spot.crown = Some(Crown {
+                    foot: [foot_x - x, foot_y - spot.height, foot_z - z],
+                    low: if found.is_rooted { 0 } else { low },
+                    stem,
+                    high,
+                    material: found.material,
+                    bark: self.bark.filter(|_| stem > low).unwrap_or(AIR),
+                });
             }
         }
     }
-    let (high, material) = high?;
-    Some((low.unwrap_or(high), high, material, has_trunk))
+}
+
+/// What there is in a column of voxels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Column {
+    /// The lowest voxel, the first one that is not bark, and the one above the highest. Trunks are
+    /// crooked, so that a part of one may be all there is under a crown.
+    low: i32,
+    stem: i32,
+    high: i32,
+    /// Of the highest.
+    material: Voxel,
+    /// Whether a trunk or a root comes out of the ground here.
+    is_rooted: bool,
+}
+
+/// Looks through a column. Bark that starts at `foot` or lower comes out of the ground.
+fn column_of(
+    [bottom, top]: [i32; 2],
+    (foot, gap): (i32, i32),
+    voxel_at: impl Fn(i32) -> (Voxel, bool),
+) -> Option<Column> {
+    let mut found: Option<Column> = None;
+    let mut has_crown = false;
+    for y in bottom..=top {
+        let (material, is_bark) = voxel_at(y);
+        if material == AIR {
+            continue;
+        }
+        if has_crown && found.is_some_and(|column| y - column.high >= gap) {
+            (found, has_crown) = (None, false);
+        }
+        let column = found.get_or_insert(Column {
+            low: y,
+            stem: y,
+            high: y,
+            material,
+            // It may start a little higher, where the ground is coarser than the tree.
+            is_rooted: is_bark && y <= foot + 1,
+        });
+        if !has_crown {
+            has_crown = !is_bark;
+            column.stem = if is_bark { y + 1 } else { y };
+        }
+        (column.high, column.material) = (y + 1, material);
+    }
+    found
 }
 
 #[cfg(test)]
@@ -271,10 +333,51 @@ mod tests {
 
     #[test]
     fn a_column_knows_its_trunk() {
-        let voxels = [5, 5, 0, 7, 7, 0];
-        let column = column_of([0, 5], 5, |y| voxels[y as usize]);
-        assert_eq!(column, Some((3, 5, 7, true)));
-        assert_eq!(column_of([0, 5], 5, |_| AIR), None);
-        assert_eq!(column_of([0, 1], 5, |_| 5), Some((2, 2, 5, true)));
+        // 5 is bark, and 7 are leaves.
+        let look = |voxels: &[Voxel]| {
+            let last = voxels.len() as i32 - 1;
+            column_of([0, last], (0, 3), |y| {
+                let voxel = voxels[y as usize];
+                (voxel, voxel == 5)
+            })
+        };
+        let column = |[low, stem, high]: [i32; 3], material, is_rooted| {
+            Some(Column {
+                low,
+                stem,
+                high,
+                material,
+                is_rooted,
+            })
+        };
+        assert_eq!(look(&[5, 5, 7, 7, 0]), column([0, 2, 4], 7, true));
+        // A gap below the leaves counts as trunk.
+        assert_eq!(look(&[5, 5, 0, 7, 7]), column([0, 3, 5], 7, true));
+        // A crooked trunk that comes from the side, and a branch between leaves.
+        assert_eq!(look(&[0, 0, 5, 7, 7]), column([2, 3, 5], 7, false));
+        assert_eq!(look(&[0, 0, 7, 5, 7]), column([2, 2, 5], 7, false));
+        // Something small below something large.
+        assert_eq!(look(&[5, 7, 0, 0, 0, 5, 7]), column([5, 6, 7], 7, false));
+        assert_eq!(look(&[5, 7, 0, 0, 7, 7]), column([0, 1, 6], 7, true));
+        assert_eq!(look(&[5, 5]), column([0, 2, 2], 5, true));
+        assert_eq!(look(&[0, 0]), None);
+    }
+
+    /// Trees must stand on the ground, and not on air or on every branch.
+    #[test]
+    fn trees_have_one_trunk() {
+        let terrain = Terrain::with_seed(1);
+        let forest = terrain.biomes().iter().position(|b| b.name == "Wald");
+        let [x, z] = terrain.find_spot([0, 0], forest).unwrap();
+        let first = [x, z].map(|c| (c >> 2).div_euclid(8) - 8);
+        let spots = terrain.overview(2, first, 16);
+        let crowns: Vec<Crown> = spots.iter().filter_map(|spot| spot.crown).collect();
+        let rooted = |crown: &&Crown| crown.bark != AIR && crown.low == 0;
+        let trunks = crowns.iter().filter(rooted).count();
+        let share = trunks as f32 / crowns.len() as f32;
+        assert!((0.01..0.35).contains(&share), "{share} of all are trunks");
+        let hanging = crowns.iter().filter(|crown| crown.low > 0);
+        assert!(hanging.count() > trunks, "leaves hang over the ground");
+        assert!(crowns.iter().all(|c| c.low <= c.stem && c.stem <= c.high));
     }
 }

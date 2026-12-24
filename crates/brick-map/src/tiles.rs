@@ -41,13 +41,18 @@ pub struct Cell {
     coarse_high: u8,
     crown: u8,
     coarse_crown: u8,
-    trunk: u8,
+    /// Of trunks and branches.
+    bark: u8,
     /// `WET` and `COARSE_WET`.
     flags: u8,
     /// Where the crown stands, seen from here: how much higher in steps, and how many cells away
     /// along x and z.
     foot: i16,
     foot_cells: [i8; 2],
+    /// How far bark reaches up in it. Leaves start there.
+    stem: u8,
+    /// Structures end on an even number of bytes.
+    spare: u8,
 }
 
 unsafe impl Pod for Cell {}
@@ -156,10 +161,15 @@ fn cell(levels: &Levels, (level, own): (usize, &Spot), (next, coarse): (usize, &
         coarse_high: byte(coarse_high * 2),
         crown: crown(0),
         coarse_crown: crown(1),
-        trunk: own.crown.map_or(AIR, |c| c.trunk) as u8,
+        bark: own.crown.map_or(AIR, |c| c.bark) as u8,
         flags: wet,
         foot: height(levels.steps(level, foot).round() as i32),
         foot_cells: [cells(foot_x), cells(foot_z)],
+        stem: byte(
+            own.crown
+                .map_or(0, |c| levels.steps(level, c.stem).round() as i32),
+        ),
+        spare: 0,
     }
 }
 

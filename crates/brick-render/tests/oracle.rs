@@ -260,14 +260,14 @@ fn meadow() -> Scene {
 /// would move the forest that tests look at, and with it numbers that are about the renderer. Those
 /// can be twice as high in one forest as in another, so the limits belong to these seeds.
 fn forest(seed: u32, plants: f32) -> (Arc<Terrain>, [i32; 2]) {
-    let mut biomes = Terrain::with_seed(seed).biomes().to_vec();
+    let (mut biomes, trees) = brick_gen::included();
     biomes.retain(|biome| biome.name == "Wald");
     let settings = WorldSettings {
         seed,
         plants,
         ..WorldSettings::default()
     };
-    let terrain = Terrain::new(settings, biomes);
+    let terrain = Terrain::new(settings, biomes, &trees);
     let spot = terrain.find_spot([0, 0], None).unwrap();
     (Arc::new(terrain), spot)
 }
@@ -878,7 +878,9 @@ fn a_ring_left_behind_leaves_no_hole() {
         }
         let holes = renderer.holes().expect("holes are counted");
         println!("{cells} cells ahead: {holes:?}");
-        assert!(ppm(holes.missing, &holes) < 50.0, "{holes:?}");
+        // Single leaves are at other places in every level. That alone takes up to 87, depending on
+        // the forest. One column of cells without rectangles takes 150 from where the camera starts.
+        assert!(ppm(holes.missing, &holes) < 120.0, "{holes:?}");
         assert!(ppm(holes.cracks, &holes) < 50.0, "{holes:?}");
         coarser.push(holes.coarser);
     }

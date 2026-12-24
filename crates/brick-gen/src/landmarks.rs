@@ -2,9 +2,11 @@
 //!
 //! They are made of voxels like trees, and have a grid of their own, see `terrain`. Their shapes
 //! are distances to simple bodies, in meters. Voxels where the distance is below 0 are filled.
+//! Giant trees are the exception: they are trees like all others, only larger.
 
 use crate::biome::Biome;
 use crate::noise::{hash, perlin};
+use crate::trees::Tree;
 use brick_world::{
     Scale, Voxel,
     materials::{AIR, CRYSTAL, ICE},
@@ -79,8 +81,9 @@ pub struct Landmark {
     layers: [Voxel; 4],
     /// What grows on top.
     moss: Voxel,
-    trunk: Voxel,
-    leaves: Voxel,
+    bark: Voxel,
+    /// What a giant tree consists of.
+    pub tree: Option<Tree>,
 }
 
 /// Parts reach this far into the ground, so that slopes do not show their undersides. In meters.
@@ -88,10 +91,18 @@ const ROOTS: f32 = 1.6;
 
 impl Landmark {
     /// The largest radius that any can have, in steps of 5 cm.
-    pub const MAX_RADIUS: i32 = 110;
+    pub const MAX_RADIUS: i32 = 100;
 
-    /// `h` decides about everything that differs between landmarks of a kind.
-    pub fn new(kind: LandmarkKind, biome: &Biome, at: [i32; 3], h: u32, scale: Scale) -> Self {
+    /// `h` decides about everything that differs between landmarks of a kind. `bark` is what fallen
+    /// trunks are made of, and `tree` the one that a giant tree is.
+    pub fn new(
+        kind: LandmarkKind,
+        (biome, bark): (&Biome, Voxel),
+        at: [i32; 3],
+        h: u32,
+        scale: Scale,
+        tree: Option<Tree>,
+    ) -> Self {
         let vary: [f32; 4] = std::array::from_fn(|i| (h >> (8 * i) & 0xFF) as f32 / 255.0);
         let h2 = hash(h, 7, 1, 3);
         let (sin, cos) = ((h2 & 0xFFFF) as f32 / 65536.0 * std::f32::consts::TAU).sin_cos();
@@ -102,13 +113,13 @@ impl Landmark {
             LandmarkKind::Spire => (2.6, 4.5 + 5.0 * a),
             LandmarkKind::Arch => (3.4 + 1.6 * a, 3.4 + 2.6 * a),
             LandmarkKind::Circle => (3.6, 3.0),
-            LandmarkKind::GiantTree => (5.5, 11.8 + 3.5 * a),
+            // Where nothing else stands. The crown reaches further.
+            LandmarkKind::GiantTree => (3.0, 1.0),
             LandmarkKind::Log => (2.4, 1.0),
             LandmarkKind::Ice => (3.2, 3.5 + 4.0 * a),
             LandmarkKind::Crystals => (1.8, 1.4 + 1.4 * b),
         };
         let voxel = scale.meters();
-        let leaf = (h2 >> 16 & 0xFF) as usize * biome.leaves.len() / 256;
         Self {
             kind,
             x: at[0],
@@ -124,8 +135,8 @@ impl Landmark {
             rock: biome.rock,
             layers: biome.layers,
             moss: biome.ground,
-            trunk: biome.trunk,
-            leaves: biome.leaves[leaf],
+            bark,
+            tree,
         }
     }
 
@@ -191,7 +202,8 @@ impl Landmark {
                     noise,
                 )
             }
-            LandmarkKind::GiantTree => self.giant_tree(at, grow, fine, noise),
+            // Drawn together with all other trees.
+            LandmarkKind::GiantTree => AIR,
             LandmarkKind::Log => {
                 let [along, up, across] = at;
                 let bark = up - 0.3;
@@ -202,7 +214,7 @@ impl Landmark {
                 } else if bark > 0.27 + noise(0.8, 2) * 0.25 {
                     self.moss
                 } else {
-                    self.trunk
+                    self.bark
                 }
             }
             LandmarkKind::Ice => self.spikes(at, grow, ICE),
@@ -285,64 +297,6 @@ impl Landmark {
             .max(y - height)
     }
 
-    fn giant_tree(
-        &self,
-        at: [f32; 3],
-        grow: f32,
-        fine: bool,
-        noise: impl Fn(f32, u32) -> f32,
-    ) -> Voxel {
-        let [x, y, z] = at;
-        let [_, b, c, d] = self.vary;
-        let height = self.height as f32 * self.voxel;
-        let crown = height - 4.3;
-        let flat = x.hypot(z);
-        if y < crown {
-            // Roots spread out along five directions.
-            let low = (1.0 - y / 1.6).max(0.0);
-            let roots = 0.5 + 0.5 * (z.atan2(x) * 5.0 + b * 6.0).cos();
-            let trunk = 0.62 - 0.02 * y + low * low * (0.3 + 0.75 * roots);
-            // Branches lead to the balls of leaves.
-            let up = y - (crown - 2.6);
-            let branch = |angle: f32| {
-                let (sin, cos) = angle.sin_cos();
-                let along = x * cos + z * sin;
-                let across = z * cos - x * sin;
-                along > 0.0
-                    && along < 2.6
-                    && (up - along * 0.7).hypot(across) < 0.26 - along * 0.04 + grow
-            };
-            if flat < trunk + grow || (0..3).any(|i| branch(i as f32 * 2.1 + c)) {
-                return self.trunk;
-            }
-        }
-        if y < crown - 3.0 {
-            return AIR;
-        }
-        let ball = |[bx, by, bz]: [f32; 3], radius: f32| {
-            let up = (y - by) * 1.35;
-            ((x - bx).powi(2) + up * up + (z - bz).powi(2)).sqrt() - radius
-        };
-        let mut leaves = ball([0.0, crown + 0.9, 0.0], 3.1);
-        for i in 0..5 {
-            let (sin, cos) = (i as f32 * 1.257 + c).sin_cos();
-            let lift = if i % 2 == 0 { b } else { d } * 1.4 - 0.7;
-            leaves = leaves.min(ball([cos * 2.7, crown - 0.2 + lift, sin * 2.7], 2.0));
-        }
-        let holes = if fine {
-            let [x, y, z] = [x, y, z].map(|c| (c * 9.0).floor() as i32);
-            (hash(self.seed, x, y, z) & 0xFF) as f32 / 255.0 * 0.45
-        } else {
-            0.2
-        };
-        // Only a shell of leaves: nobody sees the inside.
-        if leaves + noise(0.9, 3) * 0.8 + holes < grow {
-            self.leaves
-        } else {
-            AIR
-        }
-    }
-
     /// A bundle of pointed prisms that lean outwards.
     fn spikes(&self, [x, y, z]: [f32; 3], grow: f32, material: Voxel) -> Voxel {
         let height = self.height as f32 * self.voxel;
@@ -376,15 +330,17 @@ pub fn layer(layers: &[Voxel; 4], height: f32) -> Voxel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::biome::{DEFAULT_BIOMES, parse_biomes};
+    use crate::biome::included;
+    use brick_world::materials::WOOD;
 
     #[test]
     fn landmarks_stay_within_their_bounds() {
-        let biomes = parse_biomes(DEFAULT_BIOMES).unwrap();
+        let (biomes, _) = included();
         let scale = Scale::from_centimeters(10.0);
-        for (kind, _) in biomes.iter().flat_map(|b| &b.landmarks) {
+        let kinds = biomes.iter().flat_map(|b| &b.landmarks);
+        for (kind, _) in kinds.filter(|(kind, _)| *kind != LandmarkKind::GiantTree) {
             for h in [0, u32::MAX, 0x1234_5678, 0x9ABC_DEF0] {
-                let mark = Landmark::new(*kind, &biomes[0], [0, 0, 0], h, scale);
+                let mark = Landmark::new(*kind, (&biomes[0], WOOD), [0, 0, 0], h, scale, None);
                 assert!(mark.radius <= scale.size(Landmark::MAX_RADIUS), "{kind:?}");
                 let r = mark.radius;
                 let mut filled = 0;

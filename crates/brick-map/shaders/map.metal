@@ -59,10 +59,13 @@ struct Cell {
     uchar coarse_high;
     uchar crown;
     uchar coarse_crown;
-    uchar trunk;
+    uchar bark;
     uchar flags; // 1: water, 2: water in the coarser level.
     short foot; // Where the crown stands, seen from here: how much higher, and how many cells away.
-    char2 foot_cells;
+    char foot_x;
+    char foot_z;
+    uchar stem; // How far bark reaches up in it. Leaves start there.
+    uchar spare;
 };
 
 struct TilePlace {
@@ -225,11 +228,9 @@ prepare_field(const device Cell *cells [[buffer(0)]], const device TilePlace *pl
     float top = bent(middle, ground, scene);
     // Trees stay upright where the ground bends: all of a crown moves with the ground at its foot.
     float foot = float(cell.foot) * step;
-    float2 foot_place = middle + float2(cell.foot_cells) * scene.cell.x;
+    float2 foot_place = middle + float2(cell.foot_x, cell.foot_z) * scene.cell.x;
     float moved = bent(foot_place, ground + foot, scene) - foot - top;
-    // Where there is a trunk, the column reaches down to the ground.
-    float own_low = cell.trunk != AIR ? 0.0 : float(cell.low);
-    float low = mix(float(cell.coarse_low), own_low, shape) * step;
+    float low = mix(float(cell.coarse_low), float(cell.low), shape) * step;
     float high = mix(float(cell.coarse_high), float(cell.high), shape) * step;
     // Things pop out of the ground once it is there.
     float grown = settle(saturate(risen * 2.5 - 1.5));
@@ -618,9 +619,9 @@ fragment float4 crown_fragment(Corner in [[stage_in]], const device Cell *cells 
     int layer = in.face == 0 ? 0 : int(floor((own.high - in.place.y) / step + 1e-3));
     float middle = in.face == 0 ? own.high : own.high - (float(layer) + 0.5) * step;
     uint material = shape > 0.5 ? cell.crown : cell.coarse_crown;
-    if (cell.trunk != AIR && in.face != 0 && middle < own.top + float(cell.low) * step) {
-        material = cell.trunk;
-    }
+    // Counted from the top, as all of a crown may have moved with the ground at its foot.
+    float leaves = own.high - float(cell.high - cell.stem) * step;
+    if (cell.bark != AIR && in.face != 0 && middle < leaves) material = cell.bark;
     float3 albedo = albedo_of(materials, material);
     float emission = materials[material].emission;
     albedo *= 0.84 + 0.32 * random(at + scene.origin.xy, layer + 20);

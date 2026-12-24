@@ -18,7 +18,7 @@ mod window;
 mod zoom;
 
 use args::{Args, USAGE};
-use assets::Assets;
+use assets::{Assets, Nature};
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
 use brick_gen::{Biome, Focus, Landform, Streamer, Terrain, WorldSettings};
@@ -110,9 +110,9 @@ fn run(args: &Args) -> Result<(), String> {
     info!("GPU: {} (ray tracing: {raytracing})", device.name());
 
     let mut renderer = Renderer::new(&device)?;
-    let (assets, materials, biomes) = Assets::load();
+    let (assets, materials, (biomes, trees)) = Assets::load();
     renderer.set_materials(&materials);
-    let terrain = Arc::new(Terrain::new(world_settings(&config), biomes));
+    let terrain = Arc::new(Terrain::new(world_settings(&config), biomes, &trees));
     renderer.forget_world(terrain.settings().scale);
     let biome = match &args.biome {
         Some(name) => Some(find_biome(&terrain, name)?),
@@ -1283,10 +1283,12 @@ impl Session {
         }
     }
 
-    /// Builds the world anew from the settings, and from other biomes if there are any. Biomes
-    /// switched off in the debug menu stay off.
-    fn build_world(&mut self, biomes: Option<Vec<Biome>>) -> Result<(), String> {
-        if let Some(biomes) = biomes {
+    /// Builds the world anew from the settings, and from other biomes and trees if there are any.
+    /// Biomes switched off in the debug menu stay off.
+    fn build_world(&mut self, nature: Option<Nature>) -> Result<(), String> {
+        let mut trees = self.terrain.trees().to_vec();
+        if let Some((biomes, kinds)) = nature {
+            trees = kinds;
             let is_off = |name: &str| {
                 let mut all = self.all_biomes.iter().zip(&self.biomes_on);
                 all.any(|(biome, on)| !on && biome.name == name)
@@ -1296,7 +1298,8 @@ impl Session {
         }
         let old = self.terrain.settings().scale;
         let biomes = self.enabled_biomes();
-        self.terrain = Arc::new(Terrain::new(world_settings(&self.config), biomes));
+        let settings = world_settings(&self.config);
+        self.terrain = Arc::new(Terrain::new(settings, biomes, &trees));
         self.debug.forget_map();
         self.debug.frozen = false;
         self.guide.forget_land();
@@ -1361,8 +1364,8 @@ impl Session {
         if let Some(presets) = changes.presets {
             self.presets = presets;
         }
-        if changes.biomes.is_some() {
-            self.build_world(changes.biomes)?;
+        if changes.nature.is_some() {
+            self.build_world(changes.nature)?;
         }
         if world_settings(&self.config) == *self.terrain.settings() && !self.biomes_changed() {
             self.rebuild_in = None;

@@ -52,6 +52,7 @@ The look of the world is in these files, which the running game picks up as you 
 |---|---|
 | `assets/materials.cfg` | Color, glow and reflection of every material |
 | `assets/biomes.cfg` | Climate, ground, trees, plants, animals to be heard, water, sky and mood of every biome |
+| `assets/trees.cfg` | Shape, size and colors of every kind of tree and bush |
 | `assets/presets.cfg` | Presets in the debug menu |
 
 All sounds are recordings in `assets/sounds`. To replace one, put another file in its place, in any format that macOS knows. [SOURCES.md](assets/sounds/SOURCES.md) says where they come from. The debug menu plays each of them.

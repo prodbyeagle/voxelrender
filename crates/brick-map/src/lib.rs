@@ -34,7 +34,7 @@ use brick_gpu::{
     Buffer, Commands, Device, DrawPipeline, Format, Library, Math, MeshDraw, MeshPipeline,
     Pipeline, Texture,
 };
-use brick_world::{DEFAULT_MATERIALS, Material, parse_materials};
+use brick_world::{DEFAULT_MATERIALS, Material, materials, parse_materials};
 use std::sync::Arc;
 use store::{Disc, MOST_ACROSS, Store};
 use tiles::{TILE, TILE_CELLS};
@@ -210,6 +210,10 @@ pub struct Map {
     hides: bool,
     fog: Option<Fog>,
 }
+
+/// The shader counts on these numbers, and cells on there being few enough materials.
+const _: () = assert!(materials::AIR == 0 && materials::ICE == 12);
+const _: () = assert!(materials::NAMES.len() <= 256);
 
 /// Bytes of a `Field` in `shaders/map.metal`.
 const FIELD_BYTES: usize = 24;
