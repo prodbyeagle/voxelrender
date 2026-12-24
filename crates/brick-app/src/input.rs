@@ -11,8 +11,11 @@ pub mod key {
     pub const C: u16 = 8;
     pub const Q: u16 = 12;
     pub const W: u16 = 13;
+    pub const E: u16 = 14;
     pub const R: u16 = 15;
     pub const P: u16 = 35;
+    pub const N: u16 = 45;
+    pub const M: u16 = 46;
     pub const RETURN: u16 = 36;
     pub const TAB: u16 = 48;
     pub const SPACE: u16 = 49;
@@ -34,7 +37,12 @@ pub struct Input {
     /// Movement since the last frame, in points. Positive y is down.
     pub mouse_delta: (f64, f64),
     pub scroll: f64,
+    /// What was typed since the last frame, by the layout of the keyboard. `BACKSPACE` for that key.
+    pub typed: String,
 }
+
+/// What the key for deleting backwards types on macOS.
+pub const BACKSPACE: char = '\u{7f}';
 
 impl Default for Input {
     fn default() -> Self {
@@ -45,6 +53,7 @@ impl Default for Input {
             cursor: (0.0, 0.0),
             mouse_delta: (0.0, 0.0),
             scroll: 0.0,
+            typed: String::new(),
         }
     }
 }
@@ -55,6 +64,14 @@ impl Input {
         self.pressed = [false; 128];
         self.mouse_delta = (0.0, 0.0);
         self.scroll = 0.0;
+        self.typed.clear();
+    }
+
+    /// Adds what a key typed. Arrows and the like come as characters that nobody can read.
+    pub fn add_typed(&mut self, text: &str) {
+        let is_readable =
+            |c: &char| *c == BACKSPACE || !c.is_control() && !('\u{f700}'..='\u{f8ff}').contains(c);
+        self.typed.extend(text.chars().filter(is_readable));
     }
 
     /// Drops everything held. Needed on focus loss, because the key-up goes to another app.
@@ -102,6 +119,15 @@ mod tests {
         input.release_all();
         input.set_key(key::Q, true);
         assert!(input.pressed(key::Q));
+    }
+
+    #[test]
+    fn only_readable_characters_are_typed() {
+        let mut input = Input::default();
+        input.add_typed("H\u{f700}ö\r\u{1b}h\u{7f}");
+        assert_eq!(input.typed, "Höh\u{7f}");
+        input.end_frame();
+        assert_eq!(input.typed, "");
     }
 
     #[test]

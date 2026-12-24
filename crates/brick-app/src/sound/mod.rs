@@ -369,6 +369,11 @@ impl Sounds {
         self.play(sound, Place::Here, 1.0, 0.0, true);
     }
 
+    /// For reaching a waypoint.
+    pub fn celebrate(&mut self) {
+        self.play(Sound::Sparkle, Place::Here, 1.4, 0.0, true);
+    }
+
     /// Plays one of the versions of a sound.
     fn play(
         &mut self,

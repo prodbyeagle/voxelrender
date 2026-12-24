@@ -10,18 +10,26 @@ use std::ptr::null_mut;
 
 const STORAGE_MODE_SHARED: usize = 0;
 const STORAGE_MODE_PRIVATE: usize = 2;
+/// Only exists while a render pass draws into it.
+const STORAGE_MODE_MEMORYLESS: usize = 3;
 /// Shader reads and writes, and render target, which MetalFX needs.
 const USAGE_ALL: usize = 7;
 /// Without writes from shaders, which depth does not allow.
 const USAGE_DEPTH: usize = 5;
+const USAGE_TARGET: usize = 4;
+const TEXTURE_2D_MULTISAMPLE: usize = 4;
 const LOAD_ACTION_CLEAR: usize = 2;
 const COMPARE_GREATER: usize = 4;
 const PRIMITIVE_TRIANGLE: usize = 3;
 const INDEX_16_BIT: usize = 0;
 const LOAD_ACTION_LOAD: usize = 1;
+const STORE_ACTION_NONE: usize = 0;
 const STORE_ACTION_STORE: usize = 1;
+const STORE_ACTION_RESOLVE: usize = 2;
 const BLEND_ONE_MINUS_SOURCE_ALPHA: usize = 5;
 const PRIMITIVE_TRIANGLE_STRIP: usize = 4;
+/// Samples per pixel where edges are smooth. Every Apple GPU can do this many.
+const SMOOTH_SAMPLES: usize = 4;
 /// Edge length of the tiles that images are computed in, in pixels.
 const TILE: usize = 8;
 const MATH_MODE_SAFE: isize = 0;
@@ -188,6 +196,21 @@ impl Device {
         texture
     }
 
+    /// Creates a texture with several samples per pixel for [`Commands::draw_smooth`]. It takes no
+    /// memory, as its contents are gone after drawing.
+    pub fn new_samples(&self, format: Format, (width, height): (usize, usize)) -> Texture {
+        unsafe {
+            let descriptor = msg![class(c"MTLTextureDescriptor"), sel::texture_2d_descriptor(),
+                format as usize => usize, width => usize, height => usize, false => bool; Id];
+            msg![descriptor, sel::set_texture_type(), TEXTURE_2D_MULTISAMPLE => usize; ()];
+            msg![descriptor, sel::set_sample_count(), SMOOTH_SAMPLES => usize; ()];
+            msg![descriptor, sel::set_storage_mode(), STORAGE_MODE_MEMORYLESS => usize; ()];
+            msg![descriptor, sel::set_usage(), USAGE_TARGET => usize; ()];
+            let texture = msg![self.0.id(), sel::new_texture(), descriptor => Id; Id];
+            Texture(Obj::from_owned(texture).expect("out of GPU memory"))
+        }
+    }
+
     fn texture(&self, format: Format, width: usize, height: usize, storage: usize) -> Texture {
         self.mipmapped_texture(format, width, height, storage, false)
     }
@@ -221,6 +244,28 @@ unsafe fn describe(error: Id) -> String {
         return "unknown Metal error".into();
     }
     unsafe { string_from(msg![error, sel::localized_description(); Id]) }
+}
+
+/// Lets a color attachment of a pipeline blend colors that are multiplied by their alpha.
+unsafe fn blend_over(attachment: Id) {
+    unsafe {
+        msg![attachment, sel::set_blending_enabled(), true => bool; ()];
+        // The source factors are one by default.
+        msg![attachment, sel::set_destination_rgb_blend_factor(),
+            BLEND_ONE_MINUS_SOURCE_ALPHA => usize; ()];
+        msg![attachment, sel::set_destination_alpha_blend_factor(),
+            BLEND_ONE_MINUS_SOURCE_ALPHA => usize; ()];
+    }
+}
+
+/// How a pipeline draws triangles.
+#[derive(Clone, Copy, PartialEq)]
+enum Look {
+    Plain,
+    /// With several samples per pixel.
+    Smooth,
+    /// The same, and one can see through.
+    Clear,
 }
 
 pub struct Library {
@@ -257,12 +302,7 @@ impl Library {
             let attachments = msg![id, sel::color_attachments(); Id];
             let target = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
             msg![target, sel::set_pixel_format(), format as usize => usize; ()];
-            msg![target, sel::set_blending_enabled(), true => bool; ()];
-            // The source factors are one by default.
-            msg![target, sel::set_destination_rgb_blend_factor(),
-                BLEND_ONE_MINUS_SOURCE_ALPHA => usize; ()];
-            msg![target, sel::set_destination_alpha_blend_factor(),
-                BLEND_ONE_MINUS_SOURCE_ALPHA => usize; ()];
+            blend_over(target);
             let pipeline = msg![self.device.0.id(), sel::new_render_pipeline(), id => Id,
                 &mut error => *mut Id; Id];
             Obj::from_owned(pipeline)
@@ -279,6 +319,29 @@ impl Library {
         fragment: &str,
         format: Format,
     ) -> Result<MeshPipeline, String> {
+        self.any_mesh_pipeline(vertex, fragment, format, Look::Plain)
+    }
+
+    /// The same for [`Commands::draw_smooth`]. If it is `clear`, colors are multiplied by their
+    /// alpha and lie over what was drawn before, and do not hide what comes after.
+    pub fn smooth_pipeline(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        format: Format,
+        clear: bool,
+    ) -> Result<MeshPipeline, String> {
+        let look = if clear { Look::Clear } else { Look::Smooth };
+        self.any_mesh_pipeline(vertex, fragment, format, look)
+    }
+
+    fn any_mesh_pipeline(
+        &self,
+        vertex: &str,
+        fragment: &str,
+        format: Format,
+        look: Look,
+    ) -> Result<MeshPipeline, String> {
         let (vertex, fragment) = (self.function(vertex)?, self.function(fragment)?);
         let mut error: Id = null_mut();
         unsafe {
@@ -291,6 +354,12 @@ impl Library {
             let attachments = msg![id, sel::color_attachments(); Id];
             let target = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
             msg![target, sel::set_pixel_format(), format as usize => usize; ()];
+            if look != Look::Plain {
+                msg![id, sel::set_raster_sample_count(), SMOOTH_SAMPLES => usize; ()];
+            }
+            if look == Look::Clear {
+                blend_over(target);
+            }
             msg![id, sel::set_depth_attachment_format(),
                 Format::Depth32Float as usize => usize; ()];
             let pipeline = msg![self.device.0.id(), sel::new_render_pipeline(), id => Id,
@@ -299,8 +368,9 @@ impl Library {
             let descriptor =
                 Obj::from_owned(msg![class(c"MTLDepthStencilDescriptor"), sel::new(); Id])
                     .expect("no depth descriptor");
+            let writes = look != Look::Clear;
             msg![descriptor.id(), sel::set_depth_compare(), COMPARE_GREATER => usize; ()];
-            msg![descriptor.id(), sel::set_depth_write(), true => bool; ()];
+            msg![descriptor.id(), sel::set_depth_write(), writes => bool; ()];
             let depth = msg![self.device.0.id(), sel::new_depth_stencil_state(),
                 descriptor.id() => Id; Id];
             let depth = Obj::from_owned(depth).expect("no depth state");
@@ -355,7 +425,7 @@ pub struct MeshPipeline {
     depth: Obj,
 }
 
-/// Triangles to draw, of which the GPU decides how many.
+/// Triangles to draw. How many is in a buffer, so that the GPU can decide it.
 pub struct MeshDraw<'a> {
     pub pipeline: &'a MeshPipeline,
     /// For both shaders, at consecutive indices from 0. The constants follow.
@@ -666,8 +736,6 @@ impl Commands {
         constants: &T,
     ) {
         self.end_dispatches();
-        let bytes = bytes_of(std::slice::from_ref(constants));
-        assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
         unsafe {
             let pass = msg![class(c"MTLRenderPassDescriptor"), sel::render_pass_descriptor(); Id];
             let attachments = msg![pass, sel::color_attachments(); Id];
@@ -687,7 +755,51 @@ impl Commands {
                 msg![first, sel::set_clear_color(), ClearColor(clear) => ClearColor; ()];
                 msg![second, sel::set_clear_depth(), 0.0 => f64; ()];
             }
-            self.time_render_pass(pass);
+            self.encode_meshes(pass, draws, constants);
+        }
+        self.measure(name);
+    }
+
+    /// Draws triangles with several samples per pixel, whose average replaces what is in `target`.
+    /// `samples` are a color and a depth from [`Device::new_samples`] of the same size, and
+    /// pipelines come from [`Library::smooth_pipeline`].
+    pub fn draw_smooth<T: Pod>(
+        &mut self,
+        name: &str,
+        samples: (&Texture, &Texture),
+        target: &Texture,
+        draws: &[MeshDraw],
+        constants: &T,
+    ) {
+        self.end_dispatches();
+        unsafe {
+            let pass = msg![class(c"MTLRenderPassDescriptor"), sel::render_pass_descriptor(); Id];
+            let attachments = msg![pass, sel::color_attachments(); Id];
+            let color = msg![attachments, sel::object_at_indexed_subscript(), 0 => usize; Id];
+            let depth = msg![pass, sel::depth_attachment(); Id];
+            for (attachment, texture) in [(color, samples.0), (depth, samples.1)] {
+                msg![attachment, sel::set_attachment_texture(), texture.0.id() => Id; ()];
+                msg![attachment, sel::set_load_action(), LOAD_ACTION_CLEAR => usize; ()];
+            }
+            msg![color, sel::set_resolve_texture(), target.0.id() => Id; ()];
+            msg![color, sel::set_store_action(), STORE_ACTION_RESOLVE => usize; ()];
+            msg![depth, sel::set_store_action(), STORE_ACTION_NONE => usize; ()];
+            msg![color, sel::set_clear_color(), ClearColor([0.0; 4]) => ClearColor; ()];
+            msg![depth, sel::set_clear_depth(), 0.0 => f64; ()];
+            self.encode_meshes(pass, draws, constants);
+        }
+        self.measure(name);
+    }
+
+    /// Records a render pass that draws triangles.
+    ///
+    /// # Safety
+    /// `pass` must be an `MTLRenderPassDescriptor` whose attachments fit the pipelines of `draws`.
+    unsafe fn encode_meshes<T: Pod>(&mut self, pass: Id, draws: &[MeshDraw], constants: &T) {
+        let bytes = bytes_of(std::slice::from_ref(constants));
+        assert!(bytes.len() <= 4096, "Metal limits inline constants to 4 KB");
+        self.time_render_pass(pass);
+        unsafe {
             let encoder = msg![self.buffer.id(), sel::render_command_encoder(), pass => Id; Id];
             for draw in draws {
                 msg![encoder, sel::set_render_pipeline(), draw.pipeline.pipeline.id() => Id; ()];
@@ -708,7 +820,6 @@ impl Commands {
             }
             msg![encoder, sel::end_encoding(); ()];
         }
-        self.measure(name);
     }
 
     /// Must come before anything that is not a dispatch.

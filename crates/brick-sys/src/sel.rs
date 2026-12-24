@@ -69,6 +69,7 @@ selectors! {
 
     // NSEvent
     button_number = "buttonNumber";
+    characters = "characters";
     delta_x = "deltaX";
     delta_y = "deltaY";
     event_type = "type";
@@ -163,6 +164,7 @@ selectors! {
     pixel_format = "pixelFormat";
     set_pixel_format = "setPixelFormat:";
     set_storage_mode = "setStorageMode:";
+    set_texture_type = "setTextureType:";
     set_usage = "setUsage:";
     texture_2d_descriptor = "texture2DDescriptorWithPixelFormat:width:height:mipmapped:";
     texture_height = "height";
@@ -186,6 +188,8 @@ selectors! {
     set_destination_rgb_blend_factor = "setDestinationRGBBlendFactor:";
     set_fragment_function = "setFragmentFunction:";
     set_load_action = "setLoadAction:";
+    set_raster_sample_count = "setRasterSampleCount:";
+    set_resolve_texture = "setResolveTexture:";
     set_store_action = "setStoreAction:";
     set_vertex_function = "setVertexFunction:";
 

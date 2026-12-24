@@ -69,8 +69,10 @@ const CAVE_VOXELS: f32 = 0.4;
 const PLANT_VOXELS: f32 = 0.16;
 /// Water lilies grow where it is at most this deep.
 const LILY_DEPTH: i32 = 14;
-/// Where two biomes meet, they blend over this much of the climate distance (see `pick_biome`).
-const BLEND: f32 = 0.06;
+/// Where two biomes meet, they blend over this much of the climate distance (see `pick_biome`). The
+/// more biomes there are, the closer they lie together, and the less of each is left without
+/// others in it. With this, that is about a quarter of its land.
+const BLEND: f32 = 0.04;
 
 /// What can be changed about a world without touching code. Factors are 1 for normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -190,14 +192,14 @@ struct Plant {
 }
 
 #[derive(Clone, Copy)]
-struct Ground {
-    height: i32,
-    biome: u8,
-    steep: bool,
-    snowy: bool,
+pub(crate) struct Ground {
+    pub height: i32,
+    pub biome: u8,
+    pub steep: bool,
+    pub snowy: bool,
     entrance: bool,
     /// Sand on beds and beaches. Other shores are grass.
-    sand: bool,
+    pub sand: bool,
 }
 
 /// The ground of a column of bricks.
@@ -378,7 +380,7 @@ impl Grounds {
     }
 
     /// The ground at a place, in world voxels.
-    fn at(&self, terrain: &Terrain, x: i32, z: i32) -> Ground {
+    pub(crate) fn at(&self, terrain: &Terrain, x: i32, z: i32) -> Ground {
         let [x, z] = [x >> self.level, z >> self.level];
         let column = self.column(terrain, [x, z].map(|c| c.div_euclid(SIZE)));
         column[(x.rem_euclid(SIZE) + z.rem_euclid(SIZE) * SIZE) as usize]
@@ -623,7 +625,7 @@ impl Terrain {
     }
 
     /// Share of possible places that have a tree.
-    fn tree_density(&self, biome: &Biome, x: i32, z: i32) -> f32 {
+    pub(crate) fn tree_density(&self, biome: &Biome, x: i32, z: i32) -> f32 {
         // Trees form groups with clearings between them.
         let groups = perlin(
             self.seed ^ 0x6209,
@@ -671,6 +673,11 @@ impl Terrain {
                     .into()
             })
             .collect()
+    }
+
+    /// The color of deep water at a place. It changes slowly, over many meters.
+    pub fn water_color(&self, x: i32, z: i32) -> [f32; 3] {
+        self.water(x, z, 0.0).color
     }
 
     /// The water at a place, leaving out features of the ground smaller than `detail`.
@@ -729,34 +736,48 @@ impl Terrain {
         })
     }
 
-    /// A place in the climate of a biome. Best is one without any blending, whatever the dither. Some
-    /// biomes are so much alike that they blend everywhere. Then it only has to suit them best.
+    /// A place in the climate of a biome. Best is one without any blending. If there is none close
+    /// by, it only has to suit the biome best.
     fn find_biome(&self, from: [i32; 2], biome: usize) -> Option<[i32; 2]> {
-        let is_alone = |climate: &Climate| {
-            [0.0, 1.0]
-                .iter()
-                .all(|&dither| self.pick_biome(climate, dither) as usize == biome)
-        };
         let is_closest = |climate: &Climate| {
             let own = climate.distance(&self.biomes[biome].climate);
             let mut all = self.biomes.iter();
             all.all(|other| climate.distance(&other.climate) >= own)
         };
-        let find = |fits: &dyn Fn(&Climate) -> bool| {
-            ring_search(from, self.scale.size(700), 130, |x, z| {
-                let slow = self.slow(x, z);
-                let around = [(0, 0), (500, 0), (-500, 0), (0, 500), (0, -500)]
-                    .map(|(dx, dz)| (self.scale.size(dx), self.scale.size(dz)));
-                let ground = self.scale.size(60) as f32;
-                slow.inland > 0.06
-                    && slow.mountains < 20.0
-                    && slow.lake < 0.5
-                    && around
-                        .iter()
-                        .all(|(dx, dz)| fits(&self.climate(&self.slow(x + dx, z + dz), ground)))
-            })
-        };
-        find(&is_alone).or_else(|| find(&is_closest))
+        self.find_unmixed(from, biome)
+            .or_else(|| self.find_climate(from, is_closest))
+    }
+
+    /// The closest place where a biome is without others, whatever the dither.
+    fn find_unmixed(&self, from: [i32; 2], biome: usize) -> Option<[i32; 2]> {
+        self.find_climate(from, |climate| {
+            [0.0, 1.0]
+                .iter()
+                .all(|&dither| self.pick_biome(climate, dither) as usize == biome)
+        })
+    }
+
+    /// Looks in large steps for low land whose climate fits, also a little around it.
+    fn find_climate(&self, from: [i32; 2], fits: impl Fn(&Climate) -> bool) -> Option<[i32; 2]> {
+        ring_search(from, self.scale.size(700), 130, |x, z| {
+            let slow = self.slow(x, z);
+            let around = [(0, 0), (500, 0), (-500, 0), (0, 500), (0, -500)]
+                .map(|(dx, dz)| (self.scale.size(dx), self.scale.size(dz)));
+            let ground = self.scale.size(60) as f32;
+            slow.inland > 0.06
+                && slow.mountains < 20.0
+                && slow.lake < 0.5
+                && around
+                    .iter()
+                    .all(|(dx, dz)| fits(&self.climate(&self.slow(x + dx, z + dz), ground)))
+        })
+    }
+
+    /// The closest good spot within some meters, for arriving at a place that was chosen on a map.
+    pub fn find_spot_near(&self, from: [i32; 2]) -> Option<[i32; 2]> {
+        ring_search(from, self.scale.size(12), 24, |x, z| {
+            self.is_good_spot(x, z)
+        })
     }
 
     fn is_good_spot(&self, x: i32, z: i32) -> bool {
@@ -818,6 +839,51 @@ impl Terrain {
             .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
             .filter_map(|(cell_x, cell_z)| landmark(cell_x, cell_z))
             .any(|mark| (mark.x - x).pow(2) + (mark.z - z).pow(2) < mark.radius.pow(2))
+    }
+
+    /// Whether voxels of a level are fine enough for trees and landmarks.
+    pub(crate) fn has_trees(&self, level: usize) -> bool {
+        level < self.sizes.tree_levels
+    }
+
+    /// All trees that may reach into the land between two corners, in voxels. Bushes are among them
+    /// where voxels are fine enough, and so are giants.
+    pub(crate) fn trees_around(
+        &self,
+        grounds: &Grounds,
+        from: [i32; 2],
+        to: [i32; 2],
+    ) -> Vec<Tree> {
+        let sizes = &self.sizes;
+        let mut trees: Vec<Tree> = squares_around(from, to, sizes.tree_radius, sizes.tree_spacing)
+            .filter_map(|[x, z]| grounds.tree(self, x, z))
+            .collect();
+        if grounds.level < sizes.shrub_levels {
+            let squares = squares_around(from, to, sizes.shrub_radius, sizes.shrub_spacing);
+            trees.extend(squares.filter_map(|[x, z]| grounds.shrub(self, x, z)));
+        }
+        let giants = self.landmarks_around(grounds, from, to);
+        trees.extend(giants.iter().filter_map(|mark| mark.tree));
+        trees
+    }
+
+    /// The voxel of a tree at a place in the world.
+    pub(crate) fn tree_voxel(&self, tree: &Tree, level: usize, at: [i32; 3]) -> Voxel {
+        tree.voxel(&self.library, level, at)
+    }
+
+    /// All landmarks that may reach into the land between two corners, in voxels.
+    pub(crate) fn landmarks_around(
+        &self,
+        grounds: &Grounds,
+        from: [i32; 2],
+        to: [i32; 2],
+    ) -> Vec<Landmark> {
+        let sizes = &self.sizes;
+        let cells = squares_around(from, to, sizes.landmark_radius, sizes.landmark_spacing);
+        cells
+            .filter_map(|[x, z]| grounds.landmark(self, x, z))
+            .collect()
     }
 
     /// `brick_x` and `brick_z` count bricks of this level.
@@ -1082,19 +1148,11 @@ impl Terrain {
         // Neighbors are mostly of the same kind and age.
         let h = hash(self.seed ^ 0x71EE, cell_x, 1, cell_z);
         let own = |bits: u32| (bits & 0xFF) as f32 / 256.0 - 0.5;
-        let groups = |salt: u32, size: f64| {
-            let size = size * f64::from(self.scale.fine());
-            gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
-        };
-        // About as often close to 0 as in the middle.
-        let group = 1.0 / (1.0 + (-4.6 * groups(0x61D5, KIND_GROUPS)).exp());
-        let pick = (group + own(h) * 0.3).rem_euclid(1.0);
-        let above = (base - SEA_LEVEL) as f32 * self.scale.meters();
-        let kind = self.pick_kind(&biome.kinds, above, pick)?;
+        let kind = self.kind_of_tree(biome, [x, base, z], own(h))?;
         if needs_shore && self.trees()[kind].shore.is_none() {
             return None;
         }
-        let age = 0.5 + groups(0xA6E5, AGE_GROUPS) * 0.7 + own(h >> 8) * 0.75;
+        let age = 0.5 + self.tree_groups(0xA6E5, AGE_GROUPS, x, z) * 0.7 + own(h >> 8) * 0.75;
         let size = age.clamp(0.0, 1.0);
         Some(Tree::new(&self.library, kind, size, [x, base, z], h >> 16))
     }
@@ -1102,6 +1160,27 @@ impl Terrain {
     fn has_shore_trees(&self, biome: &Biome) -> bool {
         let mut kinds = biome.kinds.iter();
         kinds.any(|(kind, _)| self.trees()[*kind].shore.is_some())
+    }
+
+    /// Slow noise that puts trees that have something in common next to each other.
+    fn tree_groups(&self, salt: u32, size: f64, x: i32, z: i32) -> f32 {
+        let size = size * f64::from(self.scale.fine());
+        gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
+    }
+
+    /// Which kind of tree stands at a place, if one does. `own`, from -0.5 to 0.5, is what makes it
+    /// differ from its neighbors.
+    pub(crate) fn kind_of_tree(
+        &self,
+        biome: &Biome,
+        [x, base, z]: [i32; 3],
+        own: f32,
+    ) -> Option<usize> {
+        // About as often close to 0 as in the middle.
+        let group = 1.0 / (1.0 + (-4.6 * self.tree_groups(0x61D5, KIND_GROUPS, x, z)).exp());
+        let pick = (group + own * 0.3).rem_euclid(1.0);
+        let above = (base - SEA_LEVEL) as f32 * self.scale.meters();
+        self.pick_kind(&biome.kinds, above, pick)
     }
 
     /// Chooses a kind of tree by a number from 0 to 1. Those that need water close by only grow
@@ -1743,6 +1822,18 @@ fn above_ground(level: usize, y: i32, ground: Ground) -> Voxel {
     }
 }
 
+/// The squares of a grid that come within `reach` of the land between two corners.
+fn squares_around(
+    from: [i32; 2],
+    to: [i32; 2],
+    reach: i32,
+    spacing: i32,
+) -> impl Iterator<Item = [i32; 2]> {
+    let range =
+        move |a: usize| (from[a] - reach).div_euclid(spacing)..=(to[a] + reach).div_euclid(spacing);
+    range(1).flat_map(move |z| range(0).map(move |x| [x, z]))
+}
+
 /// Tries places in growing squares around a center, `step` apart.
 fn ring_search(
     [x, z]: [i32; 2],
@@ -1796,13 +1887,16 @@ mod tests {
 
     #[test]
     fn every_biome_can_be_found() {
-        for seed in [1, 2] {
+        for seed in 1..=8 {
             let terrain = Terrain::with_seed(seed);
             for (i, biome) in terrain.biomes().iter().enumerate() {
                 let spot = terrain.find_spot([0, 0], Some(i));
                 let [x, z] = spot.unwrap_or_else(|| panic!("no {} in world {seed}", biome.name));
                 assert_eq!(terrain.biome_at(x, z).name, biome.name);
                 assert!(terrain.height(x, z) > 0);
+                // Biomes whose climates are too much alike only exist as a mix.
+                let unmixed = terrain.find_unmixed([0, 0], i);
+                assert!(unmixed.is_some(), "{} is never alone in {seed}", biome.name);
             }
         }
     }

@@ -1,0 +1,1826 @@
+//! The map that M opens: how it is moved and turned, the waypoints on it, and what is written
+//! around it. `brick-map` draws the land.
+
+use crate::input::{BACKSPACE, Input, key};
+use crate::waypoints::{self, ICON_SIZE, ICONS, LONGEST_NAME, Waypoint, Waypoints};
+use brick_core::{Vec3, error, math::vec3};
+use brick_gen::{Terrain, WaterKind};
+use brick_gpu::{Commands, Device, Texture};
+use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
+use brick_render::Camera;
+use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
+use std::f32::consts::{PI, TAU};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+/// Width of the land when the map is opened for the first time, in meters.
+const FIRST_WIDTH: f64 = 700.0;
+/// How steeply the eye looks down on a little land, and on a lot.
+const PITCHES: (f32, f32) = (0.68, 1.02);
+const STEEPEST: f32 = 1.50;
+const FLATTEST: f32 = 0.38;
+/// How quickly the view follows, per second.
+const FOLLOW: f32 = 11.0;
+/// What scrolling by one point changes, and pressing a key for a second.
+const SCROLL: f64 = 0.0042;
+/// macOS counts many notches for one quick turn of a wheel. No frame takes more points than this.
+const MOST_SCROLL: f64 = 130.0;
+const KEY_PAN: f64 = 0.75;
+const KEY_TURN: f32 = 1.9;
+/// Radians for each point that the mouse moves.
+const DRAG_TURN: (f32, f32) = (0.0065, 0.0050);
+/// The mouse may move this many points while it is pressed, and still clicks.
+const CLICK_REACH: f64 = 5.0;
+const DOUBLE_CLICK: f32 = 0.36;
+/// Seconds until the background covers the world, and until the land has risen.
+const COVER: f32 = 0.22;
+const RISE: f32 = 1.25;
+/// The same for closing the map. Short, as the player goes on right away.
+const UNCOVER: f32 = 0.30;
+const SINK: f32 = 0.42;
+/// Seconds that fog takes to clear up over land that is newly explored.
+const CLEAR: f32 = 1.4;
+/// How far the player sees from the ground at sea level, in meters. Every meter higher adds one,
+/// up to a limit, so that mountains are worth climbing.
+const SIGHT: f64 = 44.0;
+const FARTHEST_SIGHT: f64 = 140.0;
+/// How far the player walks until the surroundings are looked at again, in meters.
+const SIGHT_STEP: f64 = 4.0;
+/// Seconds between saves of what is explored, while there is something new.
+const SAVE_EVERY: f32 = 60.0;
+/// The mark under the mouse is this many blocks wide, and stays on a grid of them.
+const MARK_BLOCKS: f64 = 2.0;
+/// Seconds for flying down to a place before the player is taken there.
+const DIVE: f32 = 0.85;
+/// Seconds that a new waypoint falls for.
+const FALL: f32 = 0.45;
+
+/// Sizes on the map as a share of the width of the land, so that they stay the same on screen.
+const ICON_PIXEL: f64 = 0.0041;
+const ICON_HEIGHT: f64 = 0.058;
+const ARROW_PIXEL: f64 = 0.0062;
+const TRAIL_GAP: f64 = 0.011;
+const ROUTE_GAP: f64 = 0.021;
+/// How far the player walks between two marks of the trail, in meters, and how many are kept.
+const TRAIL_STEP: f64 = 3.0;
+const TRAIL_MARKS: usize = 3000;
+
+const PANEL_WIDTH: f32 = 268.0;
+const MARGIN: f32 = 18.0;
+const COMPASS: f32 = 30.0;
+/// The switch between the two kinds of map.
+const MODES: [&str; 2] = ["Survival", "Creative"];
+const MODES_SIZE: (f32, f32) = (164.0, 30.0);
+
+/// Which way the player looks, seen from above. The tip is at the top.
+const ARROW: [&str; 7] = [
+    "...#...", "...#...", "..###..", "..###..", ".#####.", ".##.##.", ".#...#.",
+];
+const ARROW_COLOR: [f32; 3] = [0.98, 0.40, 0.60];
+
+/// What the player chose to do on the map.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Request {
+    Close,
+    /// Go to a place right now, in meters.
+    Travel([f64; 2]),
+    /// Show all land, or only what is explored.
+    SetCreative(bool),
+}
+
+/// Everything about the game that the map shows.
+pub struct Around {
+    pub terrain: Arc<Terrain>,
+    pub camera: Camera,
+    /// Where the sun is.
+    pub sun: Vec3,
+    /// Whether the map shows all land, and not only what is explored.
+    pub is_creative: bool,
+}
+
+impl Around {
+    /// Where the player is, in meters.
+    pub fn player(&self) -> [f64; 2] {
+        let meters = f64::from(self.terrain.settings().scale.meters());
+        [0, 2].map(|a| self.camera.position[a] * meters)
+    }
+
+    /// How far the player sees, in meters.
+    fn sight(&self) -> f64 {
+        let meters = f64::from(self.terrain.settings().scale.meters());
+        (SIGHT + (self.camera.position[1] * meters).max(0.0)).min(FARTHEST_SIGHT)
+    }
+}
+
+/// What the mouse is doing while a button is held.
+#[derive(Clone, Copy)]
+enum Hold {
+    /// Pressed, but not moved yet. Where, for the mouse and in the image.
+    Pressed {
+        from: (f64, f64),
+        at: [f32; 2],
+    },
+    /// Pulls a place of the land along.
+    Pull {
+        place: [f64; 2],
+        height: f32,
+    },
+    Turn,
+}
+
+pub struct MapScreen {
+    map: Map,
+    /// The world that it shows. `None` until it is opened for the first time.
+    world: Option<Arc<Terrain>>,
+    view: View,
+    goal: View,
+    /// What the player added to the usual slope.
+    tilt: f32,
+    is_open: bool,
+    /// How much the background covers the world, how far the land has risen, and how far fog has
+    /// cleared up over new land. All from 0 to 1.
+    cover: f32,
+    risen: f32,
+    cleared: f32,
+    /// Meters of land to show when it is opened again.
+    kept_width: f64,
+    seconds: f32,
+    hold: Option<Hold>,
+    was_pressed: bool,
+    /// Where the last click was, and when.
+    last_click: Option<((f64, f64), f32)>,
+    /// The place under the mouse, and the middle of the mark there, which follows quickly.
+    hover: Option<[f64; 2]>,
+    mark: Option<[f64; 2]>,
+    selected: Option<usize>,
+    is_naming: bool,
+    /// Whether a name was changed since waypoints were saved.
+    is_unsaved: bool,
+    /// The newest waypoint, and when it was made.
+    fresh: Option<(usize, f32)>,
+    /// Where the player is taken, and since when.
+    dive: Option<([f64; 2], f32)>,
+    trail: Vec<[f64; 2]>,
+    /// Where the surroundings were last looked at, and how far.
+    looked: Option<([f64; 2], f64)>,
+    /// Where what is explored is kept, and for how long there has been something new. `None` keeps
+    /// it only as long as the game runs.
+    explored_path: Option<PathBuf>,
+    unsaved_for: Option<f32>,
+    /// Where parts of the interface are, which the mouse does not reach through.
+    covered: Vec<Rect>,
+    size: (f32, f32),
+}
+
+impl MapScreen {
+    pub fn new(device: &Device) -> Result<Self, String> {
+        let view = View {
+            focus: [0.0; 2],
+            height: 0.0,
+            width: FIRST_WIDTH,
+            yaw: 0.0,
+            pitch: slope(FIRST_WIDTH),
+        };
+        Ok(Self {
+            map: Map::new(device)?,
+            world: None,
+            view,
+            goal: view,
+            tilt: 0.0,
+            is_open: false,
+            cover: 0.0,
+            risen: 0.0,
+            cleared: 0.0,
+            kept_width: FIRST_WIDTH,
+            seconds: 0.0,
+            hold: None,
+            was_pressed: false,
+            last_click: None,
+            hover: None,
+            mark: None,
+            selected: None,
+            is_naming: false,
+            is_unsaved: false,
+            fresh: None,
+            dive: None,
+            trail: Vec::new(),
+            looked: None,
+            explored_path: None,
+            unsaved_for: None,
+            covered: Vec::new(),
+            size: (1.0, 1.0),
+        })
+    }
+
+    pub fn set_materials(&mut self, table: &[brick_world::Material]) {
+        self.map.set_materials(table);
+    }
+
+    /// For another world: forgets the last one, and reads what is explored of this one. Keeps that
+    /// in a file from now on.
+    pub fn set_world(&mut self, seed: u32) {
+        self.save_explored();
+        self.trail.clear();
+        self.selected = None;
+        self.fresh = None;
+        self.looked = None;
+        self.map.explored = Explored::default();
+        let path = PathBuf::from(format!("explored-{seed}.map"));
+        if let Ok(bytes) = fs::read(&path) {
+            match Explored::from_bytes(&bytes) {
+                Ok(explored) => self.map.explored = explored,
+                Err(e) => {
+                    error!("{} was not read: {e}", path.display());
+                    // The next save would write over it.
+                    let _ = fs::rename(&path, path.with_extension("map.old"));
+                }
+            }
+        }
+        self.explored_path = Some(path);
+    }
+
+    /// Writes down what is explored, if anything is new.
+    pub fn save_explored(&mut self) {
+        if self.unsaved_for.take().is_none() {
+            return;
+        }
+        let Some(path) = &self.explored_path else {
+            return;
+        };
+        // In two steps, so that there is always a whole file.
+        let new = path.with_extension("map.new");
+        let bytes = self.map.explored.to_bytes();
+        if let Err(e) = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path)) {
+            error!("{}: {e}", path.display());
+        }
+    }
+
+    /// Whether any of it can be seen.
+    fn is_visible(&self) -> bool {
+        self.is_open || self.cover > 0.0 || self.risen > 0.0
+    }
+
+    pub fn open(&mut self, around: &Around) {
+        let is_new = |world: &Arc<Terrain>| !Arc::ptr_eq(world, &around.terrain);
+        if self.world.as_ref().is_none_or(is_new) {
+            self.world = Some(around.terrain.clone());
+            self.map.set_terrain(around.terrain.clone());
+        }
+        self.map.set_fog(!around.is_creative);
+        // Whoever changes their mind while it closes goes on where it is.
+        let is_back = self.is_visible();
+        self.is_open = true;
+        self.hold = None;
+        self.dive = None;
+        self.is_naming = false;
+        self.selected = None;
+        self.goal.width = self.kept_width;
+        // Comes from where the player is and looks, so that nobody has to search.
+        self.goal.focus = around.player();
+        self.goal.yaw = around.camera.yaw;
+        if is_back {
+            return;
+        }
+        (self.risen, self.cleared) = (0.0, 0.0);
+        self.mark = None;
+        self.view = View {
+            width: self.goal.width * 0.55,
+            pitch: slope(self.goal.width) - 0.18,
+            ..self.goal
+        };
+    }
+
+    /// The land sinks again, over the world, in which the player already moves on.
+    pub fn close(&mut self) {
+        if !self.is_open {
+            return;
+        }
+        if self.dive.is_none() {
+            self.kept_width = self.goal.width;
+        }
+        self.is_open = false;
+        self.is_naming = false;
+        self.hold = None;
+        self.dive = None;
+        self.mark = None;
+        self.goal.width = (self.view.width * 0.72).max(WIDTHS.0);
+        self.goal.focus = self.view.focus;
+        self.save_explored();
+    }
+
+    /// Closes it without showing how, for when something else covers it.
+    pub fn close_at_once(&mut self) {
+        self.close();
+        (self.cover, self.risen) = (0.0, 0.0);
+    }
+
+    /// Whether nothing of the world can be seen.
+    pub fn covers_all(&self) -> bool {
+        self.cover >= 1.0
+    }
+
+    /// Whether keys are letters of a name now.
+    pub fn is_naming(&self) -> bool {
+        self.is_naming
+    }
+
+    /// Leaves whatever the player is in the middle of. Returns whether there was anything.
+    pub fn step_back(&mut self) -> bool {
+        if self.is_naming {
+            self.is_naming = false;
+            return true;
+        }
+        self.selected.take().is_some()
+    }
+
+    /// Remembers where the player went, and what they saw on the way.
+    pub fn follow_player(&mut self, around: &Around, seconds: f32) {
+        let at = around.player();
+        let sight = around.sight();
+        let is_new = |(last, reach): ([f64; 2], f64)| {
+            distance(last, at) > SIGHT_STEP || sight > reach + SIGHT_STEP
+        };
+        if self.looked.is_none_or(is_new) {
+            self.looked = Some((at, sight));
+            if self.map.explored.reveal(at, sight) {
+                self.unsaved_for.get_or_insert(0.0);
+            }
+        }
+        if let Some(waited) = &mut self.unsaved_for {
+            *waited += seconds;
+            if *waited > SAVE_EVERY {
+                self.save_explored();
+            }
+        }
+        if self
+            .trail
+            .last()
+            .is_none_or(|last| distance(*last, at) > TRAIL_STEP)
+        {
+            // A new place far away is not a way that anyone walked.
+            if self
+                .trail
+                .last()
+                .is_some_and(|last| distance(*last, at) > 60.0)
+            {
+                self.trail.clear();
+            }
+            self.trail.push(at);
+            if self.trail.len() > TRAIL_MARKS {
+                self.trail.drain(..TRAIL_MARKS / 4);
+            }
+        }
+    }
+
+    /// Lets time pass, and moves the view. `size` is that of the window in points of the
+    /// interface, and `cursor` the mouse in them.
+    pub fn update(
+        &mut self,
+        input: &Input,
+        (size, cursor): ((f32, f32), [f32; 2]),
+        around: &Around,
+        points: &mut Waypoints,
+        seconds: f32,
+    ) -> Option<Request> {
+        self.size = size;
+        self.seconds += seconds;
+        if self.is_unsaved && !self.is_naming {
+            self.is_unsaved = false;
+            points.save();
+        }
+        self.map.set_fog(!around.is_creative);
+        if !self.is_visible() {
+            return None;
+        }
+        if self.is_open {
+            self.cover = (self.cover + seconds / COVER).min(1.0);
+            if self.map.is_ready() {
+                self.risen = (self.risen + seconds / RISE).min(1.0);
+            }
+            if self.risen > 0.7 {
+                self.cleared = (self.cleared + seconds / CLEAR).min(1.0);
+            }
+        } else {
+            self.cover = (self.cover - seconds / UNCOVER).max(0.0);
+            self.risen = (self.risen - seconds / SINK).max(0.0);
+            if !self.is_visible() {
+                // What came to light this time is known the next.
+                self.map.explored.settle();
+                self.map.rest();
+                return None;
+            }
+        }
+        let mut request = None;
+        if let Some((place, since)) = self.dive {
+            if self.seconds - since > DIVE {
+                request = Some(Request::Travel(place));
+            }
+        } else if self.is_open {
+            self.type_name(input, points);
+            request = self.steer(input, cursor, around, points, seconds);
+        }
+        self.glide(seconds);
+        self.map.update(&self.view, &self.goal, seconds);
+        request
+    }
+
+    /// Moves the view towards its goal.
+    fn glide(&mut self, seconds: f32) {
+        let share = 1.0 - (-FOLLOW * if self.dive.is_some() { 0.45 } else { 1.0 } * seconds).exp();
+        let (view, goal) = (&mut self.view, &mut self.goal);
+        goal.width = goal.width.clamp(WIDTHS.0, WIDTHS.1);
+        goal.pitch = (slope(goal.width) + self.tilt).clamp(FLATTEST, STEEPEST);
+        // Every step of zooming feels the same, however much land there is.
+        let width = view.width * (goal.width / view.width).powf(f64::from(share));
+        // The place that the view zooms towards stays where it is on screen, if the middle moves
+        // along with the width.
+        let left = goal.width - view.width;
+        let moved = if left.abs() > view.width * 1e-3 {
+            (width - view.width) / left
+        } else {
+            f64::from(share)
+        };
+        for (from, to) in view.focus.iter_mut().zip(goal.focus) {
+            *from += (to - *from) * moved;
+        }
+        view.width = width;
+        // The short way around.
+        let turn = (goal.yaw - view.yaw + PI).rem_euclid(TAU) - PI;
+        view.yaw += turn * share;
+        view.pitch += (goal.pitch - view.pitch) * share;
+        // Mountains lift the view slowly, as it should not bump over every rock. In the fog, the
+        // view does not tell what is below.
+        let known = self.map.known(view.focus);
+        let height = (view.height + (self.map.ground(view.focus) - view.height) * known).max(0.0);
+        let rise = 1.0 - (-3.0 * seconds).exp();
+        view.height += (height - view.height) * rise;
+        goal.height = view.height;
+    }
+
+    fn lens(&self) -> Lens {
+        self.view.lens(self.size.0 / self.size.1)
+    }
+
+    fn share(&self, cursor: [f32; 2]) -> [f32; 2] {
+        [cursor[0] / self.size.0, cursor[1] / self.size.1]
+    }
+
+    /// Where a place in meters is in the window, in points, some way above the land.
+    fn on_screen(&self, at: [f64; 2], above: f64) -> Option<[f32; 2]> {
+        let y = f64::from(self.map.height(at)) + above;
+        let [u, v] = self.lens().project([at[0], y, at[1]])?;
+        Some([u * self.size.0, v * self.size.1])
+    }
+
+    /// The land's edge in the direction of a place, or the place itself if the map shows it.
+    fn within(&self, at: [f64; 2]) -> ([f64; 2], bool) {
+        let [x, z] = [0, 1].map(|a| at[a] - self.view.focus[a]);
+        let away = x.hypot(z);
+        let most = self.view.width * 0.44;
+        if away <= most {
+            return (at, true);
+        }
+        let share = most / away;
+        let focus = self.view.focus;
+        ([focus[0] + x * share, focus[1] + z * share], false)
+    }
+
+    /// The waypoint whose picture is under the mouse.
+    fn point_at(&self, cursor: [f32; 2], points: &Waypoints) -> Option<usize> {
+        let near = |(i, point): (usize, &Waypoint)| {
+            let (at, _) = self.within(point.at);
+            let [x, y] = self.on_screen(at, self.view.width * ICON_HEIGHT)?;
+            let away = (x - cursor[0]).hypot(y - cursor[1]);
+            (away < 26.0).then_some((i, away))
+        };
+        let found = points.all().iter().enumerate().filter_map(near);
+        found.min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i)
+    }
+
+    fn type_name(&mut self, input: &Input, points: &mut Waypoints) {
+        if !self.is_naming {
+            return;
+        }
+        let Some(point) = self.selected.and_then(|i| points.get_mut(i)) else {
+            self.is_naming = false;
+            return;
+        };
+        self.is_unsaved |= !input.typed.is_empty();
+        for letter in input.typed.chars() {
+            if letter == BACKSPACE {
+                point.name.pop();
+            } else if point.name.chars().count() < LONGEST_NAME {
+                point.name.push(letter);
+            }
+        }
+        if input.pressed(key::RETURN) {
+            self.is_naming = false;
+        }
+    }
+
+    fn steer(
+        &mut self,
+        input: &Input,
+        cursor: [f32; 2],
+        around: &Around,
+        points: &mut Waypoints,
+        seconds: f32,
+    ) -> Option<Request> {
+        let at = self.share(cursor);
+        let is_free = !self.covered.iter().any(|area| area.contains(cursor));
+        let lens = self.lens();
+        self.hover = if is_free {
+            self.map.pick(&self.view, &lens, at)
+        } else {
+            None
+        };
+        self.move_mark(seconds);
+
+        if is_free && input.scroll != 0.0 {
+            let scroll = input.scroll.clamp(-MOST_SCROLL, MOST_SCROLL);
+            self.zoom((-scroll * SCROLL).exp(), at);
+        }
+        if !self.is_naming {
+            self.steer_with_keys(input, around, seconds);
+            if input.pressed(key::N) {
+                self.add_waypoint(self.hover.unwrap_or(self.view.focus), around, points);
+            }
+        }
+
+        let is_pressed = input.buttons & 1 != 0;
+        let is_turning = input.buttons & 2 != 0;
+        let has_pressed = is_pressed && !self.was_pressed;
+        self.was_pressed = is_pressed;
+        if has_pressed && is_free {
+            self.is_naming = false;
+            self.hold = Some(Hold::Pressed {
+                from: input.cursor,
+                at,
+            });
+        }
+        if has_pressed && self.compass().contains(cursor) {
+            self.goal.yaw = 0.0;
+        }
+        let modes = self.modes();
+        if has_pressed && modes.contains(cursor) {
+            let wants_creative = cursor[0] > modes.x + modes.width * 0.5;
+            if wants_creative != around.is_creative {
+                return Some(Request::SetCreative(wants_creative));
+            }
+        }
+        if is_turning && is_free && self.hold.is_none() {
+            self.hold = Some(Hold::Turn);
+        }
+        match self.hold {
+            Some(Hold::Pressed { from, at }) => {
+                let (dx, dy) = (input.cursor.0 - from.0, input.cursor.1 - from.1);
+                if !is_pressed {
+                    self.hold = None;
+                    self.click(cursor, from, around, points);
+                } else if dx.hypot(dy) > CLICK_REACH {
+                    // What is grabbed is where the mouse went down, at its own height.
+                    let place = self.map.pick(&self.view, &lens, at);
+                    let height = place.map_or(self.view.height, |p| self.map.height(p));
+                    let place = place.or_else(|| lens.meets(at, height));
+                    self.hold = place.map(|place| Hold::Pull { place, height });
+                }
+            }
+            Some(Hold::Pull { place, height }) => {
+                if !is_pressed {
+                    self.hold = None;
+                } else if let Some(now) = lens.meets(at, height) {
+                    for (a, now) in now.into_iter().enumerate() {
+                        // Not further than the land that is there, or it would run away.
+                        let most = self.view.width * 0.5;
+                        let by = (place[a] - now).clamp(-most, most);
+                        self.view.focus[a] += by;
+                        self.goal.focus[a] = self.view.focus[a];
+                    }
+                }
+            }
+            Some(Hold::Turn) => {
+                if is_turning {
+                    let (dx, dy) = input.mouse_delta;
+                    self.goal.yaw += dx as f32 * DRAG_TURN.0;
+                    self.tilt += dy as f32 * DRAG_TURN.1;
+                    self.limit_tilt();
+                } else {
+                    self.hold = None;
+                }
+            }
+            None => {}
+        }
+        None
+    }
+
+    /// The middle of the blocks at a place that the mark covers.
+    fn snap(&self, at: [f64; 2]) -> [f64; 2] {
+        let width = self.map.cell() * MARK_BLOCKS;
+        at.map(|c| ((c / width).floor() + 0.5) * width)
+    }
+
+    /// Lets the mark glide from one place on its grid to the next.
+    fn move_mark(&mut self, seconds: f32) {
+        let Some(goal) = self.hover.map(|at| self.snap(at)) else {
+            self.mark = None;
+            return;
+        };
+        let near = self.map.cell() * 24.0;
+        let share = f64::from(1.0 - (-38.0 * seconds).exp());
+        self.mark = Some(match self.mark {
+            Some(mark) if distance(mark, goal) < near => {
+                let moved = [0, 1].map(|a| mark[a] + (goal[a] - mark[a]) * share);
+                // At rest, it is exactly on the grid.
+                if distance(moved, goal) < self.map.cell() * 0.04 {
+                    goal
+                } else {
+                    moved
+                }
+            }
+            _ => goal,
+        });
+    }
+
+    fn limit_tilt(&mut self) {
+        let slope = slope(self.goal.width);
+        self.tilt = self.tilt.clamp(FLATTEST - slope, STEEPEST - slope);
+    }
+
+    fn steer_with_keys(&mut self, input: &Input, around: &Around, seconds: f32) {
+        let axis =
+            |positive, negative| f32::from(input.held(positive)) - f32::from(input.held(negative));
+        let (ahead, aside) = (axis(key::W, key::S), axis(key::D, key::A));
+        if ahead != 0.0 || aside != 0.0 {
+            let (sin, cos) = self.view.yaw.sin_cos();
+            let way = vec3(sin * ahead + cos * aside, 0.0, sin * aside - cos * ahead).normalized();
+            let fast = if input.held(key::SHIFT) { 2.5 } else { 1.0 };
+            let by = self.view.width * KEY_PAN * fast * f64::from(seconds);
+            self.goal.focus[0] += f64::from(way.x) * by;
+            self.goal.focus[1] += f64::from(way.z) * by;
+        }
+        self.goal.yaw += axis(key::E, key::Q) * KEY_TURN * seconds;
+        if input.pressed(key::SPACE) {
+            self.goal.focus = around.player();
+            self.goal.yaw = around.camera.yaw;
+        }
+    }
+
+    /// Changes how much land there is, and keeps what is in one point of the window where it is.
+    fn zoom(&mut self, factor: f64, at: [f32; 2]) {
+        let aspect = self.size.0 / self.size.1;
+        let height = self.view.height;
+        let before = self.goal.lens(aspect).meets(at, height);
+        self.goal.width = (self.goal.width * factor).clamp(WIDTHS.0, WIDTHS.1);
+        // The slope follows the width. The place is kept for the slope at the end.
+        self.goal.pitch = (slope(self.goal.width) + self.tilt).clamp(FLATTEST, STEEPEST);
+        let after = self.goal.lens(aspect).meets(at, height);
+        if let (Some(before), Some(after)) = (before, after) {
+            for a in 0..2 {
+                let most = self.goal.width * 0.6;
+                self.goal.focus[a] += (before[a] - after[a]).clamp(-most, most);
+            }
+        }
+    }
+
+    fn click(&mut self, cursor: [f32; 2], at: (f64, f64), around: &Around, points: &mut Waypoints) {
+        if let Some(i) = self.point_at(cursor, points) {
+            self.selected = Some(i);
+            let (place, is_near) = self.within(points.all()[i].at);
+            if !is_near {
+                self.goal.focus = points.all()[i].at;
+            }
+            self.last_click = None;
+            self.hover = Some(place);
+            return;
+        }
+        let is_second = self.last_click.is_some_and(|(last, when)| {
+            self.seconds - when < DOUBLE_CLICK && (last.0 - at.0).hypot(last.1 - at.1) < 8.0
+        });
+        if let (true, Some(place)) = (is_second, self.hover) {
+            self.last_click = None;
+            self.add_waypoint(place, around, points);
+        } else {
+            self.last_click = Some((at, self.seconds));
+            self.selected = None;
+        }
+    }
+
+    /// Makes a waypoint in the middle of the mark.
+    fn add_waypoint(&mut self, place: [f64; 2], around: &Around, points: &mut Waypoints) {
+        let place = self.snap(place);
+        // Its name must not tell what is under the fog.
+        let point = if self.is_known(place) {
+            waypoints::suggest(&around.terrain, place, points.all())
+        } else {
+            waypoints::suggest_unknown(place, points.all())
+        };
+        let i = points.add(point);
+        points.save();
+        self.selected = Some(i);
+        self.fresh = Some((i, self.seconds));
+    }
+
+    /// Whether one can see the land at a place.
+    fn is_known(&self, place: [f64; 2]) -> bool {
+        self.map.known(place) > 0.5
+    }
+
+    /// Flies down to a place, before the player is taken there.
+    fn dive_to(&mut self, place: [f64; 2]) {
+        self.kept_width = self.goal.width;
+        self.dive = Some((place, self.seconds));
+        self.goal.focus = place;
+        self.goal.width = WIDTHS.0;
+        self.tilt = -0.15;
+        self.limit_tilt();
+    }
+
+    /// Records drawing the map over what is in `target`.
+    pub fn draw(
+        &mut self,
+        commands: &mut Commands,
+        target: &Texture,
+        around: &Around,
+        points: &Waypoints,
+    ) {
+        if !self.is_visible() {
+            return;
+        }
+        let mut models = Models::default();
+        if self.risen > 0.5 && self.map.is_ready() {
+            self.add_trail(&mut models);
+            self.add_route(&mut models, around, points);
+            self.add_player(&mut models, around);
+            self.add_waypoints(&mut models, points);
+            self.add_cursor(&mut models);
+        }
+        let ease = self.cover * self.cover * (3.0 - 2.0 * self.cover);
+        let scene = Scene {
+            view: self.view,
+            light: Light::new(around.sun),
+            seconds: self.seconds,
+            risen: self.risen,
+            backdrop: ease,
+            cleared: self.cleared * self.cleared * (3.0 - 2.0 * self.cleared),
+            blocks: &models.blocks,
+            beams: &models.beams,
+        };
+        self.map.draw(commands, target, &scene);
+    }
+
+    /// Things appear once the land is there.
+    fn grown(&self) -> f32 {
+        let t = ((self.risen - 0.55) / 0.4).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    fn add_trail(&self, models: &mut Models) {
+        let gap = self.view.width * TRAIL_GAP;
+        let size = (self.view.width * 0.0015) as f32 * self.grown();
+        let mut last: Option<[f64; 2]> = None;
+        // The newest marks are the brightest.
+        for (age, at) in self.trail.iter().rev().enumerate() {
+            let (_, is_near) = self.within(*at);
+            if !is_near || last.is_some_and(|last| distance(last, *at) < gap) {
+                continue;
+            }
+            last = Some(*at);
+            let y = f64::from(self.map.height(*at)) + self.view.width * 0.003;
+            let fade = 0.35 + 0.65 * (-(age as f32) / 700.0).exp();
+            models.blocks.push(Block {
+                at: [at[0], y, at[1]],
+                size: [size; 3],
+                yaw: 0.0,
+                color: linear([0.98 * fade, 0.94 * fade, 0.86 * fade]),
+                glow: 0.8,
+            });
+            if models.blocks.len() > 600 {
+                break;
+            }
+        }
+    }
+
+    /// An arc of marching blocks from the player to where they are going.
+    fn add_route(&self, models: &mut Models, around: &Around, points: &Waypoints) {
+        let Some(target) = points.target() else {
+            return;
+        };
+        let (start, _) = self.within(around.player());
+        let (end, _) = self.within(target.at);
+        let length = distance(start, end);
+        let gap = self.view.width * ROUTE_GAP;
+        if length < gap * 2.0 {
+            return;
+        }
+        let [from, to] = [start, end].map(|at| f64::from(self.map.height(at)));
+        let count = (length / gap) as usize;
+        let phase = f64::from(self.seconds * 1.4) % 1.0;
+        // Bright on dark, or it would get lost over a forest of the same color.
+        let color = linear(ICONS[target.icon].color.map(|c| 0.35 * c + 0.65));
+        let yaw = ((end[0] - start[0]) as f32).atan2(-(end[1] - start[1]) as f32);
+        for i in 0..count {
+            let t = (i as f64 + phase) / count as f64;
+            let arc = 4.0 * t * (1.0 - t) * (length * 0.20).min(self.view.width * 0.13);
+            // Small where it starts and ends.
+            let ends = (t.min(1.0 - t) * count as f64 * 0.5).min(1.0) as f32;
+            let size = (self.view.width * 0.0031) as f32 * ends * self.grown();
+            let at = [
+                start[0] + (end[0] - start[0]) * t,
+                from + (to - from) * t + arc + self.view.width * 0.012,
+                start[1] + (end[1] - start[1]) * t,
+            ];
+            let below = f64::from(size) * 1.1;
+            let dark = [0.02, 0.02, 0.05, 1.0];
+            for (below, wide, color, glow) in [(0.0, 1.0, color, 1.0), (below, 1.55, dark, 0.0)] {
+                models.blocks.push(Block {
+                    at: [at[0], at[1] - below, at[2]],
+                    size: [size * wide, size * 0.6, size * 1.5 * wide],
+                    yaw,
+                    color,
+                    glow,
+                });
+            }
+        }
+    }
+
+    fn add_player(&self, models: &mut Models, around: &Around) {
+        let (at, is_near) = self.within(around.player());
+        let width = self.view.width;
+        let ground = f64::from(self.map.height(at));
+        let bob = f64::from((self.seconds * 2.4).sin()) * width * 0.0022;
+        let y = ground + width * 0.034 + bob;
+        let size = width * ARROW_PIXEL * f64::from(self.grown()) * if is_near { 1.0 } else { 0.6 };
+        let yaw = around.camera.yaw;
+        let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
+        for (row, line) in ARROW.iter().enumerate() {
+            for column in line.bytes().enumerate().filter(|(_, b)| *b == b'#') {
+                let aside = (column.0 as f64 - 3.0) * size;
+                let ahead = (3.0 - row as f64) * size;
+                let half = size as f32 * 0.5;
+                // Wider white blocks below make an outline.
+                for (below, wide, color) in
+                    [(0.0, 1.0, ARROW_COLOR), (size * 0.9, 2.1, [1.0, 1.0, 1.0])]
+                {
+                    models.blocks.push(Block {
+                        at: [
+                            at[0] + aside * cos + ahead * sin,
+                            y - below,
+                            at[1] + aside * sin - ahead * cos,
+                        ],
+                        size: [half * wide, half, half * wide],
+                        yaw,
+                        color: linear(color),
+                        glow: 0.8,
+                    });
+                }
+            }
+        }
+        // A ring that spreads on the ground.
+        let t = (self.seconds * 0.7) % 1.0;
+        self.add_ring(
+            models,
+            at,
+            width * (0.012 + 0.030 * f64::from(t)),
+            1.0 - t,
+            ARROW_COLOR,
+        );
+        models
+            .beams
+            .push(beam(at, ground, y - ground, size * 0.35, ARROW_COLOR, 0.8));
+    }
+
+    /// A square of thin bars on the ground.
+    fn add_ring(
+        &self,
+        models: &mut Models,
+        at: [f64; 2],
+        reach: f64,
+        strength: f32,
+        color: [f32; 3],
+    ) {
+        let thin = (self.view.width * 0.0013) as f32 * strength * self.grown();
+        if thin <= 0.0 {
+            return;
+        }
+        let y = f64::from(self.map.height(at)) + self.view.width * 0.004;
+        for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let long = reach as f32 + thin;
+            let is_across = dx != 0.0;
+            models.blocks.push(Block {
+                at: [at[0] + dx * reach, y, at[1] + dz * reach],
+                size: [
+                    if is_across { thin } else { long },
+                    thin,
+                    if is_across { long } else { thin },
+                ],
+                yaw: 0.0,
+                color: linear(color),
+                glow: 1.0,
+            });
+        }
+    }
+
+    fn add_waypoints(&self, models: &mut Models, points: &Waypoints) {
+        let width = self.view.width;
+        for (i, point) in points.all().iter().enumerate() {
+            let icon = &ICONS[point.icon];
+            let (at, is_near) = self.within(point.at);
+            let is_target = points.target_index() == Some(i);
+            let is_marked = self.selected == Some(i);
+            let ground = f64::from(self.map.height(at));
+            // New ones fall from the sky, and bounce once.
+            let age = match self.fresh {
+                Some((fresh, since)) if fresh == i => (self.seconds - since) / FALL,
+                _ => 9.0,
+            };
+            let fall = match age {
+                0.0..1.0 => (1.0 - age * age) * 0.32,
+                1.0..1.7 => {
+                    let t = (age - 1.0) / 0.7;
+                    t * (1.0 - t) * 0.09
+                }
+                _ => 0.0,
+            };
+            let float = f64::from((self.seconds * 1.7 + i as f32 * 1.9).sin()) * 0.0026;
+            let grow = match () {
+                () if !is_near => 0.55,
+                () if is_marked => 1.3,
+                () if is_target => 1.12,
+                () => 1.0,
+            };
+            let size = width * ICON_PIXEL * grow * f64::from(self.grown());
+            let y = ground + width * (ICON_HEIGHT + f64::from(fall) + float);
+            // Faces the eye, and sways a little. The chosen one does so more.
+            let sway = if is_marked {
+                (self.seconds * 2.2).sin() * 0.7
+            } else {
+                (self.seconds * 0.9 + i as f32).sin() * 0.35
+            };
+            let yaw = self.view.yaw + sway;
+            let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
+            let middle = (ICON_SIZE as f64 - 1.0) * 0.5;
+            let half = size as f32 * 0.5;
+            for ([column, row], color) in icon.pixels() {
+                let aside = (column as f64 - middle) * size;
+                models.blocks.push(Block {
+                    at: [
+                        at[0] + aside * cos,
+                        y + (middle - row as f64) * size,
+                        at[1] + aside * sin,
+                    ],
+                    size: [half, half, half * 1.7],
+                    yaw,
+                    color: linear(color),
+                    glow: if is_marked || is_target { 0.72 } else { 0.5 },
+                });
+            }
+            if age < 1.0 {
+                continue;
+            }
+            // A thread of light down to the exact place, and a tall one for where the player goes.
+            let below = width * (ICON_HEIGHT + float) - size * middle;
+            let thin = width * 0.0011;
+            models
+                .beams
+                .push(beam(at, ground, below.max(thin), thin, icon.color, 0.95));
+            if is_target {
+                let tall = width * 0.30;
+                models
+                    .beams
+                    .push(beam(at, ground, tall, thin * 3.2, icon.color, 0.55));
+            }
+            if is_marked || is_target {
+                let t = (self.seconds * 0.55 + i as f32 * 0.37) % 1.0;
+                let reach = width * (0.008 + 0.028 * f64::from(t));
+                self.add_ring(models, at, reach, 1.0 - t, icon.color);
+            }
+            if age < 2.2 {
+                let t = (age - 1.0) / 1.2;
+                let reach = width * (0.01 + 0.07 * f64::from(t));
+                self.add_ring(models, at, reach, 1.5 * (1.0 - t), icon.color);
+            }
+        }
+    }
+
+    /// Frames the blocks under the mouse.
+    fn add_cursor(&self, models: &mut Models) {
+        let is_idle = !matches!(self.hold, Some(Hold::Pull { .. } | Hold::Turn));
+        let Some(at) = self.mark.filter(|_| is_idle && self.dive.is_none()) else {
+            return;
+        };
+        let half = self.map.cell() * MARK_BLOCKS * 0.5;
+        // On top of the highest of them.
+        let inside = half * 0.5;
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)];
+        let top = corners
+            .map(|(x, z)| self.map.height([at[0] + x * inside, at[1] + z * inside]))
+            .into_iter()
+            .fold(f32::MIN, f32::max);
+        let thin = (self.view.width * 0.0011) as f32;
+        let y = f64::from(top + thin);
+        for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let long = half as f32 + thin;
+            let (size_x, size_z) = if x != 0.0 { (thin, long) } else { (long, thin) };
+            models.blocks.push(Block {
+                at: [at[0] + x * half, y, at[1] + z * half],
+                size: [size_x, thin, size_z],
+                yaw: 0.0,
+                color: [1.0; 4],
+                glow: 1.0,
+            });
+        }
+    }
+
+    /// Everything around the map: names, the waypoint that was chosen, and where one is. `top` is
+    /// where there is room for the list of waypoints.
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        around: &Around,
+        points: &mut Waypoints,
+        top: f32,
+    ) -> Option<Request> {
+        self.covered.clear();
+        let opacity = self.cover * self.grown();
+        if let Some((_, since)) = self.dive {
+            // Into the light, where the loading screen takes over.
+            let t = ((self.seconds - since) / DIVE).clamp(0.0, 1.0);
+            let dark = Fill {
+                color: [0.035, 0.04, 0.06, t * t * t],
+                ..Fill::default()
+            };
+            let all = Rect::new(0.0, 0.0, self.size.0, self.size.1);
+            ui.painter.rect(all, dark);
+            return None;
+        }
+        if opacity < 0.05 || !self.is_open {
+            return None;
+        }
+        self.show_names(ui, points, opacity);
+        self.show_place(ui, around, opacity);
+        self.show_compass(ui, opacity);
+        self.show_modes(ui, around, opacity);
+        self.show_scale(ui, opacity);
+        self.show_keys(ui, opacity);
+        if points.all().is_empty() || opacity < 0.9 {
+            return None;
+        }
+        self.show_panel(ui, around, points, top)
+    }
+
+    fn show_names(&self, ui: &mut Ui, points: &Waypoints, opacity: f32) {
+        let is_marked = |i: usize| self.selected == Some(i) || points.target_index() == Some(i);
+        let mut order: Vec<usize> = (0..points.all().len()).collect();
+        // Those that matter come first. Names that would lie over others are left out.
+        order.sort_by_key(|i| (!is_marked(*i), self.selected != Some(*i)));
+        let mut taken: Vec<Rect> = Vec::new();
+        for i in order {
+            let point = &points.all()[i];
+            let (at, is_near) = self.within(point.at);
+            if point.name.is_empty() || !is_marked(i) && !is_near {
+                continue;
+            }
+            let above = self.view.width * (ICON_HEIGHT * 1.75);
+            let Some([x, y]) = self.on_screen(at, above) else {
+                continue;
+            };
+            let half = ui.painter.measure(&point.name, Style::Small) * 0.5 + 12.0;
+            let area = Rect::new(x - half, y - 14.0, half * 2.0, 28.0);
+            let overlaps = |other: &Rect| {
+                area.x < other.x + other.width
+                    && other.x < area.x + area.width
+                    && area.y < other.y + other.height
+                    && other.y < area.y + area.height
+            };
+            if taken.iter().any(overlaps) {
+                continue;
+            }
+            taken.push(area);
+            let strength = if is_marked(i) { 1.0 } else { 0.75 };
+            label(ui, &point.name, [x, y], opacity * strength);
+        }
+    }
+
+    /// What lies under the mouse, or where the player is.
+    fn show_place(&self, ui: &mut Ui, around: &Around, opacity: f32) {
+        let terrain = &around.terrain;
+        let player = around.player();
+        let at = self.hover.unwrap_or(player);
+        let meters = terrain.settings().scale.meters();
+        let [x, z] = at.map(|c| (c / f64::from(meters)) as i32);
+        let site = terrain.site(x, z, 0.0);
+        let is_known = self.is_known(at);
+        let name = match site.water {
+            _ if !is_known => "Unerforscht",
+            Some(WaterKind::Sea) => "Meer",
+            Some(WaterKind::Lake) => "See",
+            Some(WaterKind::River) => "Fluss",
+            None => &terrain.biomes()[site.biome].name,
+        };
+        let height = site.height as f32 * meters;
+        let height = if site.water.is_some() {
+            format!("{:.0} m tief", -height)
+        } else {
+            format!("{height:.0} m hoch")
+        };
+        let text = match self.hover {
+            Some(_) if !is_known => {
+                format!("{} entfernt", describe_distance(distance(at, player)))
+            }
+            Some(_) => format!(
+                "{height}  ·  {} entfernt",
+                describe_distance(distance(at, player))
+            ),
+            None => format!("{height}  ·  hier bist du"),
+        };
+        let left = MARGIN + 6.0;
+        let bottom = self.size.1 - MARGIN;
+        shadowed(
+            ui,
+            name,
+            [left, bottom - 34.0],
+            (Style::Huge, Align::Left),
+            opacity,
+        );
+        shadowed(
+            ui,
+            &text,
+            [left, bottom - 8.0],
+            (Style::Body, Align::Left),
+            opacity * 0.75,
+        );
+    }
+
+    /// A round dial whose N is where north is. A click turns the map there.
+    fn show_compass(&mut self, ui: &mut Ui, opacity: f32) {
+        let area = self.compass();
+        let middle = [area.x + COMPASS, area.y + COMPASS];
+        self.covered.push(area);
+        let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
+        ui.painter.rect(
+            area,
+            Fill {
+                color: faded(theme::PANEL.color),
+                border: faded(theme::PANEL.border),
+                border_width: 1.0,
+                radius: COMPASS,
+                softness: 0.0,
+            },
+        );
+        for (i, name) in ["N", "", "O", "", "S", "", "W", ""].iter().enumerate() {
+            let angle = i as f32 * TAU / 8.0 - self.view.yaw;
+            let (sin, cos) = angle.sin_cos();
+            let at = [
+                middle[0] + sin * (COMPASS - 9.0),
+                middle[1] - cos * (COMPASS - 9.0),
+            ];
+            if name.is_empty() {
+                let dot = Rect::new(at[0] - 1.0, at[1] - 1.0, 2.0, 2.0);
+                let fill = Fill {
+                    color: faded([1.0, 1.0, 1.0, 0.4]),
+                    radius: 1.0,
+                    ..Fill::default()
+                };
+                ui.painter.rect(dot, fill);
+                continue;
+            }
+            let color = if i == 0 {
+                theme::ACCENT
+            } else {
+                theme::TEXT_DIM
+            };
+            let style = if i == 0 { Style::Strong } else { Style::Small };
+            ui.painter
+                .text(name, at, style, Align::Center, faded(color));
+        }
+    }
+
+    fn modes(&self) -> Rect {
+        let (width, height) = MODES_SIZE;
+        let compass = self.compass();
+        let y = compass.y + (compass.height - height) * 0.5;
+        Rect::new(compass.x - 12.0 - width, y, width, height)
+    }
+
+    /// Which of the two maps is shown. [`MapScreen::steer`] handles clicks.
+    fn show_modes(&mut self, ui: &mut Ui, around: &Around, opacity: f32) {
+        let area = self.modes();
+        self.covered.push(area);
+        let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
+        let radius = area.height * 0.5;
+        let backing = Fill {
+            color: faded(theme::PANEL.color),
+            border: faded(theme::PANEL.border),
+            border_width: 1.0,
+            radius,
+            softness: 0.0,
+        };
+        ui.painter.rect(area, backing);
+        let half = area.width * 0.5;
+        for (i, name) in MODES.iter().enumerate() {
+            let part = Rect::new(area.x + half * i as f32, area.y, half, area.height);
+            let is_chosen = (i == 1) == around.is_creative;
+            if is_chosen {
+                let fill = Fill {
+                    color: faded(theme::ACCENT),
+                    radius,
+                    ..Fill::default()
+                };
+                ui.painter.rect(part.inset(3.0), fill);
+            }
+            let color = if is_chosen {
+                theme::TEXT
+            } else {
+                theme::TEXT_DIM
+            };
+            let at = [part.x + half * 0.5, part.y + part.height * 0.5];
+            ui.painter
+                .text(name, at, Style::Small, Align::Center, faded(color));
+        }
+    }
+
+    /// Two lines about what the map is doing, for the statistics.
+    pub fn describe(&self) -> [String; 2] {
+        let status = self.map.status();
+        let cell = if status.cell < 1.0 {
+            format!("{:.0} cm", status.cell * 100.0)
+        } else {
+            format!("{:.1} m", status.cell).replace('.', ",")
+        };
+        let width = describe_distance(self.view.width);
+        [
+            format!("{width} Land, Stufe {}, Block {cell}", status.level),
+            format!(
+                "Kacheln: {} da, {} geladen, {} offen",
+                status.shown, status.loaded, status.missing
+            ),
+        ]
+    }
+
+    fn compass(&self) -> Rect {
+        let side = COMPASS * 2.0;
+        Rect::new(self.size.0 - MARGIN - side, MARGIN, side, side)
+    }
+
+    /// How long a line of round length is.
+    fn show_scale(&self, ui: &mut Ui, opacity: f32) {
+        let middle = self.view.focus;
+        let (sin, cos) = self.view.yaw.sin_cos();
+        // Meters for each point, in the middle of the window.
+        let far = self.view.width * 0.1;
+        let aside = [
+            middle[0] + f64::from(cos) * far,
+            middle[1] + f64::from(sin) * far,
+        ];
+        let lens = self.lens();
+        let height = f64::from(self.view.height);
+        let [a, b] = [middle, aside].map(|at| lens.project([at[0], height, at[1]]));
+        let (Some(a), Some(b)) = (a, b) else { return };
+        let points = (b[0] - a[0]) * self.size.0;
+        if points < 1.0 {
+            return;
+        }
+        let per_point = far / f64::from(points);
+        let lengths = [
+            5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 5000.0,
+        ];
+        let length = lengths
+            .into_iter()
+            .rfind(|length| length / per_point < 130.0)
+            .unwrap_or(lengths[0]);
+        let width = (length / per_point) as f32;
+        let right = self.size.0 - MARGIN - 6.0;
+        let y = self.size.1 - MARGIN - 6.0;
+        let fill = Fill {
+            color: [1.0, 1.0, 1.0, 0.8 * opacity],
+            radius: 1.0,
+            ..Fill::default()
+        };
+        ui.painter
+            .rect(Rect::new(right - width, y, width, 2.0), fill);
+        for x in [right - width, right - 2.0] {
+            ui.painter.rect(Rect::new(x, y - 5.0, 2.0, 7.0), fill);
+        }
+        let at = [right - width * 0.5, y - 14.0];
+        let text = describe_distance(length);
+        shadowed(ui, &text, at, (Style::Small, Align::Center), opacity);
+    }
+
+    fn show_keys(&self, ui: &mut Ui, opacity: f32) {
+        const KEYS: [(&str, &str); 5] = [
+            ("Ziehen", "Bewegen"),
+            ("Rad", "Zoom"),
+            ("Rechts ziehen", "Drehen"),
+            ("Doppelklick", "Wegpunkt"),
+            ("Leertaste", "Zu dir"),
+        ];
+        // Not over the name of the place.
+        if self.size.0 > 940.0 {
+            crate::stats::show_keys(ui, &KEYS, self.size, opacity * 0.9);
+        }
+    }
+
+    /// The list of waypoints, or everything about the one that was chosen.
+    fn show_panel(
+        &mut self,
+        ui: &mut Ui,
+        around: &Around,
+        points: &mut Waypoints,
+        top: f32,
+    ) -> Option<Request> {
+        let player = around.player();
+        self.selected = self.selected.filter(|i| *i < points.all().len());
+        let area = |height: f32| {
+            let most = self.size.1 - top - MARGIN - 90.0;
+            Rect::new(MARGIN, top, PANEL_WIDTH, height.min(most.max(120.0)))
+        };
+        let Some(i) = self.selected else {
+            let mut order: Vec<(usize, f64)> = points
+                .all()
+                .iter()
+                .enumerate()
+                .map(|(i, point)| (i, distance(point.at, player)))
+                .collect();
+            order.sort_by(|a, b| a.1.total_cmp(&b.1));
+            let area = area(64.0 + 38.0 * order.len() as f32);
+            self.covered.push(area);
+            let mut chosen = None;
+            ui.panel("Wegpunkte", "", area, |ui| {
+                for (i, away) in order {
+                    let point = &points.all()[i];
+                    let detail = describe_distance(away);
+                    let is_target = points.target_index() == Some(i);
+                    let (picture, clicked) = ui.item(&point.name, &detail, is_target);
+                    ICONS[point.icon].draw(&mut ui.painter, picture, 1.0);
+                    if clicked {
+                        chosen = Some(i);
+                    }
+                }
+            });
+            if let Some(i) = chosen {
+                self.selected = Some(i);
+                self.goal.focus = points.all()[i].at;
+            }
+            return None;
+        };
+
+        let point = points.all()[i].clone();
+        let is_target = points.target_index() == Some(i);
+        let area = area(284.0);
+        self.covered.push(area);
+        let away = describe_distance(distance(point.at, player));
+        let mut icon = point.icon;
+        let (mut wants_walk, mut wants_travel, mut wants_removal) = (false, false, false);
+        // Nobody travels to where they have never been.
+        let is_known = self.is_known(point.at);
+        let is_naming = self.is_naming;
+        let mut clicked_name = false;
+        ui.panel("Wegpunkt", &away, area, |ui| {
+            clicked_name = ui.field(&point.name, is_naming);
+            ui.space(4.0);
+            ui.pictures((ICONS.len(), 6), &mut icon, |painter, i, place| {
+                ICONS[i].draw(painter, place, 1.0);
+            });
+            ui.space(6.0);
+            wants_walk = ui.button(if is_target {
+                "Ziel aufheben"
+            } else {
+                "Hinlaufen"
+            });
+            let choices: &[&str] = if is_known {
+                &["Hinreisen", "Löschen"]
+            } else {
+                &["Löschen"]
+            };
+            if let Some(chosen) = ui.buttons(choices) {
+                wants_travel = is_known && chosen == 0;
+                wants_removal = !wants_travel;
+            }
+        });
+        if clicked_name {
+            self.is_naming = true;
+        }
+        if icon != point.icon {
+            if let Some(point) = points.get_mut(i) {
+                point.icon = icon;
+            }
+            points.save();
+        }
+        if wants_removal {
+            points.remove(i);
+            points.save();
+            self.selected = None;
+            self.is_naming = false;
+            self.fresh = None;
+        } else if wants_travel {
+            self.is_naming = false;
+            self.dive_to(point.at);
+        } else if wants_walk {
+            points.set_target((!is_target).then_some(i));
+            points.save();
+            // Whoever sets out wants to walk, and not to look at the map.
+            return (!is_target).then_some(Request::Close);
+        }
+        None
+    }
+
+    /// Goes on until the map looks as it will stay, for images without a window. Shows this many
+    /// meters of land, and the waypoint that the player is on the way to.
+    pub fn settle(&mut self, width: f64, size: (f32, f32), points: &Waypoints) {
+        self.size = size;
+        self.goal.width = width;
+        self.selected = points.target_index();
+        (self.cover, self.risen, self.cleared, self.seconds) = (1.0, 1.0, 1.0, 20.0);
+        for _ in 0..20_000 {
+            self.glide(0.1);
+            self.map.update(&self.view, &self.goal, 0.1);
+            let is_there = (self.view.width / width - 1.0).abs() < 1e-3;
+            if is_there && self.map.is_settled(&self.view) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        for _ in 0..60 {
+            self.glide(0.1);
+        }
+    }
+}
+
+/// Boxes to draw on the map.
+#[derive(Default)]
+struct Models {
+    blocks: Vec<Block>,
+    beams: Vec<Block>,
+}
+
+/// Light that stands on a place and fades upwards. `thin` is half its width.
+fn beam(at: [f64; 2], ground: f64, height: f64, thin: f64, color: [f32; 3], alpha: f32) -> Block {
+    let [r, g, b, _] = linear(color);
+    Block {
+        at: [at[0], ground + height * 0.5, at[1]],
+        size: [thin as f32, height as f32 * 0.5, thin as f32],
+        yaw: 0.0,
+        color: [r, g, b, alpha],
+        glow: 1.0,
+    }
+}
+
+/// How steeply the eye looks down on so many meters of land.
+fn slope(width: f64) -> f32 {
+    let share = (width / WIDTHS.0).ln() / (WIDTHS.1 / WIDTHS.0).ln();
+    PITCHES.0 + (PITCHES.1 - PITCHES.0) * share.clamp(0.0, 1.0) as f32
+}
+
+fn linear([r, g, b]: [f32; 3]) -> [f32; 4] {
+    let [r, g, b] = [r, g, b].map(|c| c.powf(2.2));
+    [r, g, b, 1.0]
+}
+
+pub fn distance(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+pub fn describe_distance(meters: f64) -> String {
+    if meters < 1000.0 {
+        format!("{meters:.0} m")
+    } else {
+        format!("{:.1} km", meters / 1000.0).replace('.', ",")
+    }
+}
+
+/// Text that can be read on anything.
+fn shadowed(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
+    let below = [at[0], at[1] + 1.0];
+    let shadow = [0.0, 0.0, 0.0, 0.55 * opacity];
+    ui.painter.text(text, below, style, align, shadow);
+    let color = [1.0, 1.0, 1.0, 0.95 * opacity];
+    ui.painter.text(text, at, style, align, color);
+}
+
+/// Text on a dark pill around a point.
+pub fn label(ui: &mut Ui, text: &str, [x, y]: [f32; 2], opacity: f32) {
+    let width = ui.painter.measure(text, Style::Small) + 16.0;
+    let area = Rect::new(x - width * 0.5, y - 10.0, width, 20.0);
+    let [r, g, b, a] = theme::PANEL.color;
+    let fill = Fill {
+        color: [r, g, b, a * opacity * 0.9],
+        radius: 10.0,
+        ..Fill::default()
+    };
+    ui.painter.rect(area, fill);
+    let color = [1.0, 1.0, 1.0, 0.95 * opacity];
+    ui.painter
+        .text(text, [x, y], Style::Small, Align::Center, color);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brick_sys::AutoreleasePool;
+    use std::time::{Duration, Instant};
+
+    const SIZE: (f32, f32) = (1440.0, 900.0);
+    const MIDDLE: [f32; 2] = [720.0, 480.0];
+
+    /// Plays with the map as with a mouse and a keyboard.
+    struct Player {
+        screen: MapScreen,
+        around: Around,
+        points: Waypoints,
+        input: Input,
+    }
+
+    impl Player {
+        fn new() -> Self {
+            let terrain = Arc::new(Terrain::with_seed(1));
+            let [x, z] = terrain.find_spot([0, 0], None).unwrap();
+            let camera = Camera {
+                position: [f64::from(x), 100.0, f64::from(z)],
+                yaw: 0.4,
+                pitch: 0.0,
+                fov: 1.2,
+            };
+            let sun = vec3(0.5, 0.7, 0.5);
+            let device = Device::system_default().expect("no Metal device");
+            let mut player = Self {
+                screen: MapScreen::new(&device).unwrap(),
+                around: Around {
+                    terrain,
+                    camera,
+                    sun,
+                    is_creative: true,
+                },
+                points: Waypoints::default(),
+                input: Input::default(),
+            };
+            player.screen.open(&player.around);
+            player.rest();
+            player
+        }
+
+        fn step(&mut self, cursor: [f32; 2], seconds: f32) -> Option<Request> {
+            self.input.cursor = (cursor[0].into(), cursor[1].into());
+            let request = self.screen.update(
+                &self.input,
+                (SIZE, cursor),
+                &self.around,
+                &mut self.points,
+                seconds,
+            );
+            self.input.end_frame();
+            request
+        }
+
+        /// Until nothing moves anymore.
+        fn rest(&mut self) {
+            let start = Instant::now();
+            loop {
+                (0..20).for_each(|_| _ = self.step([5.0, 5.0], 0.008));
+                let (view, goal) = (&self.screen.view, &self.screen.goal);
+                let is_there = distance(view.focus, goal.focus) < view.width * 1e-4
+                    && (view.width / goal.width - 1.0).abs() < 1e-4;
+                if is_there && self.screen.map.is_settled(view) {
+                    break;
+                }
+                assert!(start.elapsed().as_secs() < 30, "never settles");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        fn click(&mut self, at: [f32; 2]) {
+            self.input.set_button(0, true);
+            self.step(at, 0.02);
+            self.input.set_button(0, false);
+            self.step(at, 0.02);
+        }
+
+        fn place_at(&self, at: [f32; 2]) -> [f64; 2] {
+            let screen = &self.screen;
+            let place = screen
+                .map
+                .pick(&screen.view, &screen.lens(), screen.share(at));
+            place.expect("there is land")
+        }
+    }
+
+    #[test]
+    fn two_clicks_make_a_waypoint_and_one_selects_it() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let place = player.place_at(MIDDLE);
+        player.click(MIDDLE);
+        assert!(player.points.all().is_empty(), "one click is not enough");
+        player.click(MIDDLE);
+        assert_eq!(player.points.all().len(), 1);
+        assert_eq!(player.screen.selected, Some(0));
+        let width = player.screen.map.cell() * MARK_BLOCKS;
+        assert!(distance(player.points.all()[0].at, place) < width);
+        // Its picture floats above the place.
+        player.rest();
+        let height = player.screen.view.width * ICON_HEIGHT;
+        let at = player.points.all()[0].at;
+        let picture = player.screen.on_screen(at, height).unwrap();
+        player.click([200.0, 700.0]);
+        assert_eq!(player.screen.selected, None);
+        player.step(MIDDLE, 1.0);
+        player.click(picture);
+        assert_eq!(player.screen.selected, Some(0));
+        assert_eq!(player.points.all().len(), 1);
+    }
+
+    #[test]
+    fn land_follows_the_mouse() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let place = player.place_at(MIDDLE);
+        player.input.set_button(0, true);
+        player.step(MIDDLE, 0.02);
+        for i in 1..=20 {
+            let at = [MIDDLE[0] + 10.0 * i as f32, MIDDLE[1] - 5.0 * i as f32];
+            player.step(at, 0.02);
+        }
+        let now = player.place_at([MIDDLE[0] + 200.0, MIDDLE[1] - 100.0]);
+        let width = player.screen.view.width;
+        assert!(distance(now, place) < width * 0.03, "{now:?} {place:?}");
+        player.input.set_button(0, false);
+        player.step([MIDDLE[0] + 200.0, MIDDLE[1] - 100.0], 0.02);
+        assert!(player.points.all().is_empty(), "that was no click");
+    }
+
+    #[test]
+    fn zooming_keeps_the_place_under_the_mouse() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let at = [900.0, 420.0];
+        let place = player.place_at(at);
+        let before = player.screen.view.width;
+        for _ in 0..12 {
+            player.input.scroll = 40.0;
+            player.step(at, 0.02);
+        }
+        player.rest();
+        let width = player.screen.view.width;
+        assert!(width < before * 0.3 && width >= WIDTHS.0);
+        let now = player.place_at(at);
+        assert!(distance(now, place) < before * 0.05, "{now:?} {place:?}");
+        // And both ends hold.
+        for (scroll, end) in [(1e5, WIDTHS.0), (-1e5, WIDTHS.1)] {
+            for _ in 0..30 {
+                player.input.scroll = scroll;
+                player.step(at, 0.02);
+            }
+            player.rest();
+            assert!((player.screen.view.width / end - 1.0).abs() < 0.01);
+        }
+    }
+
+    #[test]
+    fn names_can_be_typed() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        player.input.set_key(key::N, true);
+        player.step(MIDDLE, 0.02);
+        let old = player.points.all()[0].name.clone();
+        player.screen.is_naming = true;
+        // Letters that would move the map or make waypoints otherwise.
+        player.input.set_key(key::N, false);
+        player.input.set_key(key::N, true);
+        player.input.add_typed("\u{7f}n");
+        let focus = player.screen.goal.focus;
+        player.step(MIDDLE, 0.02);
+        assert_eq!(player.points.all().len(), 1);
+        assert_eq!(player.screen.goal.focus, focus);
+        let mut expected = old;
+        expected.pop();
+        expected.push('n');
+        assert_eq!(player.points.all()[0].name, expected);
+        player.input.add_typed(&"x".repeat(100));
+        player.step(MIDDLE, 0.02);
+        let length = player.points.all()[0].name.chars().count();
+        assert_eq!(length, LONGEST_NAME);
+        player.input.set_key(key::RETURN, true);
+        player.step(MIDDLE, 0.02);
+        assert!(!player.screen.is_naming());
+    }
+
+    #[test]
+    fn diving_to_a_place_ends_there() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let place = [250.0, -300.0];
+        player.screen.dive_to(place);
+        let mut arrived = None;
+        for _ in 0..100 {
+            arrived = arrived.or(player.step(MIDDLE, 0.02));
+        }
+        assert_eq!(arrived, Some(Request::Travel(place)));
+        player.screen.close_at_once();
+        assert!(!player.screen.is_visible());
+        // The next time, there is as much land as before.
+        player.screen.open(&player.around);
+        assert_eq!(player.screen.goal.width, FIRST_WIDTH);
+    }
+
+    #[test]
+    fn closing_is_quick_and_can_be_undone() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        assert!(player.screen.covers_all());
+        player.screen.close();
+        player.step(MIDDLE, 0.02);
+        assert!(!player.screen.covers_all(), "the world shows at once");
+        let frames = (0..100).take_while(|_| {
+            player.step(MIDDLE, 0.02);
+            player.screen.is_visible()
+        });
+        assert!(frames.count() <= 22);
+        player.screen.open(&player.around);
+        player.rest();
+        player.screen.close();
+        player.step(MIDDLE, 0.1);
+        let risen = player.screen.risen;
+        player.screen.open(&player.around);
+        assert_eq!(player.screen.risen, risen, "no jump");
+    }
+
+    #[test]
+    fn the_mark_stays_on_the_grid() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let width = player.screen.map.cell() * MARK_BLOCKS;
+        for i in 0..12 {
+            let at = [MIDDLE[0] + 7.3 * i as f32, MIDDLE[1] - 3.1 * i as f32];
+            (0..30).for_each(|_| _ = player.step(at, 0.02));
+            let mark = player.screen.mark.unwrap();
+            let hover = player.screen.hover.unwrap();
+            for a in 0..2 {
+                assert!((mark[a] / width - 0.5).fract().abs() < 1e-6);
+                assert!((mark[a] - hover[a]).abs() <= width * 0.5 + 1e-6);
+            }
+        }
+        player.click(MIDDLE);
+        player.click(MIDDLE);
+        let at = player.points.all()[0].at;
+        assert!(at.iter().all(|c| (c / width - 0.5).fract().abs() < 1e-6));
+    }
+
+    #[test]
+    fn survival_hides_what_nobody_has_seen() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let here = player.around.player();
+        let there = [here[0] + 250.0, here[1]];
+        assert!(player.screen.is_known(there), "creative shows everything");
+        player.around.is_creative = false;
+        player.step(MIDDLE, 0.02);
+        assert!(!player.screen.is_known(here));
+        player.screen.follow_player(&player.around, 0.0);
+        assert!(player.screen.is_known(here) && !player.screen.is_known(there));
+        // A waypoint in the fog does not tell what is there.
+        player
+            .screen
+            .add_waypoint(there, &player.around, &mut player.points);
+        assert_eq!(player.points.all()[0].icon, waypoints::FLAG);
+        // From higher up, one sees further.
+        let meters = f64::from(player.around.terrain.settings().scale.meters());
+        let far = [here[0] + 80.0, here[1]];
+        assert!(!player.screen.is_known(far));
+        player.around.camera.position[1] = 70.0 / meters;
+        player.screen.follow_player(&player.around, 0.0);
+        assert!(player.screen.is_known(far));
+    }
+
+    #[test]
+    fn a_click_changes_the_mode() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let modes = player.screen.modes();
+        let at = |share: f32| [modes.x + modes.width * share, modes.y + 10.0];
+        player.input.set_button(0, true);
+        let request = player.step(at(0.2), 0.02);
+        assert_eq!(request, Some(Request::SetCreative(false)));
+        player.input.set_button(0, false);
+        player.step(at(0.2), 0.02);
+        player.input.set_button(0, true);
+        assert_eq!(player.step(at(0.8), 0.02), None, "it is creative already");
+    }
+
+    #[test]
+    fn distances_are_easy_to_read() {
+        assert_eq!(describe_distance(12.4), "12 m");
+        assert_eq!(describe_distance(1250.0), "1,2 km");
+    }
+
+    #[test]
+    fn the_arrow_is_a_square() {
+        assert!(ARROW.iter().all(|row| row.len() == ARROW.len()));
+    }
+
+    #[test]
+    fn little_land_is_seen_from_the_side() {
+        assert_eq!(slope(1.0), PITCHES.0);
+        assert!(slope(500.0) > slope(100.0));
+        assert_eq!(slope(1e6), PITCHES.1);
+    }
+}

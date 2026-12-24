@@ -10,6 +10,7 @@ dependencies = [
  "brick-core",
  "brick-gen",
  "brick-gpu",
+ "brick-map",
  "brick-render",
  "brick-sys",
  "brick-trees",
@@ -51,6 +52,17 @@ version = "26.12.8"
 dependencies = [
  "brick-core",
  "brick-sys",
+]
+
+[[package]]
+name = "brick-map"
+version = "26.12.1"
+dependencies = [
+ "brick-core",
+ "brick-gen",
+ "brick-gpu",
+ "brick-sys",
+ "brick-world",
 ]
 
 [[package]]

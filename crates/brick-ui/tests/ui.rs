@@ -252,3 +252,58 @@ fn buttons_report_which_one_was_clicked() {
         assert_eq!(show(press(x, 0)), None, "holding is not clicking again");
     }
 }
+
+#[test]
+fn lists_and_pictures_report_what_was_clicked() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut chosen = 0;
+    let mut show = |input| {
+        let mut clicked = None;
+        ui.begin(input, 1.0, 0.1);
+        ui.panel("", "", AREA, |ui| {
+            for i in 0..2 {
+                let (picture, is_clicked) = ui.item("Name", "5 m", false);
+                assert_eq!((picture.x, picture.width), (16.0, 22.0));
+                if is_clicked {
+                    clicked = Some(i);
+                }
+            }
+            ui.pictures((5, 4), &mut chosen, |_, _, place| {
+                assert!(place.width > 10.0);
+            });
+        });
+        (clicked, chosen)
+    };
+    let press_at = |x: f32, y: f32| Input {
+        cursor: [x, y],
+        pressed: true,
+        ..Input::default()
+    };
+    // Two entries of 38 points below the title, and then pictures of about 93 points.
+    let start = 48.0;
+    for (y, expected) in [(20.0, 0), (57.0, 1)] {
+        show(at(0.0, 0));
+        assert_eq!(show(press_at(100.0, start + y)).0, Some(expected));
+    }
+    let pictures = start + 76.0;
+    for (x, y, expected) in [(250.0, 40.0, 2), (60.0, 130.0, 4), (250.0, 130.0, 4)] {
+        show(at(0.0, 0));
+        assert_eq!(show(press_at(x, pictures + y)), (None, expected));
+    }
+}
+
+#[test]
+fn fields_are_clicked_but_keep_their_text() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut show = |input| {
+        let mut clicked = false;
+        ui.begin(input, 1.0, 0.1);
+        ui.panel("", "", AREA, |ui| clicked = ui.field("Text", true));
+        clicked
+    };
+    assert!(!show(at(50.0, 0)));
+    assert!(show(press(50.0, 0)));
+    assert!(!show(press(50.0, 0)));
+}

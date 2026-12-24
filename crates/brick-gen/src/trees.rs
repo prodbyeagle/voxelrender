@@ -40,6 +40,15 @@ impl Tree {
         }
     }
 
+    /// Whether a voxel of this tree is part of its trunk, a branch or a root.
+    pub fn is_bark(&self, voxel: Voxel) -> bool {
+        self.colors[1..=2].contains(&voxel)
+    }
+
+    pub fn bark(&self) -> Voxel {
+        self.colors[1]
+    }
+
     #[cfg(test)]
     pub fn kind(&self) -> usize {
         self.kind

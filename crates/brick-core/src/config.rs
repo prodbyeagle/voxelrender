@@ -219,6 +219,8 @@ settings! {
     player_pace = 1.0, "Lauftempo", 0.3..4.0 / 0.05, Percent;
     player_jump = 1.0, "Sprunghöhe", 0.2..8.0 / 0.1, Percent;
     player_gravity = 1.0, "Schwerkraft", 0.1..3.0 / 0.05, Percent;
+    /// Whether the map hides land that the player has not seen, or shows everything.
+    map_mode = 0.0, "Karte", 0.0..1.0 / 1.0, None, &["Survival", "Creative"];
     /// Size of the menu and the statistics.
     ui_scale = 1.0, "Menügröße", 0.8..2.0 / 0.1, Percent;
 }
