@@ -14,7 +14,7 @@ static float3 reference_light(World world, const device Material *materials, flo
         position = leave(position + d * hit.t, n, level);
         throughput *= voxel_albedo(materials, hit.material, world, level, hit.voxel);
         float3 direct = materials[hit.material].emission * light.glow.w;
-        bool sways;
+        bool sways = false;
         if (sees_sun(world, position, n, level, light, 0.0, seed, sways)) {
             direct += light.sunlight.rgb * dot(n, light.sun.xyz);
         }

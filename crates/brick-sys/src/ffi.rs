@@ -59,9 +59,6 @@ unsafe extern "C" {
 #[link(name = "QuartzCore", kind = "framework")]
 unsafe extern "C" {}
 
-#[link(name = "MetalFX", kind = "framework")]
-unsafe extern "C" {}
-
 #[link(name = "Metal", kind = "framework")]
 unsafe extern "C" {
     pub fn MTLCreateSystemDefaultDevice() -> Id;

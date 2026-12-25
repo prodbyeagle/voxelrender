@@ -162,7 +162,7 @@ settings! {
     render_scale = 1.0, "Auflösung", 0.33..2.0 / 0.01, Percent;
     /// How edges get smooth, and traced pixels become screen pixels. See `Antialiasing` in
     /// `brick-render`.
-    antialiasing = 2.0, "Kantenglättung", 0.0..3.0 / 1.0, None, &["Aus", "FXAA", "TAA", "MetalFX"];
+    antialiasing = 2.0, "Kantenglättung", 0.0..2.0 / 1.0, None, &["Aus", "FXAA", "TAA"];
     /// Light that spills over from bright spots, as in a camera.
     bloom = 1.0, "Leuchten (Bloom)", 0.0..4.0 / 0.1, Percent;
     sharpness = 0.0, "Schärfe", 0.0..1.0 / 0.05, Percent;
@@ -318,6 +318,11 @@ impl Config {
                 .parse()
                 .map_err(|_| format!("invalid value `{value}` for `{key}`"))?,
         };
+        // Files from before MetalFX was removed may still ask for it. TAA is closest to it.
+        let number = match (key, number) {
+            ("antialiasing", 3.0) => 2.0,
+            _ => number,
+        };
         let (min, max) = (setting.min, setting.max);
         if !(min..=max).contains(&number) {
             return Err(format!("`{key}` must be between {min} and {max}"));
@@ -356,6 +361,13 @@ mod tests {
         ] {
             assert_eq!(Config::parse(text).unwrap_err(), message);
         }
+    }
+
+    #[test]
+    fn files_that_ask_for_metalfx_get_taa() {
+        let config = Config::parse("antialiasing = 3").unwrap();
+        assert_eq!(config.antialiasing, 2.0);
+        assert!(Config::parse("antialiasing = 4").is_err());
     }
 
     #[test]

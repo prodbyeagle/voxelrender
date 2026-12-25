@@ -228,7 +228,8 @@ kernel void trace_sun(const device uint *cells [[buffer(0)]],
     float3 v = cross(toward, u);
     // Plants cast shadows on the ground, but not on each other, which would only look noisy.
     float3 from = is_plant ? spot.position : leave(spot.position, n, spot.level);
-    uint rays = count == 0 ? min(SUN_START, most) : 1;
+    // Without a field to remember them, only one ray counts.
+    uint rays = count == 0 && slot != SUN_DARK ? min(SUN_START, most) : 1;
     for (uint k = 0; k < rays; k++) {
         // Complete fields check one of their rays again.
         uint turn = frame.sun_rays > 0 ? frame.index / SUN_PACE : (spot.key + frame.index) / 64;

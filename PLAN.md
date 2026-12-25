@@ -51,7 +51,7 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 - **Collect work before doing it.** Rays that only a few pixels of a tile need leave all others waiting. A list of them for the whole image does not.
 - What is behind the camera is not drawn. It stays in memory, for turning around and for the shadows it casts into view.
 - **The M5's ray tracing units do not help.** A prototype that gave them our bricks as boxes drew the same image ten times slower than our own tracer, and took 4 to 13 ms to prepare each newly loaded ring.
-- **MetalFX costs 2.3 ms** in a real frame, twice what it takes on its own, and smears voxels in motion. Our own upscaler takes 0.8 ms and is closer to the truth in motion. MetalFX remains as an option.
+- **MetalFX cost 2.3 ms** in a real frame, twice what it took on its own, and smeared voxels in motion. Our own upscaler takes 0.8 ms, so MetalFX was removed.
 - Storing cells in small tiles brought nothing, and neither did smaller pixel formats.
 
 **The rule for every change**
@@ -85,7 +85,6 @@ Ideas that are left, for 240 Hz or when a later step needs time back:
 |---|---|
 | Coarser plants from 8 m on instead of 11 | 0.2 ms in meadows, but they look coarser |
 | Rule out groups of clusters at once | 0.2 ms |
-| Generate frames in between with MetalFX | Smoother, but with input delay, and MetalFX is slow and soft here |
 
 ### 2. Walking: done
 
@@ -133,7 +132,7 @@ In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 
   - Rings are copied to the GPU in one go (`fill_world`). Spread over frames, as in the game, a ring took about 30 of them: 4.7 seconds in all at 60 Hz, 11 at 30, and forever while the window was hidden.
   - Nothing is drawn behind it until all rings are there. The 45 frames in which light settles then follow as fast as the GPU can draw them.
   - Models of trees are grown on all threads before the first ring that shows them. Before, threads waited for each other to grow the same few, which took 0.6 seconds.
-- **Anti-aliasing:** off, FXAA, TAA (our own upscaler) or MetalFX. A resolution above 100 % is supersampling.
+- **Anti-aliasing:** off, FXAA or TAA (our own upscaler). A resolution above 100 % is supersampling.
 - **Post-processing:** bloom, sharpening, dark corners, color fringes, film grain. All but bloom are off by default and then cost nothing. Bloom has a budget of 0.3 ms and costs about 0.25.
 - **Camera:** film grain can stand still ("Filmkorn-Art"), so the picture is a still that does not crawl. Motion blur ("Bewegungsunschärfe") smears the picture along the camera's movement, with the distance of each pixel from the depth buffer. It costs nothing while the camera rests or when it is off. Moving at 20 m/s it costs about 0.15 ms of overhead plus up to 0.45 ms at 2560×1440, and it shows only camera motion, not moving voxels. The eyes can also lag behind the mouse ("Mausverzögerung", off by default). Movement and sound follow the camera directly.
 - With shadows off, sides that face away from the sun are no longer darker.
@@ -241,7 +240,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-sys` | Bindings to macOS frameworks, written by hand |
 | `brick-audio` | Sound engine: mixer, echo, hearing with two ears. Knows nothing about the game |
 | `brick-core` | Math, settings, logging, statistics, PNG |
-| `brick-gpu` | Safe wrapper around Metal and MetalFX |
+| `brick-gpu` | Safe wrapper around Metal |
 | `brick-world` | Voxels, bricks, rings, CPU ray tracer for tests |
 | `brick-plants` | Models of all plants, and how they are placed |
 | `brick-trees` | Grows the models of all trees and bushes, at every level of detail |
@@ -264,7 +263,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 What else is not good enough yet, and ideas that are not planned, are in `docs/ideen.md` (in German).
 
-- In fast motion, our own upscaler (TAA) is softer than MetalFX. Less smoothing there would bring back flicker, so this needs a better idea.
+- In fast motion, our own upscaler (TAA) is soft. Less smoothing there would bring back flicker, so this needs a better idea.
 - Clouds do not cast shadows yet.
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.
