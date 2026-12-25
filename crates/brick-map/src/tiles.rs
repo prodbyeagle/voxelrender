@@ -30,8 +30,8 @@ pub struct Cell {
     /// Below 0 where there is water, which itself is always at 0.
     pub ground: i16,
     pub coarse_ground: i16,
-    top: u8,
-    coarse_top: u8,
+    top: u16,
+    coarse_top: u16,
     soil: u8,
     rock: u8,
     /// Of what stands on the ground, above it. Nothing does if both ends are 0.
@@ -151,8 +151,8 @@ fn cell(levels: &Levels, (level, own): (usize, &Spot), (next, coarse): (usize, &
     Cell {
         ground: height(ground(level, own)),
         coarse_ground: height(ground(next, coarse) * 2),
-        top: own.top as u8,
-        coarse_top: coarse.top as u8,
+        top: own.top,
+        coarse_top: coarse.top,
         soil: own.soil as u8,
         rock: own.rock as u8,
         low: byte(low),

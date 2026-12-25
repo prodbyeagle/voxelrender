@@ -335,9 +335,18 @@ kernel void find_furthest(device float *tiles [[buffer(0)]], constant uint &leve
 
 constant float NEAR = 0.05; // Closer things are not drawn, in voxels.
 
-// Whether a box was certainly behind something else in an image. `low` is relative to the camera.
+// How near something counts that is not further than `NEAR`, in the buffer of depths. Where one level
+// takes over from the next, both draw the same cells, and much of what they draw lies in the same
+// plane, like water. So each level counts as a little further away than the finer one: by about a
+// voxel where they meet. The finer one is then in front, instead of now one and now the other.
+static float level_depth(constant Frame &frame, uint level) {
+    return NEAR * (1.0 - float(level) * 2.0 / min(frame.lod_distance, 630.0));
+}
+
+// Whether a box was certainly behind something else in an image. `low` is relative to the camera,
+// and `closest` comes from `level_depth`.
 static bool is_hidden(const device float *tiles, constant Camera &camera, uint2 size, float3 low,
-                      float3 width) {
+                      float3 width, float closest) {
     float2 least = INFINITY;
     float2 most = -INFINITY;
     float3 right = camera.right.xyz / length_squared(camera.right.xyz);
@@ -364,7 +373,7 @@ static bool is_hidden(const device float *tiles, constant Camera &camera, uint2 
     uint2 last = uint2(to) >> (TILE_SHIFT + level);
     uint start = tiles_before(size, level);
     uint row = tiles_of(size, level).x;
-    float depth = NEAR / nearest;
+    float depth = closest / nearest;
     for (uint y = first.y; y <= last.y; y++) {
         for (uint x = first.x; x <= last.x; x++) {
             if (tiles[start + x + y * row] <= depth) return false;
@@ -415,6 +424,7 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
     uint place = places[slot * CLUSTER_ROOM + i];
     int3 cell = int3(place & 255, place >> 8 & 255, place >> 16);
     float scale = float(1 << level);
+    float closest = level_depth(frame, level);
     float3 low = ring.low.xyz + float3(cell * 8) * scale;
     float3 eye = frame.camera.position.xyz;
     if (round == 0) {
@@ -448,13 +458,14 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
         if (any(aside - wide * depth > radius * sqrt(1.0 + wide * wide))) return;
         if (frame.history > 0 &&
             is_hidden(tiles, frame.previous, frame.size, low - frame.previous.position.xyz,
-                      float3(8.0 * scale))) {
+                      float3(8.0 * scale), closest)) {
             device atomic_uint &count = groups[RING_LEVELS].count;
             uint place = atomic_fetch_add_explicit(&count, 1, memory_order_relaxed);
             doubtful[place] = i | level << 24;
             return;
         }
-    } else if (is_hidden(tiles, frame.camera, frame.size, low - eye, float3(8.0 * scale))) {
+    } else if (is_hidden(tiles, frame.camera, frame.size, low - eye, float3(8.0 * scale),
+                         closest)) {
         return;
     }
 
@@ -552,7 +563,7 @@ vertex QuadCorner mesh_vertex(uint id [[vertex_id]], uint instance [[instance_id
                               dot(position, camera.up.xyz) / length_squared(camera.up.xyz));
     // The opposite of `pixel_uv`.
     on_screen += float2(-2.0, 2.0) * frame.jitter.xy / float2(frame.size) * w;
-    out.position = float4(on_screen, NEAR, w);
+    out.position = float4(on_screen, level_depth(frame, level), w);
     return out;
 }
 

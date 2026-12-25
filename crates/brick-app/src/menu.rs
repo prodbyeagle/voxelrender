@@ -9,7 +9,7 @@ use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::{Biome, Terrain, WaterKind};
 use brick_render::{Camera, Holes, RingState};
 use brick_ui::{Align, Color, Fill, Picture, Rect, Slider, Style, Ui, theme};
-use brick_world::{Voxel, is_plant, materials};
+use brick_world::{Voxel, is_plant, main_material, materials};
 
 const WIDTH: f32 = 460.0;
 const MARGIN: f32 = 14.0;
@@ -615,7 +615,7 @@ fn material_name(voxel: Voxel) -> String {
     if is_plant(voxel) {
         return "Pflanze".into();
     }
-    let name = materials::NAMES.get(usize::from(voxel));
+    let name = materials::NAMES.get(usize::from(main_material(voxel)));
     name.map_or_else(|| format!("Material {voxel}"), |name| name.to_lowercase())
 }
 

@@ -49,8 +49,8 @@ struct Scene {
 struct Cell {
     short ground;
     short coarse_ground;
-    uchar top;
-    uchar coarse_top;
+    ushort top;
+    ushort coarse_top;
     uchar soil;
     uchar rock;
     uchar low;

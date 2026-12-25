@@ -8,7 +8,7 @@ use brick_gpu::{Buffer, Device};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
-/// Tiles that there is room for. 22 KB each.
+/// Tiles that there is room for. 24 KB each.
 const ROOM: usize = 1024;
 /// Frames after which the GPU is done with a tile that is no longer shown.
 const FRAMES: u64 = 4;

@@ -158,6 +158,44 @@ fn rectangles_show_what_rays_hit() {
     assert!(share < 0.5, "{share} % of pixels show something else");
 }
 
+/// Where one level of detail takes over from the next, both draw the same water. The finer one has to
+/// be in front everywhere, or pieces of both show in turns.
+#[test]
+fn levels_meet_in_one_line() {
+    let _pool = AutoreleasePool::new();
+    let camera = Camera {
+        position: [1600.3, 500.3, 2240.3],
+        yaw: std::f32::consts::FRAC_PI_2,
+        pitch: -0.7,
+        fov: 1.2,
+    };
+    let scene = scene_at(Arc::new(Terrain::with_seed(1)), camera);
+    // A color for each level.
+    let config = Config {
+        debug_view: 2.0,
+        haze: 0.0,
+        fog: 0.0,
+        water_off: 1.0,
+        ..native()
+    };
+    let image = scene.render(&config, Lighting::Simple, std::iter::once(scene.camera));
+    let (width, height) = scene.output.size();
+    let differs = |a: [u8; 4], b: [u8; 4]| (0..3).any(|i| a[i].abs_diff(b[i]) > 60);
+    // There is only open water to the right.
+    let columns = width * 3 / 4..width;
+    let changes = columns
+        .clone()
+        .flat_map(|x| (1..height).map(move |y| x + y * width))
+        .filter(|&i| differs(image[i], image[i - width]))
+        .count() as f64
+        / columns.len() as f64;
+    println!("{changes:.2} changes in each column");
+    assert!(
+        (1.0..5.0).contains(&changes),
+        "{changes} changes in each column"
+    );
+}
+
 /// A world with a camera in it, and an image to render to.
 struct Scene {
     device: Device,

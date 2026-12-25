@@ -3,7 +3,7 @@
 use brick_audio::Clip;
 use brick_audio::tools::{close_loop, finish};
 use brick_core::error;
-use brick_world::{Voxel, materials::*};
+use brick_world::{Voxel, main_material, materials::*};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{ffi::OsStr, fs, thread};
@@ -195,7 +195,7 @@ fn prepare_all(files: &[PathBuf]) -> Vec<Vec<Vec<f32>>> {
 
 /// What a step on a material sounds like. `None` for what nobody can stand on.
 pub fn step_on(voxel: Voxel) -> Option<Sound> {
-    Some(match voxel {
+    Some(match main_material(voxel) {
         GRASS | FOREST_GRASS | DRY_GRASS | COLD_GRASS | AUTUMN_GRASS | MAGIC_GRASS => {
             Sound::StepGrass
         }
