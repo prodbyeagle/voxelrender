@@ -421,6 +421,8 @@ mod tests {
                 seen[look.turn] += 1;
                 let footprint = footprints.get(i as usize % SHAPES.len(), &look);
                 assert!(footprint.layers.len() <= 16);
+                let is_empty = footprint.layers.as_flattened().iter().all(|row| *row == 0);
+                assert!(!is_empty, "a plant without a footprint");
                 let start = look.start(scale);
                 let rows = footprint
                     .layers

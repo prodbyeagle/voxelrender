@@ -2182,5 +2182,12 @@ mod tests {
             assert!((a.haze - b.haze).abs() < 0.15, "{} to {}", a.haze, b.haze);
             assert!((a.sky[3] - b.sky[3]).abs() < 0.03);
         }
+        // But there is more than one.
+        let haze = (0..400).map(|i| terrain.mood_at(i % 20 * 4000, i / 20 * 4000).haze);
+        let (low, high) = haze.fold((f32::MAX, f32::MIN), |(low, high), haze| {
+            (low.min(haze), high.max(haze))
+        });
+        println!("haze from {low} to {high}");
+        assert!(high - low > 0.2, "{low} to {high}");
     }
 }

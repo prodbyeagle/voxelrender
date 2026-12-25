@@ -257,6 +257,7 @@ mod tests {
         drop(output);
         let played = frames.load(Relaxed);
         println!("{played} frames in half a second");
+        assert!(played > 0, "never asked for sound");
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(frames.load(Relaxed), played, "still playing");
         assert_eq!(Arc::strong_count(&frames), 1, "the callback was not freed");

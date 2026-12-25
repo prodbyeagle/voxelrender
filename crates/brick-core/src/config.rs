@@ -369,7 +369,13 @@ mod tests {
                 "{}",
                 setting.key
             );
-            setting.set(&mut config, default + setting.step);
+            let step = if default == setting.max {
+                -setting.step
+            } else {
+                setting.step
+            };
+            setting.set(&mut config, default + step);
+            assert_ne!(setting.get(&config), default, "{}", setting.key);
         }
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), Ok(config));

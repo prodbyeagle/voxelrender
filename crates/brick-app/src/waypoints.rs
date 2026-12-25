@@ -407,7 +407,16 @@ mod tests {
 
     #[test]
     fn numbers_of_icons_fit() {
-        assert_eq!(ICONS[HARBOR].key, "hafen");
+        for (number, key) in [
+            (FLAG, "fahne"),
+            (FOREST, "wald"),
+            (PEAK, "gipfel"),
+            (HARBOR, "hafen"),
+            (MUSHROOM, "pilz"),
+            (FLOWER, "blume"),
+        ] {
+            assert_eq!(ICONS[number].key, key);
+        }
     }
 
     #[test]

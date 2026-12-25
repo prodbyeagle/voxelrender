@@ -169,6 +169,21 @@ mod tests {
         }
     }
 
+    /// The loader only warns about what it does not know, which would hide typos here.
+    #[test]
+    fn included_presets_have_no_unknown_keys_or_icons() {
+        for line in INCLUDED.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match key.trim() {
+                "icon" => assert!(icons::by_name(value.trim()).is_some(), "{line}"),
+                key => assert!(SETTINGS.iter().any(|s| s.key == key), "{line}"),
+            }
+        }
+    }
+
     #[test]
     fn mistakes_are_reported_with_their_line() {
         assert!(parse("time = 3").unwrap_err().contains("line 1"));

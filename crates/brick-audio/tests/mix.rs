@@ -104,7 +104,7 @@ fn nothing_clips_however_much_plays() {
             .all(|x| x.is_finite() && x.abs() <= 1.0)
     );
     let levels = engine.levels();
-    assert!(levels.voices < 100 && levels.limit < 1.0, "{levels:?}");
+    assert!(levels.voices == 96 && levels.limit < 1.0, "{levels:?}");
 }
 
 #[test]
