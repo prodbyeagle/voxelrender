@@ -16,8 +16,8 @@ use brick_core::Mood;
 use brick_plants::{Footprints, Habitat, Look, Shape};
 use brick_trees::{Kind, Library, Rustle};
 use brick_world::{
-    BRICK_SIZE, RING_VOXELS, Scale, Voxel, Voxels, WATER_SIDE, Water, WaterTexel, materials::*,
-    voxel_index,
+    BRICK_SIZE, MIX_STEPS, RING_VOXELS, Scale, Voxel, Voxels, WATER_SIDE, Water, WaterTexel,
+    materials::*, mix, unmix, voxel_index,
 };
 use std::sync::{Arc, OnceLock};
 
@@ -73,6 +73,16 @@ const LILY_DEPTH: i32 = 14;
 /// more biomes there are, the closer they lie together, and the less of each is left without
 /// others in it. With this, that is about a quarter of its land.
 const BLEND: f32 = 0.04;
+/// Magic lands blend with others where magic is this close to half. It rises quickly, within tens of
+/// meters, so nearly all of the way up is needed for that.
+const MAGIC_BLEND: f32 = 0.48;
+/// Where it is colder than this, snow lies and water is frozen.
+const FROST: f32 = -0.78;
+/// Snow gets thinner over this much temperature to either side of that.
+const THAW: f32 = 0.035;
+/// How much the temperature varies from place to place for that. Climate changes slowly, so more
+/// would break the edge of ice up into floes over a hundred meters.
+const FROST_NOISE: f32 = 0.003;
 
 /// What can be changed about a world without touching code. Factors are 1 for normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +125,8 @@ pub struct Terrain {
     seed: u32,
     settings: WorldSettings,
     biomes: Vec<Biome>,
+    /// Of all biomes, first of those without magic and then of those with it.
+    zones: [Vec<Zone>; 2],
     scale: Scale,
     sizes: Sizes,
     footprints: Footprints,
@@ -200,6 +212,100 @@ pub(crate) struct Ground {
     entrance: bool,
     /// Sand on beds and beaches. Other shores are grass.
     pub sand: bool,
+    /// What lies on top, unless it is steep: a mixture where biomes meet and where snow gets thin.
+    pub top: Voxel,
+    /// Two biomes whose rock there is where it is steep, and the share of the second one, up to 255.
+    rocks: [u8; 2],
+    rock_share: u8,
+}
+
+/// The climate that a biome wants. Apart from the rest of it, as every column of voxels looks at all
+/// of them.
+struct Zone {
+    biome: u8,
+    temperature: f32,
+    moisture: f32,
+}
+
+/// The biomes that are possible in a climate, each with its share. All shares add up to 1.
+struct Shares {
+    biomes: [(u8, f32); Self::MOST],
+    count: usize,
+}
+
+impl Shares {
+    /// More never come together.
+    const MOST: usize = 12;
+
+    fn iter(&self) -> impl Iterator<Item = (u8, f32)> {
+        self.biomes[..self.count].iter().copied()
+    }
+
+    /// How much of each there is in a mixture. Near a border that changes faster than the shares do,
+    /// and it starts slowly, so that nobody sees where.
+    fn weights(&self) -> impl Iterator<Item = (u8, f32)> {
+        self.iter().map(|(biome, share)| (biome, share * share))
+    }
+
+    /// The biome that suits the climate best.
+    fn best(&self) -> u8 {
+        let mut best = self.biomes[0];
+        for biome in self.iter() {
+            if biome.1 > best.1 {
+                best = biome;
+            }
+        }
+        best.0
+    }
+
+    /// One of the biomes by its share, with `dither` from 0 to 1.
+    fn pick(&self, dither: f32) -> u8 {
+        let mut target = dither.clamp(0.0, 1.0);
+        for (biome, share) in self.iter() {
+            if target < share {
+                return biome;
+            }
+            target -= share;
+        }
+        self.biomes[self.count - 1].0
+    }
+}
+
+/// Of several things that each have a weight: what there is most of, another one, and how much of that
+/// to mix in, from 0 to 1. Things that are the same add up.
+///
+/// Only two can be mixed. Where there are more, `dither` from 0 to 1 picks the other one, so that all
+/// of them have their share on average.
+fn mixture<T: Copy + PartialEq>(
+    things: impl Iterator<Item = (T, f32)>,
+    dither: f32,
+) -> Option<(T, T, f32)> {
+    let mut sums: [Option<(T, f32)>; Shares::MOST + 1] = [None; _];
+    let mut total = 0.0;
+    for (thing, weight) in things {
+        let same = |sum: &&mut Option<(T, f32)>| sum.is_none_or(|(known, _)| known == thing);
+        if let Some(sum) = sums.iter_mut().find(same) {
+            *sum = Some((thing, sum.map_or(0.0, |(_, sum)| sum) + weight));
+            total += weight;
+        }
+    }
+    let sums = || sums.iter().flatten().copied();
+    let (first, most) = sums().max_by(|a, b| a.1.total_cmp(&b.1))?;
+    let mut second = first;
+    let mut target = dither * (total - most);
+    for (thing, weight) in sums().filter(|(thing, _)| *thing != first) {
+        second = thing;
+        target -= weight;
+        if target < 0.0 {
+            break;
+        }
+    }
+    let is_pure = second == first;
+    Some((
+        first,
+        second,
+        if is_pure { 0.0 } else { 1.0 - most / total },
+    ))
 }
 
 /// The ground of a column of bricks.
@@ -402,10 +508,21 @@ impl Terrain {
         let voxels = |meters: f32| (meters / scale.meters()).ceil() as i32;
         let tree_levels = scale.levels(TREE_VOXELS);
         let canopies = biomes.iter().map(|biome| canopy(biome, trees)).collect();
+        let zones = [false, true].map(|has_magic| {
+            let all = biomes.iter().enumerate();
+            let here = all.filter(|(_, biome)| (biome.climate.magic > 0.5) == has_magic);
+            here.map(|(i, biome)| Zone {
+                biome: i as u8,
+                temperature: biome.climate.temperature,
+                moisture: biome.climate.moisture,
+            })
+            .collect()
+        });
         Self {
             seed: settings.seed,
             settings,
             biomes,
+            zones,
             scale,
             sizes: Sizes {
                 cave_bottom: scale.size(CAVE_BOTTOM),
@@ -554,43 +671,66 @@ impl Terrain {
         self.surface(&self.slow(x, z), x, z, 0.0).floor() as i32
     }
 
-    /// The biome for a climate. Where two biomes meet, both are possible: each one's share falls
-    /// off linearly over `BLEND`, and `dither` from 0 to 1 picks one by its share. So the edge
-    /// becomes a blend instead of a line.
-    fn pick_biome(&self, climate: &Climate, dither: f32) -> u8 {
-        let best = self
-            .biomes
-            .iter()
-            .map(|b| climate.distance(&b.climate))
-            .fold(f32::INFINITY, f32::min);
-        let share = |biome: &Biome| (BLEND - (climate.distance(&biome.climate) - best)).max(0.0);
-        let total: f32 = self.biomes.iter().map(share).sum();
-        let mut target = dither.clamp(0.0, 1.0) * total;
-        let mut chosen = 0;
-        for (i, biome) in self.biomes.iter().enumerate() {
-            let share = share(biome);
-            if share > 0.0 {
-                chosen = i;
-                if target < share {
-                    break;
+    /// The biomes for a climate. Where two of them meet, both are possible: each one's share falls
+    /// off linearly over `BLEND`. So the edge becomes a blend instead of a line. Those with magic and
+    /// those without are chosen apart, and then share a place by how much magic there is.
+    fn shares(&self, climate: &Climate) -> Shares {
+        let magic = match &self.zones {
+            [_, magic] if magic.is_empty() => 0.0,
+            [plain, _] if plain.is_empty() => 1.0,
+            _ => smoothstep(0.5 - MAGIC_BLEND, 0.5 + MAGIC_BLEND, climate.magic),
+        };
+        let mut shares = Shares {
+            biomes: [(0, 0.0); _],
+            count: 0,
+        };
+        for (zones, part) in self.zones.iter().zip([1.0 - magic, magic]) {
+            if part <= 0.0 {
+                continue;
+            }
+            let distance = |zone: &Zone| {
+                let temperature = climate.temperature - zone.temperature;
+                let moisture = (climate.moisture - zone.moisture) * MOISTURE_WEIGHT;
+                temperature * temperature + moisture * moisture
+            };
+            let best = zones.iter().map(distance).fold(f32::INFINITY, f32::min);
+            let first = shares.count;
+            let mut total = 0.0;
+            for zone in zones {
+                let share = BLEND - (distance(zone) - best);
+                if share > 0.0 && shares.count < Shares::MOST {
+                    shares.biomes[shares.count] = (zone.biome, share);
+                    shares.count += 1;
+                    total += share;
                 }
-                target -= share;
+            }
+            for (_, share) in &mut shares.biomes[first..shares.count] {
+                *share *= part / total;
             }
         }
-        chosen as u8
+        shares
     }
 
-    /// Where biomes blend, from 0 to 1. It is smooth, so that the blend forms patches a few meters
-    /// wide, and it is the same for ground, trees, landmarks and names.
+    /// One of the biomes for a climate. `dither` from 0 to 1 picks it by its share.
+    fn pick_biome(&self, climate: &Climate, dither: f32) -> u8 {
+        self.shares(climate).pick(dither)
+    }
+
+    /// Decides where biomes blend which one things belong to that cannot be mixed, from 0 to 1. It is
+    /// smooth, so that trees and flowers of one biome stand together, and the same for all of them.
     fn dither(&self, x: i32, z: i32) -> f32 {
+        (self.blobs(x, z) + 0.5).clamp(0.0, 1.0)
+    }
+
+    /// Smooth noise from about -1 to 1, in blobs a few meters wide.
+    fn blobs(&self, x: i32, z: i32) -> f32 {
         let size = 110.0 * f64::from(self.scale.fine());
-        let blobs = gradient(self.seed ^ 0xB10B, f64::from(x) / size, f64::from(z) / size)[0];
-        (blobs + 0.5).clamp(0.0, 1.0)
+        gradient(self.seed ^ 0xB10B, f64::from(x) / size, f64::from(z) / size)[0]
     }
 
     /// The biome at a place, for showing its name.
     pub fn biome_at(&self, x: i32, z: i32) -> &Biome {
-        &self.biomes[self.pick_biome(&self.climate_at(x, z), self.dither(x, z)) as usize]
+        &self.biomes[self.shares(&self.climate_at(x, z)).best() as usize]
     }
 
     /// Temperature, moisture and magic at a place, after height has cooled it.
@@ -604,7 +744,7 @@ impl Terrain {
     pub fn site(&self, x: i32, z: i32, detail: f64) -> Site {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, detail);
-        let biome = self.pick_biome(&self.climate(&slow, height), self.dither(x, z)) as usize;
+        let biome = self.shares(&self.climate(&slow, height)).best() as usize;
         let water = (height < SEA_LEVEL as f32).then_some(if slow.inland < 0.0 {
             WaterKind::Sea
         } else if self.land.is_river(&slow) {
@@ -1110,12 +1250,15 @@ impl Terrain {
         height: f32,
         slope: f32,
     ) -> Ground {
-        let speckle = (hash(self.seed ^ 0x5EED, x >> level, 0, z >> level) & 0xFF) as f32;
+        let fine = hash(self.seed ^ 0x5EED, x >> level, 0, z >> level);
+        let speckle = (fine & 0xFF) as f32;
         let noise = |salt: u32, steps: f64| {
             let size = steps * f64::from(self.scale.fine());
             gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
         };
-        let ragged = (speckle / 255.0 - 0.5) * 0.5 + noise(0xB10B, 110.0);
+        let blobs = self.blobs(x, z);
+        let dither = (blobs + 0.5).clamp(0.0, 1.0);
+        let ragged = (speckle / 255.0 - 0.5) * 0.5 + blobs;
         let climate = self.climate(slow, height);
         // Beds are sand, and so are beaches by the sea. Rivers and lakes have grass down to the
         // water, with sand in places.
@@ -1130,15 +1273,72 @@ impl Terrain {
                 }
             };
         let steep = slope > self.steep * (1.0 + ragged * 0.24);
+        let shares = self.shares(&climate);
+        let warmth = climate.temperature + blobs * FROST_NOISE - FROST;
+        let snow = smoothstep(THAW, -THAW, warmth);
+        let cover = |biome: u8| {
+            let biome = &self.biomes[biome as usize];
+            if sand { biome.shore } else { biome.ground }
+        };
+        let usual = cover(shares.biomes[0].0);
+        let top = if snow <= 0.0 && shares.iter().all(|(i, _)| cover(i) == usual) {
+            usual
+        } else {
+            let all: f32 = shares.weights().map(|(_, weight)| weight).sum();
+            let covers = shares
+                .weights()
+                .map(|(i, weight)| (cover(i), weight / all * (1.0 - snow)));
+            let snow = (snow > 0.0).then_some((SNOW, snow));
+            let [early, other] = [8, 16].map(|shift| (fine >> shift & 0xFF) as f32 / 256.0);
+            let (first, second, share) =
+                mixture(covers.chain(snow), other).expect("there is always a biome");
+            // Single voxels that are a step ahead hide the steps.
+            mix(first, second, (share * f32::from(MIX_STEPS) + early) as u8)
+        };
+        let (rocks, rock_share) = if steep {
+            self.rocks(&shares, dither)
+        } else {
+            ([shares.best(); 2], 0)
+        };
         Ground {
             height: height.floor() as i32,
-            // Two kinds of rock mixed column by column would be stripes on a wall.
-            biome: self.pick_biome(&climate, self.dither(x, z)),
+            biome: shares.pick(dither),
             steep,
-            snowy: climate.temperature + ragged * 0.06 < -0.78,
+            snowy: warmth < 0.0,
             entrance: slow.entrance > 0.0,
             sand,
+            top,
+            rocks,
+            rock_share,
         }
+    }
+
+    /// Two biomes for the rock where several meet, and the share of the second one, up to 255.
+    fn rocks(&self, shares: &Shares, dither: f32) -> ([u8; 2], u8) {
+        // Of those with the same rock, the first one stands for all.
+        let same = |i: u8| {
+            let layers = &self.biomes[i as usize].layers;
+            let first = shares
+                .iter()
+                .find(|(other, _)| self.biomes[*other as usize].layers == *layers);
+            first.map_or(i, |(first, _)| first)
+        };
+        let two = mixture(
+            shares.weights().map(|(i, weight)| (same(i), weight)),
+            dither,
+        );
+        let (first, second, share) = two.expect("there is always a biome");
+        ([first, second], (share * 255.0) as u8)
+    }
+
+    /// The rock at a height, in voxels. Its layers are level, and so are the steps of mixtures.
+    pub(crate) fn rock(&self, ground: &Ground, y: f32) -> Voxel {
+        let height = y * self.scale.meters();
+        let [a, b] = ground
+            .rocks
+            .map(|i| layer(&self.biomes[i as usize].layers, height));
+        let share = f32::from(ground.rock_share) / 255.0;
+        mix(a, b, (share * f32::from(MIX_STEPS) + 0.5) as u8)
     }
 
     /// The tree in one square of the land, if there is one. See [`Terrain::is_at_landmark`].
@@ -1575,27 +1775,28 @@ impl Terrain {
                     WATER
                 }
             }
-            _ if ground.steep => layer(&biome.layers, y as f32 * self.scale.meters()),
-            _ if ground.snowy && (on_top || depth <= self.scale.size(4)) => SNOW,
-            _ if ground.sand && (on_top || depth <= self.scale.size(12)) => biome.shore,
+            _ if ground.steep => self.rock(&ground, y as f32),
+            _ if ground.snowy && (on_top || depth <= self.scale.size(4)) => ground.top,
+            _ if ground.sand && (on_top || depth <= self.scale.size(12)) => ground.top,
             _ if on_top && level >= self.sizes.tree_levels => {
-                self.distant_ground(level, x, z, ground.biome as usize)
+                self.distant_ground(level, x, z, &ground)
             }
-            _ if on_top || depth <= self.scale.size(3) => biome.ground,
+            _ if on_top || depth <= self.scale.size(3) => ground.top,
             _ if depth <= self.scale.size(18) => biome.soil,
             _ => biome.rock,
         }
     }
 
     /// Ground with stand-ins for trees, where voxels are bigger than they are.
-    fn distant_ground(&self, level: usize, x: i32, z: i32, biome: usize) -> u16 {
+    fn distant_ground(&self, level: usize, x: i32, z: i32, ground: &Ground) -> u16 {
+        let biome = ground.biome as usize;
         let (biome, canopy) = (&self.biomes[biome], &self.canopies[biome]);
         let h = hash(self.seed ^ 0xF03E, x >> level, 0, z >> level);
         let cover = (biome.trees * self.settings.trees).min(1.0) * TREE_COVER;
         if (h >> 8 & 0xFFFF) as f32 / 65536.0 < cover {
             canopy[(h >> 24) as usize * canopy.len() / 256]
         } else {
-            biome.ground
+            ground.top
         }
     }
 
@@ -1687,12 +1888,15 @@ impl Terrain {
         if trees.iter().any(in_tree) || landmarks.iter().any(in_landmark) {
             return None;
         }
+        // Blades only have the colors of pure ground, so those of both kinds stand side by side.
+        let (first, second, step) = unmix(ground.top);
+        let is_second = (h >> 4 & 0xF) as u8 * MIX_STEPS < step * 16;
         Some(Plant {
             square,
             look,
             base,
             shape,
-            ground: biome.ground,
+            ground: if is_second { second } else { first },
         })
     }
 
@@ -1962,6 +2166,51 @@ mod tests {
         );
         assert!((0.15..0.5).contains(&sea));
         assert!((400..1600).contains(&heights[9999]));
+    }
+
+    #[test]
+    fn mixtures_have_everything_by_its_share() {
+        let things = [('a', 0.2), ('b', 0.3), ('c', 0.1), ('b', 0.2), ('d', 0.2)];
+        let mut sums = std::collections::HashMap::new();
+        for i in 0..1000 {
+            let dither = (i as f32 + 0.5) / 1000.0;
+            let (first, second, share) = mixture(things.into_iter(), dither).unwrap();
+            *sums.entry(first).or_insert(0.0) += (1.0 - share) / 1000.0;
+            *sums.entry(second).or_insert(0.0) += share / 1000.0;
+        }
+        for (thing, share) in [('a', 0.2), ('b', 0.5), ('c', 0.1), ('d', 0.2)] {
+            assert!(
+                (sums[&thing] - share).abs() < 0.01,
+                "{thing}: {}",
+                sums[&thing]
+            );
+        }
+        assert_eq!(
+            mixture([('a', 0.3)].into_iter(), 0.9),
+            Some(('a', 'a', 0.0))
+        );
+        assert_eq!(mixture(std::iter::empty::<(char, f32)>(), 0.5), None);
+    }
+
+    /// A cold place at sea. The climate changes so slowly there that a little noise is enough to
+    /// break the ice up into thousands of pieces.
+    #[test]
+    fn ice_is_a_closed_sheet() {
+        let terrain = Terrain::with_seed(1);
+        let (level, side) = (2, 128);
+        let middle = [-480.0, 600.0].map(|meters| (meters / terrain.scale.meters()) as i32);
+        let first = middle.map(|c| (c >> level) / SIZE - side / 2);
+        let spots = terrain.overview(level, first, side);
+        let row = (side * SIZE) as usize;
+        let ice = spots.iter().filter(|spot| spot.top == ICE).count();
+        let edges = spots
+            .chunks(row)
+            .flat_map(|row| row.windows(2))
+            .filter(|pair| pair.iter().all(|spot| spot.is_wet) && pair[0].top != pair[1].top)
+            .count();
+        println!("{ice} of ice, {edges} edges in {row} rows");
+        assert!(ice > spots.len() / 50);
+        assert!(edges < 4 * row, "{edges} edges");
     }
 
     #[test]

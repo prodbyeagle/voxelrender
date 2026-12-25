@@ -33,7 +33,7 @@ Together, that is about 240 MB of bricks and 255 MB of cells. From ring 1 on, a 
 5. The GPU makes rectangles for 12 layers of cells per frame (`build_mesh`) and takes over those that are known (`copy_mesh`).
 6. Once all layers are done, the new version replaces the old one between two frames. Until then, the old one is shown, so a ring never flickers.
 
-**Which ring shows what** is decided for each cell in `cull`: ring *k* shows cells between half its reach and its reach. Cells on the line are drawn by both rings. Where the finer ring has nothing, the coarser one is not left out. That is the fallback the whole design rests on.
+**Which ring shows what** is decided for each cell in `cull`: ring *k* shows cells between half its reach and its reach. Cells on the line are drawn by both rings. The finer one is in front there, as every ring counts as about a voxel further away than the finer one before it (`level_depth`). Water and level ground lie in the same plane in both, and flickered between them before. Where the finer ring has nothing, the coarser one is not left out. That is the fallback the whole design rests on.
 
 ### Keep, improve, reconsider
 

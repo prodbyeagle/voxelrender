@@ -2,12 +2,11 @@
 //! detail, without building any voxels.
 
 use crate::Biome;
-use crate::landmarks::layer;
 use crate::noise::hash;
 use crate::terrain::{Grounds, Terrain};
 use brick_world::{
-    BRICK_SIZE, Voxel,
-    materials::{AIR, ICE, SNOW, WATER},
+    BRICK_SIZE, Voxel, main_material,
+    materials::{AIR, ICE, WATER},
 };
 
 const SIZE: i32 = BRICK_SIZE as i32;
@@ -76,16 +75,12 @@ impl Terrain {
         let ground = grounds.at(self, x, z);
         let biome = &self.biomes()[ground.biome as usize];
         let is_wet = ground.height < 0 && self.settings().water;
-        let rock = layer(
-            &biome.layers,
-            ground.height as f32 * self.settings().scale.meters(),
-        );
+        let rock = self.rock(&ground, ground.height as f32);
         let (top, soil) = match () {
             () if is_wet => (if ground.snowy { ICE } else { WATER }, biome.shore),
-            () if ground.steep => (rock, rock),
-            () if ground.snowy => (SNOW, biome.soil),
-            () if ground.sand => (biome.shore, biome.shore),
-            () => (biome.ground, biome.soil),
+            () if ground.steep => (rock, main_material(rock)),
+            () if ground.sand => (ground.top, biome.shore),
+            () => (ground.top, biome.soil),
         };
         let bare = is_wet || ground.steep || ground.sand;
         let crown = if self.has_trees(level) || bare {

@@ -111,6 +111,77 @@ materials! {
     MAGIC_LIGHT
 }
 
+/// Every two of the first so many materials, which are what the ground is made of, also come mixed.
+const MIXED: Voxel = materials::RED_SAND;
+/// Mixtures of two materials go from one to the other in so many steps.
+pub const MIX_STEPS: u8 = 8;
+
+/// The material between two others. `step` goes from 0 for all `a` to [`MIX_STEPS`] for all `b`. Those
+/// that do not come mixed change from one to the other halfway.
+pub fn mix(a: Voxel, b: Voxel, step: u8) -> Voxel {
+    let pure = if step * 2 < MIX_STEPS { a } else { b };
+    if a == b
+        || step == 0
+        || step >= MIX_STEPS
+        || !(1..=MIXED).contains(&a.min(b))
+        || a.max(b) > MIXED
+    {
+        return pure;
+    }
+    let (low, high, step) = if a < b {
+        (a, b, step)
+    } else {
+        (b, a, MIX_STEPS - step)
+    };
+    let pair = (high - 1) * (high - 2) / 2 + low - 1;
+    let steps = Voxel::from(MIX_STEPS - 1);
+    materials::NAMES.len() as Voxel + pair * steps + Voxel::from(step) - 1
+}
+
+/// What a material is mixed from, and the step between the two. The opposite of [`mix`]. Others are
+/// mixed from themselves.
+pub fn unmix(voxel: Voxel) -> (Voxel, Voxel, u8) {
+    let first = materials::NAMES.len() as Voxel;
+    let steps = Voxel::from(MIX_STEPS - 1);
+    if voxel < first || voxel >= first + MIXED * (MIXED - 1) / 2 * steps {
+        return (voxel, voxel, 0);
+    }
+    let (mut pair, step) = ((voxel - first) / steps, (voxel - first) % steps + 1);
+    let mut high = 2;
+    while pair >= high - 1 {
+        pair -= high - 1;
+        high += 1;
+    }
+    (pair + 1, high, step as u8)
+}
+
+/// The material that there is most of in a mixture, for everything that only knows pure ones.
+pub fn main_material(voxel: Voxel) -> Voxel {
+    let (a, b, step) = unmix(voxel);
+    if step * 2 < MIX_STEPS { a } else { b }
+}
+
+/// Adds all mixtures to a table of pure materials, in the order of their IDs.
+fn add_mixtures(table: &mut Vec<Material>) {
+    for high in 2..=usize::from(MIXED) {
+        for low in 1..high {
+            let [a, b] = [table[low], table[high]];
+            for step in 1..MIX_STEPS {
+                let share = f32::from(step) / f32::from(MIX_STEPS);
+                let between = |a: f32, b: f32| a + (b - a) * share;
+                table.push(Material {
+                    // Between their roots, so that all steps look equally wide.
+                    albedo: std::array::from_fn(|i| {
+                        between(a.albedo[i].sqrt(), b.albedo[i].sqrt()).powi(2)
+                    }),
+                    emission: between(a.emission, b.emission),
+                    reflectance: between(a.reflectance, b.reflectance),
+                });
+            }
+        }
+    }
+}
+
 /// The colors that come with the game.
 pub const DEFAULT_MATERIALS: &str = include_str!("../../../assets/materials.cfg");
 
@@ -124,7 +195,8 @@ pub fn find_material(name: &str) -> Result<Voxel, String> {
         .ok_or_else(|| format!("unknown material `{name}`"))
 }
 
-/// Reads the colors of all materials, in the order of their IDs.
+/// Reads the colors of all materials, in the order of their IDs. Mixtures follow after those with a
+/// name.
 pub fn parse_materials(text: &str) -> Result<Vec<Material>, String> {
     let mut table = vec![None; materials::NAMES.len()];
     table[0] = Some(Material {
@@ -146,7 +218,9 @@ pub fn parse_materials(text: &str) -> Result<Vec<Material>, String> {
         let name = materials::NAMES[missing].to_lowercase();
         return Err(format!("material `{name}` is missing"));
     }
-    Ok(table.into_iter().flatten().collect())
+    let mut table = table.into_iter().flatten().collect();
+    add_mixtures(&mut table);
+    Ok(table)
 }
 
 fn parse_line(line: &str) -> Result<(Voxel, Material), String> {
@@ -178,10 +252,48 @@ mod tests {
     #[test]
     fn the_included_colors_are_complete() {
         let table = parse_materials(DEFAULT_MATERIALS).unwrap();
-        assert_eq!(table.len(), materials::NAMES.len());
+        assert!(table.len() > materials::NAMES.len() && table.len() < usize::from(PLANT));
         assert!(table[materials::LAVA as usize].emission > 1.0);
         assert!(table[materials::WATER as usize].reflectance > 0.0);
         assert!(table[materials::GRASS as usize].albedo[1] > 0.2);
+    }
+
+    #[test]
+    fn mixtures_lie_between_what_they_are_made_of() {
+        let table = parse_materials(DEFAULT_MATERIALS).unwrap();
+        let mut known = std::collections::HashSet::new();
+        for a in 1..=MIXED {
+            for b in 1..=MIXED {
+                assert_eq!((mix(a, b, 0), mix(a, b, MIX_STEPS)), (a, b));
+                for step in (1..MIX_STEPS).filter(|_| a != b) {
+                    let mixed = mix(a, b, step);
+                    assert_eq!(mixed, mix(b, a, MIX_STEPS - step));
+                    assert_eq!(
+                        unmix(mix(a.min(b), a.max(b), step)),
+                        (a.min(b), a.max(b), step)
+                    );
+                    let [low, middle, high] =
+                        [a, mixed, b].map(|voxel| table[usize::from(voxel)].albedo[0]);
+                    assert!(middle > low.min(high) - 1e-5 && middle < low.max(high) + 1e-5);
+                    known.insert(mixed);
+                }
+            }
+        }
+        assert_eq!(known.len(), table.len() - materials::NAMES.len());
+        assert_eq!(
+            main_material(mix(materials::GRASS, materials::SNOW, 2)),
+            materials::GRASS
+        );
+        assert_eq!(
+            main_material(mix(materials::GRASS, materials::SNOW, 6)),
+            materials::SNOW
+        );
+        // Water has no mixtures.
+        assert_eq!(mix(materials::GRASS, materials::WATER, 3), materials::GRASS);
+        assert_eq!(
+            unmix(materials::WATER),
+            (materials::WATER, materials::WATER, 0)
+        );
     }
 
     #[test]

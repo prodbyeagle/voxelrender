@@ -62,7 +62,8 @@ kernel void copy_plants(device uint *maps [[buffer(0)]], constant MeshStep &step
 
 struct PlantInstance {
     packed_float3 middle; // Of its foot, relative to the camera.
-    uint model; // Where its header is, then 2 bits for its turn, 2 for its size, and the tint.
+    uint model; // Where its header is, then 2 bits for its turn, 2 for its size, 3 for the tint,
+                // and the level.
     packed_float2 sway; // How far the wind bends it, for a height of 1.
     float scale;        // Width of its voxels, in those of the world.
     float tiny;         // Width of the voxels of the finest model.
@@ -131,7 +132,7 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     float2 wide = float2(length(camera.right.xyz), length(camera.up.xyz));
     float2 aside = abs(float2(dot(center, camera.right.xyz), dot(center, camera.up.xyz))) / wide;
     if (any(aside - wide * depth > radius * sqrt(1.0 + wide * wide))) return;
-    if (is_hidden(tiles, camera, frame.size, low, width)) return;
+    if (is_hidden(tiles, camera, frame.size, low, width, level_depth(frame, level))) return;
 
     uint mip = detail < PLANT_FINEST
                    ? 0
@@ -155,7 +156,7 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     if (out + total > PLANT_QUADS) return;
     PlantInstance instance;
     instance.middle = middle;
-    instance.model = model | turn << 8 | mip << 10 | (entry >> 17 & 7) << 12;
+    instance.model = model | turn << 8 | mip << 10 | (entry >> 17 & 7) << 12 | level << 15;
     float2 sway = reach > 0.0 ? wind_at(square, look, float4(frame.wind.xy, calm, frame.wind.w)) *
                                     bend / (height * height) * tiny
                               : float2(0.0);
@@ -216,7 +217,7 @@ vertex PlantCorner plant_vertex(uint id [[vertex_id]], uint instance_id [[instan
     float2 on_screen = float2(dot(place, camera.right.xyz) / length_squared(camera.right.xyz),
                               dot(place, camera.up.xyz) / length_squared(camera.up.xyz));
     on_screen += float2(-2.0, 2.0) * frame.jitter.xy / float2(frame.size) * w;
-    out.position = float4(on_screen, NEAR, w);
+    out.position = float4(on_screen, level_depth(frame, instance.model >> 15), w);
     return out;
 }
 
