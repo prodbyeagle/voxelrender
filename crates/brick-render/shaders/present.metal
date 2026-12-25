@@ -135,8 +135,8 @@ static float3 sun_arrow(float2 uv, constant Frame &frame, float3 color) {
     return result;
 }
 
-// Writes the finished color of every traced pixel, with the depth and motion that the upscaler
-// needs to match it with past frames.
+// Writes the finished color of every traced pixel, with the depth that the upscaler needs to match it
+// with past frames.
 kernel void
 compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
         const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
@@ -149,12 +149,10 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         texture2d<float, access::read> images [[texture(3)]],
         texture2d<float, access::write> colors [[texture(4)]],
         texture2d<float, access::write> depths [[texture(5)]],
-        texture2d<float, access::write> motions [[texture(6)]],
-        texture2d<float, access::write> reactive [[texture(7)]],
-        texture2d<float, access::sample> wave_picture [[texture(8)]],
-        texture2d<uint, access::read> sun [[texture(9)]],
-        texture2d<float, access::read> water_columns [[texture(10)]],
-        texture2d<float, access::read> wave_hits [[texture(11)]],
+        texture2d<float, access::sample> wave_picture [[texture(6)]],
+        texture2d<uint, access::read> sun [[texture(7)]],
+        texture2d<float, access::read> water_columns [[texture(8)]],
+        texture2d<float, access::read> wave_hits [[texture(9)]],
         uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
@@ -228,12 +226,6 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     if (frame.air.z == 1.0) color = tone_down(color);
     colors.write(float4(color, moves ? 0.0 : 1.0), at);
     depths.write(float4(1.0 / max(t * dot(d, frame.camera.forward.xyz), 1.0)), at);
-    if (frame.air.z != 2.0) return;
-    // MetalFX trusts the past less where things move.
-    reactive.write(float4(moves && surface.material != 0 ? 0.4 : 0.0), at);
-    float2 here = float2(at) + 0.5 + frame.jitter.xy;
-    float2 before = project(frame.previous, frame.camera.position.xyz + d * t) * float2(frame.size);
-    motions.write(float4(before - here, 0.0, 0.0), at);
 }
 
 static float3 read_image(texture2d<float, access::sample> image, float2 uv, bool is_toned) {
