@@ -12,7 +12,7 @@ const STORAGE_MODE_SHARED: usize = 0;
 const STORAGE_MODE_PRIVATE: usize = 2;
 /// Only exists while a render pass draws into it.
 const STORAGE_MODE_MEMORYLESS: usize = 3;
-/// Shader reads and writes, and render target, which MetalFX needs.
+/// Shader reads and writes, and render target.
 const USAGE_ALL: usize = 7;
 /// Without writes from shaders, which depth does not allow.
 const USAGE_DEPTH: usize = 5;
@@ -903,74 +903,6 @@ impl Commands {
     }
 }
 
-/// MetalFX temporal upscaling: turns a series of small, slightly shifted images into a large,
-/// smooth one.
-pub struct Upscaler(Obj);
-
-/// What the upscaler needs to know about a frame.
-pub struct UpscalerInput<'a> {
-    /// Linear color, [`Format::Rgba16Float`].
-    pub color: &'a Texture,
-    /// [`Format::R32Float`], 1 near the camera and 0 infinitely far away.
-    pub depth: &'a Texture,
-    /// [`Format::Rg16Float`]: where each pixel was in the last frame, relative to where it is.
-    pub motion: &'a Texture,
-    /// [`Format::R8`]: 1 where the past says nothing about a pixel, as something moves there.
-    pub reactive: &'a Texture,
-    /// How far this frame is shifted, in pixels.
-    pub jitter: [f32; 2],
-    /// Whether to forget all past frames.
-    pub reset: bool,
-}
-
-impl Upscaler {
-    /// Returns `None` if the GPU or the sizes are not supported.
-    pub fn new(device: &Device, input: (usize, usize), output: (usize, usize)) -> Option<Self> {
-        unsafe {
-            let class = class(c"MTLFXTemporalScalerDescriptor");
-            if !msg![class, sel::supports_device(), device.0.id() => Id; bool] {
-                return None;
-            }
-            let descriptor = Obj::from_owned(msg![class, sel::new(); Id])?;
-            let id = descriptor.id();
-            msg![id, sel::set_color_texture_format(), Format::Rgba16Float as usize => usize; ()];
-            msg![id, sel::set_depth_texture_format(), Format::R32Float as usize => usize; ()];
-            msg![id, sel::set_motion_texture_format(), Format::Rg16Float as usize => usize; ()];
-            msg![id, sel::set_output_texture_format(), Format::Rgba16Float as usize => usize; ()];
-            msg![id, sel::set_reactive_mask_texture_enabled(), true => bool; ()];
-            msg![id, sel::set_reactive_mask_texture_format(), Format::R8 as usize => usize; ()];
-            msg![id, sel::set_input_width(), input.0 => usize; ()];
-            msg![id, sel::set_input_height(), input.1 => usize; ()];
-            msg![id, sel::set_output_width(), output.0 => usize; ()];
-            msg![id, sel::set_output_height(), output.1 => usize; ()];
-            msg![id, sel::set_auto_exposure_enabled(), true => bool; ()];
-            let scaler = msg![id, sel::new_temporal_scaler(), device.0.id() => Id; Id];
-            let scaler = Obj::from_owned(scaler)?;
-            msg![scaler.id(), sel::set_depth_reversed(), true => bool; ()];
-            Some(Self(scaler))
-        }
-    }
-
-    /// Records the upscaling. `output` must be [`Format::Rgba16Float`].
-    pub fn encode(&self, commands: &mut Commands, input: &UpscalerInput, output: &Texture) {
-        commands.end_dispatches();
-        let id = self.0.id();
-        unsafe {
-            msg![id, sel::set_color_texture(), input.color.0.id() => Id; ()];
-            msg![id, sel::set_depth_texture(), input.depth.0.id() => Id; ()];
-            msg![id, sel::set_motion_texture(), input.motion.0.id() => Id; ()];
-            msg![id, sel::set_reactive_mask_texture(), input.reactive.0.id() => Id; ()];
-            msg![id, sel::set_output_texture(), output.0.id() => Id; ()];
-            // MetalFX wants the way back to the unshifted image.
-            msg![id, sel::set_jitter_offset_x(), -input.jitter[0] => f32; ()];
-            msg![id, sel::set_jitter_offset_y(), -input.jitter[1] => f32; ()];
-            msg![id, sel::set_reset(), input.reset => bool; ()];
-            msg![id, sel::encode_to_command_buffer(), commands.buffer.id() => Id; ()];
-        }
-        commands.measure("metalfx");
-    }
-}
-
 /// Commands the GPU has been given.
 pub struct Submission {
     buffer: Obj,
@@ -1011,7 +943,7 @@ impl Submission {
     }
 
     /// The steps of timed commands, in the order they ran. Empty for other commands, and while the
-    /// GPU is still at work. A step without an encoder of its own, such as MetalFX, is left out.
+    /// GPU is still at work.
     pub fn steps(&self) -> Vec<Step> {
         match (&self.timing, self.poll()) {
             (Some(timing), Some(Ok(_))) => timing.steps(),

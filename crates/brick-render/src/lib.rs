@@ -20,7 +20,7 @@ pub use waves::force as wind_force;
 
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, Mood, Pod, error, info};
-use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture, Upscaler, UpscalerInput};
+use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture};
 use brick_particles::Effect;
 pub use brick_particles::{Place, SourceId};
 use brick_world::{
@@ -242,7 +242,6 @@ enum Antialiasing {
     Fxaa,
     /// Collects samples over several frames. See `shaders/upscale.metal`.
     Temporal,
-    MetalFx,
 }
 
 impl Antialiasing {
@@ -250,8 +249,7 @@ impl Antialiasing {
         match config.antialiasing as u32 {
             0 => Self::Off,
             1 => Self::Fxaa,
-            2 => Self::Temporal,
-            _ => Self::MetalFx,
+            _ => Self::Temporal,
         }
     }
 }
@@ -264,15 +262,12 @@ struct Targets {
     half: (usize, usize),
     light_step: usize,
     upscaling: Antialiasing,
-    metalfx: Option<Upscaler>,
     color: Texture,
     /// The upscaler compares this frame's with the last one's.
     depth: [Texture; 2],
-    motion: Texture,
-    reactive: Texture,
     /// Where pixels of water meet waves. See `shaders/water.metal`.
     wave_hits: Texture,
-    /// As big as the screen. Our own upscaler needs the last one for the next.
+    /// As big as the screen. The upscaler needs the last one for the next.
     upscaled: [Texture; 2],
     surfaces: Texture,
     /// Where `Renderer::sun_fields` has what every pixel shows.
@@ -318,13 +313,8 @@ impl Targets {
             half,
             light_step,
             upscaling,
-            metalfx: (upscaling == Antialiasing::MetalFx)
-                .then(|| Upscaler::new(device, size, screen))
-                .flatten(),
             color: texture(Format::Rgba16Float, size),
             depth: [(); 2].map(|_| texture(Format::R32Float, size)),
-            motion: texture(Format::Rg16Float, size),
-            reactive: texture(Format::R8, size),
             wave_hits: texture(Format::R32Float, size),
             upscaled: [(); 2].map(|_| texture(Format::Rgba16Float, screen)),
             surfaces: texture(Format::Rg32Uint, size),
@@ -637,12 +627,10 @@ impl Renderer {
         let _span = trace::span(Lane::Main, "Bild aufbauen");
         let screen = output.size();
         let upscaling = Antialiasing::from_config(config);
-        let scale = match upscaling {
-            // It only makes images larger.
-            Antialiasing::MetalFx => config.render_scale.min(1.0),
-            _ => config.render_scale,
-        };
-        let size = (scaled(screen.0, scale), scaled(screen.1, scale));
+        let size = (
+            scaled(screen.0, config.render_scale),
+            scaled(screen.1, config.render_scale),
+        );
         // Light changes slowly across the image, so it does not need more than about 500 rows.
         let light_step = match lighting {
             Lighting::Reference => 1,
@@ -758,7 +746,7 @@ impl Renderer {
         };
         let jitter_at = |index| match upscaling {
             Antialiasing::Off | Antialiasing::Fxaa => [0.0; 2],
-            _ => Camera::jitter(index),
+            Antialiasing::Temporal => Camera::jitter(index),
         };
         let jitter = jitter_at(self.index);
         let old_jitter = jitter_at(self.index.wrapping_sub(1));
@@ -844,11 +832,7 @@ impl Renderer {
             air: [
                 air.fog,
                 f32::from(air.is_night),
-                match upscaling {
-                    Antialiasing::Temporal => 1.0,
-                    Antialiasing::MetalFx => 2.0,
-                    _ => 0.0,
-                },
+                f32::from(upscaling == Antialiasing::Temporal),
                 if smears { config.motion_blur } else { 0.0 },
             ],
             rings: self.rings.views(base, rings_for(config, self.scale)),
@@ -1062,8 +1046,6 @@ impl Renderer {
                 &targets.images,
                 &targets.color,
                 &targets.depth[new],
-                &targets.motion,
-                &targets.reactive,
                 wave_picture,
                 sun,
                 water_columns,
@@ -1091,8 +1073,8 @@ impl Renderer {
             );
         }
         commands.step("Hochskalieren");
-        let image = match (upscaling, &targets.metalfx) {
-            (Antialiasing::Temporal, _) => {
+        let image = match upscaling {
+            Antialiasing::Temporal => {
                 commands.dispatch(
                     &pipelines.upscale,
                     screen,
@@ -1108,19 +1090,7 @@ impl Renderer {
                 );
                 &targets.upscaled[new]
             }
-            (Antialiasing::MetalFx, Some(upscaler)) => {
-                let input = UpscalerInput {
-                    color: &targets.color,
-                    depth: &targets.depth[new],
-                    motion: &targets.motion,
-                    reactive: &targets.reactive,
-                    jitter,
-                    reset: self.previous.is_none(),
-                };
-                upscaler.encode(commands, &input, &targets.upscaled[0]);
-                &targets.upscaled[0]
-            }
-            _ => &targets.color,
+            Antialiasing::Off | Antialiasing::Fxaa => &targets.color,
         };
         // What the next frames need has time while the image is finished.
         commands.step("Rechtecke bauen");

@@ -220,7 +220,7 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
         for (int tier = 0; tier < CACHE_TIERS; tier++) {
             slots[i][tier] = find_patch(cache, world, level, voxel, face, tier, true);
         }
-        bool sways;
+        bool sways = false;
         sunlit[i] = sees_sun(world, position, n, level, frame.light, COARSEN, seed, sways);
         if (i > 0 && sunlit[i]) {
             emitted[i - 1] +=

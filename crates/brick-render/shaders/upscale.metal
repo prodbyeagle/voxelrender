@@ -1,6 +1,6 @@
 // Turns a series of images, each shifted by a different part of a pixel, into one with smooth edges,
-// which may also be larger. Does the same as MetalFX, in a fraction of the time, and tuned for the
-// hard edges of voxels: those stay as sharp as they can without flickering.
+// which may also be larger. It is tuned for the hard edges of voxels: those stay as sharp as they can
+// without flickering.
 
 // How many frames' worth of samples a pixel remembers, while nothing changes and otherwise.
 constant float STILL_MEMORY = 120.0;

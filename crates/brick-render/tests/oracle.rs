@@ -413,18 +413,18 @@ fn upscaling_beats_stretching() {
             })
         };
         let truth = scene.render(&native(), Lighting::Path, path());
-        let [stretched, own, metalfx] = [0.0, 2.0, 3.0].map(|antialiasing| {
+        let [stretched, own] = [0.0, 2.0].map(|antialiasing| {
             difference(
                 &scene.render(&small(antialiasing), Lighting::Path, path()),
                 &truth,
             )
         });
-        println!("speed {speed}: stretched {stretched:.2}, own {own:.2}, MetalFX {metalfx:.2}");
+        println!("speed {speed}: stretched {stretched:.2}, own {own:.2}");
         // In motion, calm edges matter more than sharp ones. See `images_do_not_flicker`.
         let goal = if speed == 0.0 {
             stretched * 0.9
         } else {
-            metalfx * 1.12
+            stretched * 1.22
         };
         assert!(own < goal, "{own} vs {goal}");
     }

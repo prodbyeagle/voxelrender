@@ -191,29 +191,4 @@ selectors! {
     set_resolve_texture = "setResolveTexture:";
     set_store_action = "setStoreAction:";
     set_vertex_function = "setVertexFunction:";
-
-    // MTLFXTemporalScalerDescriptor and MTLFXTemporalScaler
-    encode_to_command_buffer = "encodeToCommandBuffer:";
-    new_temporal_scaler = "newTemporalScalerWithDevice:";
-    set_auto_exposure_enabled = "setAutoExposureEnabled:";
-    set_color_texture = "setColorTexture:";
-    set_color_texture_format = "setColorTextureFormat:";
-    set_depth_reversed = "setDepthReversed:";
-    set_depth_texture = "setDepthTexture:";
-    set_depth_texture_format = "setDepthTextureFormat:";
-    set_input_height = "setInputHeight:";
-    set_input_width = "setInputWidth:";
-    set_jitter_offset_x = "setJitterOffsetX:";
-    set_jitter_offset_y = "setJitterOffsetY:";
-    set_motion_texture = "setMotionTexture:";
-    set_motion_texture_format = "setMotionTextureFormat:";
-    set_reactive_mask_texture = "setReactiveMaskTexture:";
-    set_reactive_mask_texture_enabled = "setReactiveMaskTextureEnabled:";
-    set_reactive_mask_texture_format = "setReactiveMaskTextureFormat:";
-    set_output_height = "setOutputHeight:";
-    set_output_texture = "setOutputTexture:";
-    set_output_texture_format = "setOutputTextureFormat:";
-    set_output_width = "setOutputWidth:";
-    set_reset = "setReset:";
-    supports_device = "supportsDevice:";
 }
