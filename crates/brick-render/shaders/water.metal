@@ -268,7 +268,10 @@ static uint material_at(World world, int level, int3 voxel) {
     uint contents = read_cell(world, level, voxel >> 3);
     if (contents & UNIFORM) return contents >> 30 == 3 ? 0 : contents & 0xFFFF;
     uint3 in = uint3(voxel & 7);
-    return brick_material(world.bricks[contents], in.x + 8 * (in.y + 8 * in.z));
+    uint i = in.x + 8 * (in.y + 8 * in.z);
+    const device Brick &brick = world.bricks[contents];
+    // Voxels without anything in them do not say so in the palette.
+    return brick.mask[i >> 5] >> (i & 31) & 1 ? brick_material(brick, i) : 0;
 }
 
 // Waves are drawn as columns of water, one per voxel, whose tops rise and fall below the still
