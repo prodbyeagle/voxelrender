@@ -36,6 +36,11 @@ Each crate has a version `YY.M.N`: year, month, and a running number, for exampl
 - Do not leave `dbg!`, `todo!`, or `unimplemented!` in the tree.
 - Commit messages are English, like the existing history: a short subject, then a few sentences on what changed and why.
 
+## Skills
+
+Skills live in `.claude/skills/`. Agents that do not load them on their own read the `SKILL.md` that
+fits the task: `benchmark`, `ship`, `slop-audit` or `ui-check`.
+
 ## Layout
 
 | Path | Role |
