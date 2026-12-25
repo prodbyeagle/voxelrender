@@ -54,7 +54,7 @@ The look of the world is in these files, which the running game picks up as you 
 | `assets/materials.cfg` | Color, glow and reflection of every material |
 | `assets/biomes.cfg` | Climate, ground, trees, plants, animals to be heard, water, sky and mood of every biome |
 | `assets/trees.cfg` | Shape, size and colors of every kind of tree and bush |
-| `assets/particles/*.cfg` | Effects made of particles, like snow and fire. [README.md](assets/particles/README.md) explains them, and `cargo run --release -- --stage` shows them all on a testing ground |
+| `assets/particles/*.cfg` | Effects made of particles, like snow and fire. [README.md](assets/particles/README.md) explains them, `cargo run --release -- --stage` shows them all on a testing ground, and `--editor` changes them in the game |
 | `assets/presets.cfg` | Presets in the debug menu |
 
 Icons are PNG files of 9x9 pixels in `assets/icons`. A new one only has to be put there: after the next build, `icon = name` shows it next to a biome or preset.

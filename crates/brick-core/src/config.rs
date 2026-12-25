@@ -10,6 +10,8 @@ use std::{fmt::Write, fs, io, path::Path};
 pub enum Unit {
     /// Without a unit, or with a name for every value.
     None,
+    /// A whole number of things, from none to very many.
+    Count,
     Percent,
     /// Hours and minutes.
     Clock,
@@ -258,12 +260,21 @@ impl<T> Setting<T> {
         }
         match self.unit {
             Unit::None => format!("{value:.2}").replace('.', ","),
+            Unit::Count if value >= 10_000.0 => {
+                format!(
+                    "{},{:.0} Tsd.",
+                    (value / 1000.0).floor(),
+                    value % 1000.0 / 100.0
+                )
+            }
+            Unit::Count => format!("{value:.0}"),
             Unit::Percent => format!("{:.0} %", value * 100.0),
             Unit::Clock => {
                 let minutes = (value * 60.0).round() as u32 % (24 * 60);
                 format!("{:02}:{:02}", minutes / 60, minutes % 60)
             }
             Unit::HoursPerSecond => format!("{value:.2} h/s").replace('.', ","),
+            Unit::MetersPerSecond if self.step < 0.5 => format!("{value:.1} m/s").replace('.', ","),
             Unit::MetersPerSecond => format!("{value:.0} m/s"),
             Unit::Meters if value.abs() >= 10.0 => format!("{value:.0} m"),
             Unit::Meters => format!("{value:.2} m").replace('.', ","),

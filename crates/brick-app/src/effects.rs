@@ -1,5 +1,5 @@
 //! Particles in the game. Every file in `assets/particles` is an effect with its name. `build.rs` lists
-//! them, so that a new one only has to be put there.
+//! them for those who have no such folder, and `assets` finds new ones.
 
 use brick_core::Config;
 use brick_core::math::smoothstep;
@@ -12,13 +12,13 @@ use brick_world::{Scale, Voxel, materials};
 pub const FILES: &[(&str, &str)] = include!(concat!(env!("OUT_DIR"), "/effects.rs"));
 
 /// The place of an effect in the list.
-fn find(name: &str) -> Option<usize> {
-    FILES.binary_search_by_key(&name, |(known, _)| known).ok()
+fn find(effects: &[Effect], name: &str) -> Option<usize> {
+    effects.iter().position(|effect| effect.name == name)
 }
 
 /// Fills the air with what the weather brings.
 pub fn show_weather(renderer: &mut Renderer, config: &Config) {
-    if let Some(snow) = find("snow") {
+    if let Some(snow) = find(renderer.effects(), "snow") {
         renderer.set_air(snow, config.snow);
     }
 }
@@ -37,9 +37,9 @@ const BROKEN: [Voxel; 4] = [
     materials::CRYSTAL,
 ];
 
-/// How something on the testing ground is shown.
+/// How the source of an effect moves, when it is only shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Act {
+pub enum Act {
     /// Stands still.
     Rest,
     /// Is swung like a sword, for what leaves something behind where it moves.
@@ -48,10 +48,14 @@ enum Act {
     Burst,
     /// Faces the viewer, for a ring with something in it.
     Face,
+    Circle,
+    /// Falls from above.
+    Drop,
 }
 
 impl Act {
-    fn of(effect: &Effect) -> Self {
+    /// The one that suits an effect.
+    pub fn of(effect: &Effect) -> Self {
         let any = |has: fn(&brick_particles::Numbers) -> bool| {
             effect.layers.iter().any(|layer| has(&layer.numbers))
         };
@@ -59,12 +63,53 @@ impl Act {
             Self::Swing
         } else if !any(|n| n.per_second > 0.0) {
             Self::Burst
-        } else if effect.name == "portal" {
+        } else if effect.name.starts_with("portal") {
             Self::Face
         } else {
             Self::Rest
         }
     }
+
+    /// Where the source is after some time, and which way it points. `stand` is what it is shown on, in
+    /// meters.
+    pub fn place(self, [x, y, z]: [f64; 3], seconds: f32, bursts: u32, scale: Scale) -> Place {
+        let ([dx, dy, dz], axis) = match self {
+            Self::Rest => ([0.0, 0.05, 0.0], [0.0, 1.0, 0.0]),
+            Self::Burst => ([0.0, 0.2, 0.0], [0.0, 1.0, 0.0]),
+            Self::Face => ([0.0, 0.65, 0.0], [0.0, 0.0, 1.0]),
+            Self::Swing => {
+                // Waits on one side, comes down fast, and waits on the other.
+                let turn = (seconds / SWING).rem_euclid(2.0);
+                let across = smoothstep(0.55, 0.85, turn) - smoothstep(1.55, 1.85, turn);
+                let (sin, cos) = (1.25 - 2.5 * across).sin_cos();
+                let axis = [sin, cos, 0.35];
+                let [ax, ay, az] = axis.map(|a| a * BLADE);
+                ([ax, HAND + ay, az], axis)
+            }
+            Self::Circle => {
+                let (sin, cos) = (seconds * 2.6).sin_cos();
+                ([0.55 * cos, 0.35, 0.55 * sin], [0.0, 1.0, 0.0])
+            }
+            Self::Drop => {
+                let fallen = seconds.rem_euclid(1.6).min(0.6) / 0.6;
+                let height = 0.05 + 1.5 * (1.0 - fallen * fallen);
+                ([0.0, height, 0.0], [0.0, 1.0, 0.0])
+            }
+        };
+        let at = [x + f64::from(dx), y + f64::from(dy), z + f64::from(dz)];
+        Place {
+            at: at.map(|c| c / f64::from(scale.meters())),
+            axis,
+            material: BROKEN[bursts as usize % BROKEN.len()],
+            ..Place::default()
+        }
+    }
+}
+
+/// The middle of the top of the stand in the middle of the testing ground, in meters.
+pub fn middle_stand() -> [f32; 3] {
+    let stands = stage::stands();
+    stands[stands.len() / 2]
 }
 
 struct Exhibit {
@@ -85,8 +130,8 @@ pub struct Show {
 }
 
 impl Show {
-    pub fn new(only: Option<String>) -> Result<Self, String> {
-        if let Some(name) = only.as_ref().filter(|name| find(name).is_none()) {
+    pub fn new(only: Option<String>, effects: &[Effect]) -> Result<Self, String> {
+        if let Some(name) = only.as_ref().filter(|name| find(effects, name).is_none()) {
             return Err(format!("there is no effect `{name}`"));
         }
         Ok(Self {
@@ -135,7 +180,10 @@ impl Show {
             None => self.set_up(renderer.effects()),
         };
         for (i, exhibit) in exhibits.iter_mut().enumerate() {
-            let place = exhibit.place(self.seconds, scale);
+            let stand = exhibit.stand.map(f64::from);
+            let place = exhibit
+                .act
+                .place(stand, self.seconds, exhibit.bursts, scale);
             if exhibit.act == Act::Burst {
                 // Not all at the same time.
                 let turns = (self.seconds + i as f32 * 0.6) / PAUSE + 0.8;
@@ -153,36 +201,6 @@ impl Show {
     }
 }
 
-impl Exhibit {
-    fn place(&self, seconds: f32, scale: Scale) -> Place {
-        let [x, y, z] = self.stand;
-        let (at, axis) = match self.act {
-            Act::Rest => ([x, y + 0.05, z], [0.0, 1.0, 0.0]),
-            Act::Burst => ([x, y + 0.2, z], [0.0, 1.0, 0.0]),
-            Act::Face => ([x, y + 0.65, z], [0.0, 0.0, 1.0]),
-            Act::Swing => {
-                // Waits on one side, comes down fast, and waits on the other.
-                let turn = (seconds / SWING).rem_euclid(2.0);
-                let across = smoothstep(0.55, 0.85, turn) - smoothstep(1.55, 1.85, turn);
-                let (sin, cos) = (1.25 - 2.5 * across).sin_cos();
-                let axis = [sin, cos, 0.35];
-                let middle = [
-                    x + axis[0] * BLADE,
-                    y + HAND + axis[1] * BLADE,
-                    z + axis[2] * BLADE,
-                ];
-                (middle, axis)
-            }
-        };
-        Place {
-            at: at.map(|c| f64::from(c / scale.meters())),
-            axis,
-            material: BROKEN[self.bursts as usize % BROKEN.len()],
-            ..Place::default()
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -196,6 +214,7 @@ mod tests {
             .map(|(name, text)| Effect::parse(name, text).unwrap_or_else(|e| panic!("{name}: {e}")))
             .collect();
         assert!(tables(&effects, &parse_materials(DEFAULT_MATERIALS).unwrap()).is_ok());
+        let find = |name| find(&effects, name);
         assert!(find("snow").is_some());
         assert!(find("nonsense").is_none());
         // Every one of them has a stand.

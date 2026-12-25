@@ -515,6 +515,26 @@ impl Renderer {
         self.particles.stop(source);
     }
 
+    /// Lets time pass slower for particles alone. 0 stops them.
+    pub fn set_particle_pace(&mut self, pace: f32) {
+        self.particles.pace = pace;
+    }
+
+    /// Removes all particles that started at a source, and the sources.
+    pub fn clear_particles(&mut self) {
+        self.particles.clear();
+    }
+
+    /// How many particles from sources there are, with some that may already be gone.
+    pub fn particle_count(&self) -> usize {
+        self.particles.stored_count()
+    }
+
+    /// How many particles are in the air.
+    pub fn air_count(&self, config: &Config) -> usize {
+        self.particles.air_count(config)
+    }
+
     /// Lets the wind blow for some seconds, and particles fly.
     pub fn blow(&mut self, seconds: f32, config: &Config) {
         self.pace += (seconds - self.pace) * 0.1;

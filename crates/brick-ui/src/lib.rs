@@ -9,7 +9,7 @@
 //! ui.begin(input, scale, seconds);
 //! ui.panel("Settings", "Esc: back", area, |ui| {
 //!     let range = (0.0, 1.0);
-//!     let slider = Slider { label: "Volume", text: "50 %", range, step: 0.1, default: 0.8 };
+//!     let slider = Slider { label: "Volume", text: "50 %", range, step: 0.1, default: 0.8, bend: 1.0 };
 //!     ui.slider(&slider, &mut volume);
 //! });
 //! ui.render(&mut commands, &target);

@@ -1,5 +1,6 @@
 mod args;
 mod assets;
+mod editor;
 mod effects;
 mod flight;
 mod guide;
@@ -30,6 +31,7 @@ use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction}
 use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
 use brick_world::{Material, Scale};
+use editor::Editor;
 use effects::Show;
 use flight::{Pace, Report};
 use guide::Guide;
@@ -247,7 +249,7 @@ fn render_to_file(
 
     let queue = device.new_queue();
     let output = device.new_readable_texture(args.size.0, args.size.1);
-    let mut ui = if args.menu || args.screen.is_some() {
+    let mut ui = if args.menu || args.editor || args.screen.is_some() {
         let mut ui = Ui::new(device, icons::images())?;
         Places::new(&mut ui, terrain, materials).show(&mut ui, terrain, &camera);
         Some(ui)
@@ -262,7 +264,15 @@ fn render_to_file(
         guide.update(terrain, &camera, &mut points, 0.0);
         renderer.set_beacon(beacon(guide, terrain, &points));
     }
-    let mut show = Show::new(args.effect.clone())?;
+    let mut show = Show::new(args.effect.clone(), renderer.effects())?;
+    let mut editor = args.editor.then(|| {
+        let mut editor = Editor::new(renderer.effects().to_vec());
+        if let Some(name) = &args.effect {
+            editor.choose(name);
+        }
+        editor.open(editor::place_for(&camera, terrain), &camera, config);
+        editor
+    });
     let mut stats = Stats::default();
     let mut menu = Menu::default();
     menu.page = args.menu_page;
@@ -308,10 +318,14 @@ fn render_to_file(
         let mood = mood_at(terrain, &camera, config);
         renderer.blow(1.0 / rate, config);
         effects::show_weather(renderer, config);
-        if terrain.settings().stage {
+        let mut view = camera;
+        if let Some(editor) = &mut editor {
+            editor.play(renderer, (config, scale), 1.0 / rate);
+            view = editor.camera(camera.fov, scale);
+        } else if terrain.settings().stage {
             show.update(renderer, (config, scale), 1.0 / rate);
         }
-        let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
+        let unused = renderer.draw(&mut commands, (config, &mood), lighting, &view, &output);
         streamer.release(unused);
         if let Some(holes) = renderer.holes() {
             report.add(frame as usize - 4, holes);
@@ -338,6 +352,11 @@ fn render_to_file(
             }
             match &args.screen {
                 Some(_) if sounds.is_some() => {}
+                None if editor.is_some() => {
+                    if let Some(editor) = &mut editor {
+                        editor.show(ui, &mut config.clone(), materials, renderer, size);
+                    }
+                }
                 Some(_) if guide.is_some() => {
                     if let Some(guide) = &guide {
                         guide.show(ui, terrain, &camera, &points, size);
@@ -597,6 +616,7 @@ struct Session {
     guide: Guide,
     /// What happens on the testing ground.
     show: Show,
+    editor: Editor,
     /// `None` when the game runs by itself, as for measurements.
     sounds: Option<Sounds>,
     /// Seconds that the keys will still be explained for.
@@ -618,6 +638,7 @@ impl Session {
         let places = Places::new(&mut ui, &terrain, &materials);
         let mut map = MapScreen::new(device)?;
         map.set_materials(&materials);
+        let editor = Editor::new(assets.effects());
         Ok(Self {
             queue: device.new_queue(),
             window: Window::open("Brickstorm", width, height, surface.layer()),
@@ -660,6 +681,7 @@ impl Session {
             waypoints: Waypoints::load(config.seed as u32),
             guide: Guide::default(),
             show: Show::default(),
+            editor,
             sounds: None,
             hint_left: HINT_SECONDS,
             config,
@@ -668,7 +690,7 @@ impl Session {
     }
 
     fn run(mut self, args: &Args) -> Result<(), String> {
-        self.show = Show::new(args.effect.clone())?;
+        self.show = Show::new(args.effect.clone(), self.renderer.effects())?;
         // Options that place or move the camera are about the view.
         if args.camera.is_none() && args.fly == 0.0 && args.walk == 0.0 {
             self.player = Some(self.new_player());
@@ -687,6 +709,12 @@ impl Session {
         }
         if args.gpu_steps {
             trace::measure_gpu_steps(true);
+        }
+        if args.editor {
+            if let Some(name) = &args.effect {
+                self.editor.choose(name);
+            }
+            self.open_editor();
         }
         let mut running = Running {
             session: &mut self,
@@ -880,7 +908,11 @@ impl Session {
 
     /// Whether keys are letters of a name.
     fn is_typing(&self) -> bool {
-        self.screen == Screen::Map && self.map.is_naming()
+        match self.screen {
+            Screen::Map => self.map.is_naming(),
+            Screen::Editor => self.editor.is_typing(),
+            _ => false,
+        }
     }
 
     fn handle_keys(&mut self) {
@@ -919,6 +951,11 @@ impl Session {
                 Screen::Map => {
                     if !self.map.step_back() {
                         self.go_to_screen(Screen::Game);
+                    }
+                }
+                Screen::Editor => {
+                    if !self.editor.step_back() {
+                        self.close_editor();
                     }
                 }
                 Screen::Settings { .. } => self.close_settings(),
@@ -965,6 +1002,20 @@ impl Session {
     }
 
     /// Makes a waypoint where the player is.
+    fn open_editor(&mut self) {
+        // Only the effect that is being changed is shown.
+        self.show.restart();
+        let origin = editor::place_for(&self.camera, &self.terrain);
+        self.editor.open(origin, &self.camera, &self.config);
+        self.go_to_screen(Screen::Editor);
+    }
+
+    fn close_editor(&mut self) {
+        let camera = self.editor.close(&mut self.renderer, &mut self.config);
+        self.camera = camera.unwrap_or(self.camera);
+        self.go_to_screen(Screen::Game);
+    }
+
     fn mark_here(&mut self) {
         let at = self.around().player();
         let point = waypoints::suggest(&self.terrain, at, self.waypoints.all());
@@ -1045,6 +1096,10 @@ impl Session {
 
     /// What to show the world from: the eyes, which may lag behind the camera.
     fn view(&self) -> Camera {
+        if self.screen == Screen::Editor {
+            let scale = self.terrain.settings().scale;
+            return self.editor.camera(self.camera.fov, scale);
+        }
         self.view_looking(self.look)
     }
 
@@ -1090,8 +1145,8 @@ impl Session {
                 scroll: input.scroll as f32,
                 move_focus: pressed(key::DOWN, key::UP),
                 change: pressed(key::RIGHT, key::LEFT) + self.arrow_repeat.advance(input, seconds),
-                reset: input.pressed(key::R),
-                activate: input.pressed(key::RETURN),
+                reset: input.pressed(key::R) && !self.is_typing(),
+                activate: input.pressed(key::RETURN) && !self.is_typing(),
             }
         } else {
             brick_ui::Input::default()
@@ -1150,6 +1205,20 @@ impl Session {
             self.choose(choice)?;
         }
         self.surface.set_vsync(self.config.vsync > 0.0);
+        if self.screen == Screen::Editor {
+            self.editor.update(&self.input, cursor);
+            let request = self.editor.show(
+                &mut self.ui,
+                &mut self.config,
+                &self.materials,
+                &self.renderer,
+                size,
+            );
+            if request == Some(editor::Request::Save) {
+                let result = self.assets.save_effect(self.editor.effect());
+                self.editor.saved(result);
+            }
+        }
         if self.screen != Screen::Game || self.loading.is_some() {
             return Ok(());
         }
@@ -1235,6 +1304,7 @@ impl Session {
                 Some(Action::NewWorld) => {
                     self.new_world()?;
                 }
+                Some(Action::OpenEditor) => self.open_editor(),
                 Some(Action::ResetSettings) => self.reset_settings(),
                 Some(Action::ApplyPreset(i)) => {
                     let mut presets = self.presets.iter().chain(&self.own_presets);
@@ -1400,10 +1470,14 @@ impl Session {
             self.places = Places::new(&mut self.ui, &self.terrain, &materials);
             self.materials = materials;
         }
-        if let Some(effects) = changes.effects
-            && let Err(e) = self.renderer.set_effects(effects)
-        {
-            error!("particles were not applied: {e}");
+        if let Some(effects) = changes.effects {
+            let effects = self.editor.take_files(effects);
+            // What runs belongs to the effects from before.
+            self.renderer.clear_particles();
+            self.show.restart();
+            if let Err(e) = self.renderer.set_effects(effects) {
+                error!("particles were not applied: {e}");
+            }
         }
         if let Some(presets) = changes.presets {
             self.presets = presets;
@@ -1560,8 +1634,12 @@ impl Session {
         if !matches!(self.screen, Screen::Pause | Screen::Map) {
             self.renderer.blow(seconds, &self.config);
             let settings = self.terrain.settings();
-            if settings.stage && !self.is_filling() {
-                let view = (&self.config, settings.scale);
+            let view = (&self.config, settings.scale);
+            if self.is_filling() {
+                // Sources would only be forgotten again.
+            } else if self.screen == Screen::Editor {
+                self.editor.play(&mut self.renderer, view, seconds);
+            } else if settings.stage {
                 self.show.update(&mut self.renderer, view, seconds);
             }
         }

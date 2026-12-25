@@ -10,6 +10,7 @@ use brick_particles::Effect;
 use brick_trees::{DEFAULT_TREES, Kind, parse_trees};
 use brick_world::{DEFAULT_MATERIALS, Material, parse_materials};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,7 +23,6 @@ pub struct Assets {
     /// What `biomes.cfg` can choose from.
     kinds: Vec<Kind>,
     presets: File,
-    /// In the order of [`effects::FILES`].
     effects: Vec<(File, Effect)>,
     next_poll: Instant,
 }
@@ -81,6 +81,66 @@ impl File {
     }
 }
 
+/// All effects that came with the game, and those that were made since then.
+fn load_effects() -> Vec<(File, Effect)> {
+    let mut effects: Vec<_> = effects::FILES
+        .iter()
+        .map(|(name, text)| {
+            let mut file = File::new(&effect_path(name), text);
+            let effect = file.load(|text| Effect::parse(name, text));
+            (file, effect)
+        })
+        .collect();
+    let folder = File::new(&effect_path("any"), "");
+    let folder = folder
+        .path
+        .parent()
+        .and_then(|path| fs::read_dir(path).ok());
+    let mut names: Vec<_> = folder
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let is_effect = path.extension().is_some_and(|end| end == "cfg");
+            is_effect.then(|| Some(path.file_stem()?.to_str()?.to_string()))?
+        })
+        .filter(|name| !effects::FILES.iter().any(|(known, _)| known == name))
+        .collect();
+    names.sort();
+    for name in names {
+        let mut file = File::new(&effect_path(&name), "");
+        if let Some(effect) = file.poll(|text| Effect::parse(&name, text)) {
+            effects.push((file, effect));
+        }
+    }
+    effects
+}
+
+fn effect_path(name: &str) -> String {
+    format!("particles/{name}.cfg")
+}
+
+fn write_effect(path: &Path, effect: &Effect) -> Result<(), String> {
+    let old = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
+        // Whatever is in there must not be lost.
+        Err(e) => return Err(e.to_string()),
+    };
+    let text = format!("{}{}", head(&old), effect.write());
+    fs::write(path, text).map_err(|e| e.to_string())
+}
+
+/// The comments at the start of a file, before anything else.
+fn head(text: &str) -> &str {
+    let end = text
+        .lines()
+        .take_while(|line| line.starts_with('#') || line.trim().is_empty())
+        .map(|line| line.len() + 1)
+        .sum::<usize>();
+    text.get(..end).unwrap_or(text)
+}
+
 /// Also reports icons that do not exist, of which `brick-gen` knows nothing.
 fn read_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
     let biomes = parse_biomes(text, trees)?;
@@ -97,18 +157,13 @@ fn read_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
 impl Assets {
     /// Reads all files. Those that are missing or have mistakes are replaced by the included ones.
     pub fn load() -> (Self, Vec<Material>, Nature) {
-        let load_effect = |&(name, text): &(&str, &'static str)| {
-            let mut file = File::new(&format!("particles/{name}.cfg"), text);
-            let effect = file.load(|text| Effect::parse(name, text));
-            (file, effect)
-        };
         let mut assets = Self {
             materials: File::new("materials.cfg", DEFAULT_MATERIALS),
             biomes: File::new("biomes.cfg", DEFAULT_BIOMES),
             trees: File::new("trees.cfg", DEFAULT_TREES),
             kinds: Vec::new(),
             presets: File::new("presets.cfg", presets::INCLUDED),
-            effects: effects::FILES.iter().map(load_effect).collect(),
+            effects: load_effects(),
             next_poll: Instant::now(),
         };
         let materials = assets.materials.load(parse_materials);
@@ -133,6 +188,23 @@ impl Assets {
             .iter()
             .map(|(_, effect)| effect.clone())
             .collect()
+    }
+
+    /// Writes an effect into its file. Comments at the start of it stay.
+    pub fn save_effect(&mut self, effect: &Effect) -> Result<(), String> {
+        let known = self.effects.iter().position(|(_, e)| e.name == effect.name);
+        let place = known.unwrap_or_else(|| {
+            let file = File::new(&effect_path(&effect.name), "");
+            self.effects.push((file, effect.clone()));
+            self.effects.len() - 1
+        });
+        let (file, kept) = &mut self.effects[place];
+        write_effect(&file.path, effect)?;
+        // There is nothing new in it.
+        file.seen = fs::metadata(&file.path).and_then(|m| m.modified()).ok();
+        *kept = effect.clone();
+        info!("saved {}", file.path.display());
+        Ok(())
     }
 
     /// Looks for changes, but not more often than needed.
@@ -171,5 +243,39 @@ impl Assets {
             info!("particles reloaded");
         }
         changes
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saved_effects_can_be_read_and_keep_their_comments() {
+        let path = std::env::temp_dir().join(format!("brick-effect-{}.cfg", std::process::id()));
+        for (name, text) in effects::FILES {
+            let mut effect = Effect::parse(name, text).unwrap();
+            fs::write(&path, text).unwrap();
+            effect.layers[0].numbers.glow = 7.5;
+            write_effect(&path, &effect).unwrap();
+            let written = fs::read_to_string(&path).unwrap();
+            assert_eq!(Effect::parse(name, &written), Ok(effect), "{name}");
+            assert!(written.starts_with(head(text)), "{name}");
+        }
+        fs::remove_file(&path).unwrap();
+        // One that is new, and one that cannot be written.
+        let effect = Effect::parse("a", "[a]\ncolor = snow").unwrap();
+        write_effect(&path, &effect).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[a]\ncolor = snow\n");
+        fs::remove_file(&path).unwrap();
+        assert!(write_effect(&path.join("nowhere"), &effect).is_err());
+    }
+
+    #[test]
+    fn comments_at_the_start_of_a_file_are_found() {
+        assert_eq!(head("# a\n# b\n\n[c]\n# d\n"), "# a\n# b\n\n");
+        assert_eq!(head("[c]\n"), "");
+        assert_eq!(head("# only"), "# only");
+        assert_eq!(head(""), "");
     }
 }

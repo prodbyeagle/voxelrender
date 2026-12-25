@@ -65,14 +65,38 @@ pub fn parse_color(text: &str) -> Result<[f32; 3], String> {
     let digits = text.strip_prefix('#').filter(|d| d.len() == 6);
     let number = digits.and_then(|d| u32::from_str_radix(d, 16).ok());
     let number = number.ok_or_else(|| format!("`{text}` is not a color like #ff8040"))?;
-    Ok([16, 8, 0].map(|shift| {
-        let c = (number >> shift & 0xFF) as f32 / 255.0;
+    Ok(from_screen(
+        [16, 8, 0].map(|shift| (number >> shift & 0xFF) as f32 / 255.0),
+    ))
+}
+
+/// Writes a linear color as [`parse_color`] reads it.
+pub fn write_color(color: [f32; 3]) -> String {
+    let [r, g, b] = to_screen(color).map(|c| (c * 255.0).round() as u8);
+    format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// A linear color as screens expect it (sRGB), from 0 to 1.
+pub fn to_screen(color: [f32; 3]) -> [f32; 3] {
+    color.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.003_130_8 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        }
+    })
+}
+
+/// The opposite of [`to_screen`].
+pub fn from_screen(color: [f32; 3]) -> [f32; 3] {
+    color.map(|c| {
         if c <= 0.04045 {
             c / 12.92
         } else {
             ((c + 0.055) / 1.055).powf(2.4)
         }
-    }))
+    })
 }
 
 #[cfg(test)]
@@ -83,6 +107,9 @@ mod tests {
     fn colors_are_read_and_made_linear() {
         assert_eq!(parse_color("#ff0000"), Ok([1.0, 0.0, 0.0]));
         assert!((parse_color("#808080").unwrap()[0] - 0.2159).abs() < 1e-3);
+        for text in ["#ff8040", "#000000", "#0a0b0c", "#fefdfc", "#7f8081"] {
+            assert_eq!(write_color(parse_color(text).unwrap()), text);
+        }
         for bad in ["ff0000", "#ff00", "#gg0000", ""] {
             assert!(parse_color(bad).is_err(), "{bad}");
         }

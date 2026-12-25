@@ -16,6 +16,8 @@ pub enum Screen {
     },
     /// See `map`.
     Map,
+    /// See `editor`.
+    Editor,
     Game,
 }
 
@@ -167,7 +169,7 @@ pub fn show(
     place: &str,
 ) -> Option<Choice> {
     match screen {
-        Screen::Game | Screen::Map => None,
+        Screen::Game | Screen::Map | Screen::Editor => None,
         Screen::Title => {
             let bottom = logo(ui, size.0 * 0.5, size.1 * 0.17);
             signpost(

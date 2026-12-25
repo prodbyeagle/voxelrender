@@ -1,6 +1,6 @@
 # Particles: a million small cubes
 
-*As of 2026-12-25. Steps 1 and 2 are built: effects as files, everything in the air, everything that starts at a source, and a testing ground. The rest is a plan. `assets/particles/README.md` explains all keys, in German. Section 3 has numbers of the game and of the prototype before it.*
+*As of 2026-12-25. Steps 1 to 3 are built: effects as files, everything in the air, everything that starts at a source, a testing ground, and the editor. The rest is a plan. `assets/particles/README.md` explains all keys, in German. Section 3 has numbers of the game and of the prototype before it.*
 
 **In short:** a system for everything that is small and moves, from rain to a burning sword. An effect is a file made of building blocks, not code, and an editor in the game makes such files with a live view in the world. Particles are cubes made of the same materials as the world, on the grid of 1.25 cm that plants have. A crate of its own, `brick-particles`, says what they are and how they move. The GPU does everything else, without triangles: a compute shader writes them straight into an image. What fills the air has no memory at all, as the place of every particle follows from its number and the time. Everything else is stored and collides with the world.
 
@@ -227,36 +227,22 @@ particles.set_air(snow, 0.6);             // weather and biomes
 
 ## 7. The editor
 
-A screen of its own in the game, opened from the debug menu. The world keeps running behind it, as an effect only looks right in its place, with real light, wind and ground.
-
-```
-┌ Effekte ─────┐                              ┌ sparks ─────────────┐
-│ burning_sword│                              │ Woher   Linie 0,6 m │
-│ campfire     │        the world, with       │ Wann    60 je Meter │
-│ rain         │        the effect in it      │ Tempo   ━━●━━━━━━━  │
-│ + Neu        │                              │ Größe   ▇▇▆▅▄▃▂▁    │
-├ Ebenen ──────┤                              │ Farbe   ■■■■■■■■    │
-│ ◉ flames     │                              │ Leuchten▇▆▅▃▂▁      │
-│ ◉ sparks     │                              │ ...                 │
-│ ○ ash        │   ▶ ⟳  Zeitlupe  Bewegung    │ 412 Partikel 0,02 ms│
-└──────────────┘                              └─────────────────────┘
-```
+A screen of its own in the game, `--editor` or the button "Partikel-Editor" in the debug menu. The world goes on behind it, as an effect only looks right in its place, with real light, wind and ground. On the testing ground, the effect is on the stand in the middle, and elsewhere in front of the player.
 
 - **Everything shows at once.** No button to apply.
-- **The source moves on request:** it stands still, goes in a circle, swings like a sword, runs or falls. So the burning sword can be finished long before there is a sword.
-- **Curves are eight bars** that are drawn with the mouse, and colors eight fields. That fits the style, and is quicker than curves with handles.
-- Play once, repeat, pause, slow motion down to a tenth. Only the effect slows down, not the world.
-- Day and night, wind, and another ground at the push of a button, as glow and dust look different in each.
-- Layers can be added, copied, deleted, hidden, and shown alone.
-- **Nobody starts from nothing:** every effect can be copied, and "Würfeln" changes the numbers of a layer a little, for ideas.
-- Undo, and a mark on effects that are not saved.
-- **It says what it costs:** how many particles live, whether they are stored, and the GPU time.
+- **On the left:** all effects and the layers of the chosen one, which can be made, copied, deleted, hidden, and shown alone. Then how it is shown: the source stands still, is swung like a sword, goes in a circle or falls, everything goes on or starts again, in slow motion down to a twentieth, and at any time of day and wind. Only the effect slows down, not the world.
+- **On the right:** every number of the layer, by what it is about. What only matters in the air or at a source shows up only there. Size and glow over a life are eight bars that are drawn with the mouse. Colors are up to eight fields, each changed by hue, saturation and brightness, or taken from the materials of the world.
+- **The camera** turns around the effect with the mouse next to the panels, and the wheel moves it closer.
+- **Undo** goes back up to 100 changes, one for each drag. "Würfeln" changes all numbers of a layer by up to 30 %, for ideas.
+- **It says what it costs:** how many particles there are, whether they are stored, and the GPU time for working them out.
 
-It writes `assets/particles/NAME.cfg`, one file for each effect, and picks up changes that are made by hand. Files made by hand and by the editor are the same. Comments at the top of a file stay, others are lost when the editor saves, and it says so before.
+It writes `assets/particles/NAME.cfg`, one file for each effect, and picks up changes that are made by hand, unless there are changes in the editor, too. Comments at the top of a file stay, others are lost. Effects are not deleted there, only their files are.
 
 **It is a tool for making the game,** like the debug menu, not a part of it for players.
 
-What `brick-ui` has: sliders, choices, switches, tabs, text fields, lists, pictures and buttons. **What is missing** and useful elsewhere, too: bars to draw on, and choosing a color.
+All of it comes from the table of numbers in `layer.rs`. A new number shows up at the end of the panel by itself, and a test asks for a better place.
+
+`brick-ui` got four things for it that are useful elsewhere, too: bars to draw on, fields of color, sliders with more room for small numbers, and panels that scroll on their own.
 
 ## 8. Where the code goes
 
@@ -327,9 +313,9 @@ Stored particles with all blocks of section 4, `burst`, `start`, `move_to` and `
 - **Tests read particles back from the GPU.** They found two ways through walls: places were rounded when stored, which put some that were right in front of a wall into it, and `material_at` took the air in some bricks for something solid.
 - **Fire was yellow at night,** as eyes that are used to the dark let in 4.5 times as much light. What glows is now dimmed by that much.
 
-### Step 3: the editor
+### Step 3: the editor: done
 
-As in section 7. Then a dozen effects made with it, among them those of the table in section 4. Whatever cannot be made that way shows which block is missing, while adding one is still cheap.
+As in section 7. Still to do with it: more of the effects of the table in section 4. Whatever cannot be made that way shows which block is missing, while adding one is still cheap.
 
 ### Step 4: snow and rain
 

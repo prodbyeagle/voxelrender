@@ -93,6 +93,7 @@ fn play(inputs: &[Input]) -> Values {
                 range: (0.0, 10.0),
                 step: 0.5,
                 default: 2.0,
+                bend: 1.0,
             };
             ui.slider(&slider, &mut values.volume);
             ui.switch("Sound", &mut values.sound, true);
@@ -659,4 +660,129 @@ fn plants_stand_on_panels() {
         share: 0.1,
     };
     assert!(lit_above(&[plant]) > 50);
+}
+
+#[test]
+fn bars_are_drawn_in_one_go() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut values = [1.0; 8];
+    // The bars start at 42 % of the 364 points between the paddings, and fill a row of 66 points.
+    let bar = |i: f32| 18.0 + 0.42 * 364.0 + 3.0 + (0.58 * 364.0 - 6.0) / 8.0 * (i + 0.5);
+    let mut show = |cursor, pressed, reset_pressed| {
+        let input = Input {
+            cursor,
+            pressed,
+            reset_pressed,
+            ..Input::default()
+        };
+        ui.begin(input, 1.0, 0.01);
+        ui.panel("Title", "", AREA, |ui| {
+            ui.bars("Size", &mut values, 2.0, 1.0)
+        });
+        values
+    };
+    let (middle, bottom) = (58.0 + 33.0, 58.0 + 64.0);
+    show([bar(1.0), middle], false, false);
+    assert_eq!(show([bar(1.0), bottom], true, false)[..3], [1.0, 0.0, 1.0]);
+    // A quick stroke leaves out none on the way.
+    let drawn = show([bar(5.0), middle], true, false);
+    assert_eq!(drawn, [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(show([bar(7.0), 0.0], true, false)[5..], [2.0, 2.0, 2.0]);
+    show([bar(0.0), middle], false, false);
+    assert_eq!(show([bar(0.0), middle], false, true), [1.0; 8]);
+}
+
+#[test]
+fn bent_sliders_reach_small_and_large_numbers() {
+    let _pool = AutoreleasePool::new();
+    let slide = |share: f32, change: i32, start: f32| {
+        let mut ui = new_ui();
+        let mut value = start;
+        let away = Input::default();
+        let cursor = [170.88 + 134.68 * share, FIRST_ROW];
+        let inputs = if change == 0 {
+            [
+                away,
+                Input { cursor, ..away },
+                Input {
+                    cursor,
+                    pressed: true,
+                    ..away
+                },
+            ]
+        } else {
+            [
+                away,
+                Input {
+                    move_focus: 1,
+                    ..away
+                },
+                Input { change, ..away },
+            ]
+        };
+        for input in inputs {
+            ui.begin(input, 1.0, 0.01);
+            ui.panel("Title", "", AREA, |ui| {
+                let slider = Slider {
+                    label: "Many",
+                    text: "",
+                    range: (0.0, 100_000.0),
+                    step: 1.0,
+                    default: 0.0,
+                    bend: 5.0,
+                };
+                ui.slider(&slider, &mut value);
+            });
+        }
+        value
+    };
+    assert_eq!(slide(1.0, 0, 0.0), 100_000.0);
+    assert_eq!(slide(0.5, 0, 0.0), 3100.0);
+    assert_eq!(slide(0.12, 0, 0.0), 2.0);
+    assert_eq!((slide(0.0, 1, 3100.0), slide(0.0, -1, 7.0)), (3200.0, 6.0));
+}
+
+#[test]
+fn panels_scroll_on_their_own() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut tops = [0.0; 2];
+    for (x, scroll) in [(100.0, 0.0), (100.0, -80.0), (100.0, 0.0), (500.0, 0.0)] {
+        let input = Input {
+            cursor: [x, 200.0],
+            scroll,
+            ..Input::default()
+        };
+        ui.begin(input, 1.0, 10.0);
+        for (i, top) in tops.iter_mut().enumerate() {
+            let area = Rect::new(420.0 * i as f32, 0.0, 400.0, 400.0);
+            ui.panel("Title", "", area, |ui| {
+                *top = ui.reserve(10.0).y;
+                ui.space(1000.0);
+            });
+        }
+    }
+    assert_eq!(tops, [58.0 - 80.0, 58.0]);
+}
+
+#[test]
+fn swatches_report_which_one_was_clicked() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let colors = [[1.0, 0.0, 0.0, 1.0]; 10];
+    let mut clicked = None;
+    for pressed in [false, true] {
+        let input = Input {
+            // The second one of the second row.
+            cursor: [18.0 + 364.0 / 4.0 * 1.5, 58.0 + 3.0 + 45.0],
+            pressed,
+            ..Input::default()
+        };
+        ui.begin(input, 1.0, 0.01);
+        ui.panel("Title", "", AREA, |ui| {
+            clicked = ui.swatches(&colors, 4, None);
+        });
+    }
+    assert_eq!(clicked, Some(5));
 }
