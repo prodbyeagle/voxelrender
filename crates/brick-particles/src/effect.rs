@@ -53,7 +53,10 @@ impl Effect {
         if layers.is_empty() {
             return Err("there are no layers".into());
         }
-        let bare = |layer: &&Layer| layer.is_air() && layer.colors.is_empty();
+        // What is above them has a color, too.
+        let bare = |layer: &&Layer| {
+            layer.is_air() && layer.colors.is_empty() && layer.numbers.within != 2.0
+        };
         if let Some(layer) = layers.iter().find(bare) {
             return Err(format!(
                 "[{}] has no color, and no source to take it from",
@@ -104,6 +107,9 @@ pub struct LayerView {
     pub first_color: u32,
     pub colors: u32,
     fades: u32,
+    /// Whether it lives again and again, in the air.
+    changes: u32,
+    spare: [u32; 3],
     /// The layer that comes after it, or [`MOST_LAYERS`].
     then: u32,
 }
@@ -135,6 +141,8 @@ pub fn tables(
                 first_color: paints.len() as u32,
                 colors: layer.colors.len() as u32,
                 fades: u32::from(layer.fades),
+                changes: u32::from(layer.changes()),
+                spare: [0; 3],
                 then: layer.then.map_or(MOST_LAYERS, |then| before + then) as u32,
             });
             paints.extend(layer.colors.iter().enumerate().map(|(i, color)| {

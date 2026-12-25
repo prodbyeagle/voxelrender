@@ -37,6 +37,11 @@ const DICE: f32 = 0.3;
 const BLOCKS: &[(&str, For, &[&str])] = &[
     ("Woher", For::Both, &["from"]),
     ("Woher", For::Source, &["reach"]),
+    (
+        "Wo und wann",
+        For::Air,
+        &["within", "over_ground", "by_day", "by_night"],
+    ),
     ("Wie viele", For::Air, &["amount"]),
     (
         "Wie viele",
@@ -52,7 +57,7 @@ const BLOCKS: &[(&str, For, &[&str])] = &[
     ("Unterwegs", For::Source, &["gravity", "drag", "swirl"]),
     ("Unterwegs", For::Both, &["wind"]),
     ("Bei Kontakt", For::Source, &["on_contact", "bounce"]),
-    ("Leben", For::Source, &["life", "life_to"]),
+    ("Leben", For::Both, &["life", "life_to"]),
     ("Aussehen", For::Both, &["width", "width_to", "height"]),
     ("Aussehen", For::Air, &["grow"]),
     (
@@ -812,12 +817,10 @@ impl Editor {
                 control(ui, number, &mut layer.numbers, number.get(&usual));
             }
         }
-        if !is_air {
-            ui.heading("Im Lauf des Lebens");
-            ui.bars("Größe", &mut layer.size.0, 1.5, 1.0);
-            if layer.fades && layer.numbers.glow > 0.0 {
-                ui.bars("Leuchten", &mut layer.shine.0, 1.0, 1.0);
-            }
+        ui.heading("Im Lauf des Lebens");
+        ui.bars("Größe", &mut layer.size.0, 1.5, 1.0);
+        if layer.fades && layer.numbers.glow > 0.0 {
+            ui.bars("Leuchten", &mut layer.shine.0, 1.0, 1.0);
         }
         change_colors(ui, layer, color, world);
         ui.space(12.0);
@@ -848,11 +851,12 @@ fn change_colors(
     world: &[Material],
 ) {
     ui.heading("Farbe");
-    let is_air = layer.is_air();
-    let ways: &[&str] = if is_air {
-        &["Zufällig"]
-    } else {
-        &["Zufällig", "Verlauf", "Der Quelle"]
+    // Without a source, the leaves above can have a color, too.
+    let has_source = !layer.is_air() || layer.numbers.within == 2.0;
+    let ways: &[&str] = match (has_source, layer.is_air()) {
+        (false, _) => &["Zufällig", "Verlauf"],
+        (_, true) => &["Zufällig", "Verlauf", "Des Laubs"],
+        _ => &["Zufällig", "Verlauf", "Der Quelle"],
     };
     let before = if layer.colors.is_empty() {
         2
@@ -860,9 +864,7 @@ fn change_colors(
         usize::from(layer.fades)
     };
     let mut way = before.min(ways.len() - 1);
-    if !is_air {
-        ui.options(ways, &mut way);
-    }
+    ui.options(ways, &mut way);
     if way != before {
         layer.fades = way == 1;
         if way == 2 {
@@ -997,11 +999,8 @@ fn tidy(effect: &mut Effect) {
         if airy[i] || layer.then.is_some_and(|then| airy[then]) {
             layer.then = None;
         }
-        if airy[i] {
-            layer.fades = false;
-            if layer.colors.is_empty() {
-                layer.colors.push(Color::Material(materials::SNOW));
-            }
+        if airy[i] && layer.colors.is_empty() && layer.numbers.within != 2.0 {
+            layer.colors.push(Color::Material(materials::SNOW));
         }
     }
 }

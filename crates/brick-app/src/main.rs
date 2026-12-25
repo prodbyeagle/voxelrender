@@ -32,7 +32,7 @@ use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
 use brick_world::{Material, Scale};
 use editor::Editor;
-use effects::Show;
+use effects::{Show, Wild};
 use flight::{Pace, Report};
 use guide::Guide;
 use input::{Input, key};
@@ -265,6 +265,7 @@ fn render_to_file(
         renderer.set_beacon(beacon(guide, terrain, &points));
     }
     let mut show = Show::new(args.effect.clone(), renderer.effects())?;
+    let mut wild = Wild::default();
     let mut editor = args.editor.then(|| {
         let mut editor = Editor::new(renderer.effects().to_vec());
         if let Some(name) = &args.effect {
@@ -317,7 +318,7 @@ fn render_to_file(
         };
         let mood = mood_at(terrain, &camera, config);
         renderer.blow(1.0 / rate, config);
-        effects::show_weather(renderer, config);
+        wild.update(renderer, (terrain, &camera, config), 1.0 / rate);
         let mut view = camera;
         if let Some(editor) = &mut editor {
             editor.play(renderer, (config, scale), 1.0 / rate);
@@ -616,6 +617,8 @@ struct Session {
     guide: Guide,
     /// What happens on the testing ground.
     show: Show,
+    /// What is in the air.
+    wild: Wild,
     editor: Editor,
     /// `None` when the game runs by itself, as for measurements.
     sounds: Option<Sounds>,
@@ -681,6 +684,7 @@ impl Session {
             waypoints: Waypoints::load(config.seed as u32),
             guide: Guide::default(),
             show: Show::default(),
+            wild: Wild::default(),
             editor,
             sounds: None,
             hint_left: HINT_SECONDS,
@@ -1379,6 +1383,7 @@ impl Session {
         };
         self.look = Look::of(&self.camera);
         self.velocity = Vec3::default();
+        self.wild.forget();
         // Or the world would never load there.
         self.debug.frozen = false;
         self.mood = mood_at(&self.terrain, &self.camera, &self.config);
@@ -1475,6 +1480,7 @@ impl Session {
             // What runs belongs to the effects from before.
             self.renderer.clear_particles();
             self.show.restart();
+            self.wild.forget();
             if let Err(e) = self.renderer.set_effects(effects) {
                 error!("particles were not applied: {e}");
             }
@@ -1643,7 +1649,11 @@ impl Session {
                 self.show.update(&mut self.renderer, view, seconds);
             }
         }
-        effects::show_weather(&mut self.renderer, &self.config);
+        // The editor says what is in the air while it is open.
+        if self.screen != Screen::Editor {
+            let place = (&*self.terrain, &self.camera, &self.config);
+            self.wild.update(&mut self.renderer, place, seconds);
+        }
 
         // Nobody sees the world behind the map, so the GPU has all of its time for that. Nor behind
         // the loading screen.

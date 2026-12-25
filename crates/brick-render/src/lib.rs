@@ -554,7 +554,7 @@ impl Renderer {
         self.cache = Cache::new(&self.device);
         self.sun_fields = self.device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES);
         self.previous = None;
-        self.particles.clear();
+        self.particles.forget_world();
     }
 
     /// Whether [`Renderer::apply`] can take another ring before the next frame is drawn.
@@ -678,7 +678,7 @@ impl Renderer {
         }
         let mut starting = Starting::default();
         if let (true, Some(targets)) = (self.particles.shows(config), &mut self.targets) {
-            starting = self.particles.prepare(camera, self.scale);
+            starting = self.particles.prepare(config, camera, self.scale);
             let bytes = screen.0 * screen.1 * 4;
             targets
                 .dots

@@ -259,7 +259,10 @@ mod tests {
             effect.layers[0].numbers.glow = 7.5;
             write_effect(&path, &effect).unwrap();
             let written = fs::read_to_string(&path).unwrap();
-            assert_eq!(Effect::parse(name, &written), Ok(effect), "{name}");
+            // Numbers are rounded, so that only the second time nothing changes.
+            let read = Effect::parse(name, &written).unwrap();
+            assert_eq!(read.layers.len(), effect.layers.len());
+            assert_eq!(format!("{}{}", head(text), read.write()), written, "{name}");
             assert!(written.starts_with(head(text)), "{name}");
         }
         fs::remove_file(&path).unwrap();

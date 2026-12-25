@@ -6,6 +6,8 @@ Von Hand geht es auch: ändern und speichern, das laufende Spiel übernimmt es s
 
 Ansehen kann man alles auf dem Testgelände: `cargo run --release -- --stage`, oder nur einen Effekt mit `--effect campfire`. Im Spiel: Debug-Menü, Seite „Welt“, „Testgelände“.
 
+Was in der Natur zu sehen ist, steht in `assets/biomes.cfg`: `particles = pollen 0.7, fireflies 0.6` sagt für jedes Biom, welche Effekte in der Luft liegen und wie stark.
+
 Ein Effekt besteht aus Ebenen, jede beginnt mit ihrem Namen in Klammern. Bei vielen Zahlen dürfen zwei stehen, wie `life = 0.3 0.8`. Dann bekommt jedes Teilchen etwas dazwischen.
 
 | Woher und wann | |
@@ -15,6 +17,12 @@ Ein Effekt besteht aus Ebenen, jede beginnt mit ihrem Namen in Klammern. Bei vie
 | `per_second`, `per_meter` | wie viele pro Sekunde, und für jeden Meter, den die Quelle sich bewegt |
 | `at_once` | wie viele auf einmal, wenn es losgeht |
 | `amount` | nur in der Luft: wie viele, 1 = 131.000 in jedem von fünf Kästen um die Kamera |
+
+| Nur in der Luft | |
+|---|---|
+| `within` | wo es sie gibt: `anywhere` (überall), `open` (nur unter freiem Himmel), `leaves` (nur unter Laub, wie fallende Blätter) |
+| `over_ground` | bis zu welcher Höhe über dem Boden, in m. 0 = ohne Grenze |
+| `by_day`, `by_night` | wie viele am Tag und in der Nacht, 0 bis 1 |
 
 | Bewegung | |
 |---|---|
@@ -31,10 +39,10 @@ Ein Effekt besteht aus Ebenen, jede beginnt mit ihrem Namen in Klammern. Bei vie
 
 | Aussehen | |
 |---|---|
-| `life` | wie lange sie leben, in Sekunden |
+| `life` | wie lange sie leben, in Sekunden. In der Luft fangen sie danach von vorn an, wenn sich mit `size` oder `fade` etwas ändert, wie das Blinken von Glühwürmchen |
 | `then` | die Ebene, zu der sie danach werden. Sie muss weiter unten stehen |
 | `width`, `height` | Breite in cm, und wie viel mal so hoch. Kleine sind häufiger als große |
-| `color` | eine oder mehrere Farben, jedes Teilchen hat eine davon. Namen aus `materials.cfg`, Farben wie `#ff8040`, oder `source` für das, woraus die Quelle ist |
+| `color` | eine oder mehrere Farben, jedes Teilchen hat eine davon. Namen aus `materials.cfg`, Farben wie `#ff8040`, oder `source` für das, woraus die Quelle ist. Mit `within = leaves` ist das die Farbe des Laubs darüber |
 | `fade` | statt `color`: Farben, die ein Teilchen nacheinander hat |
 | `size` | bis zu 8 Zahlen: wie groß sie im Lauf ihres Lebens sind, 1 = normal |
 | `glow`, `shine` | wie stark sie leuchten, und bis zu 8 Zahlen dafür, wie sich das zusammen mit `fade` ändert |

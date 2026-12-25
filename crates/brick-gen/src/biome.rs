@@ -79,6 +79,8 @@ pub struct Biome {
     /// What can be heard now and then, by name, and how many times per minute. The game knows the
     /// names.
     pub sounds: Vec<(String, f32)>,
+    /// What is in the air, by name, and how much of it. The game knows the names.
+    pub particles: Vec<(String, f32)>,
     pub mood: Mood,
 }
 
@@ -109,6 +111,7 @@ impl Biome {
             clarity: 1.5,
             water_glow: 0.0,
             sounds: Vec::new(),
+            particles: Vec::new(),
             mood: Mood::default(),
         }
     }
@@ -168,6 +171,9 @@ impl Biome {
             "clarity" => self.clarity = number(0.1, 8.0)?,
             "water_glow" => self.water_glow = number(0.0, 1.0)?,
             "sounds" => self.sounds = list().map(parse_sound).collect::<Result<_, _>>()?,
+            "particles" => {
+                self.particles = list().map(parse_particles).collect::<Result<_, _>>()?;
+            }
             "sky" => self.mood.sky = color()?,
             "horizon" => self.mood.horizon = color()?,
             "light" => self.mood.light = color()?,
@@ -210,6 +216,15 @@ fn parse_sound(text: &str) -> Result<(String, f32), String> {
     let rate = rate.filter(|rate| (0.0..=120.0).contains(rate));
     let rate = rate.ok_or_else(|| format!("`{name}` needs a number per minute, up to 120"))?;
     Ok((name.into(), rate))
+}
+
+/// Reads the name of an effect and how much of it there is, like `pollen 0.5`.
+fn parse_particles(text: &str) -> Result<(String, f32), String> {
+    let (name, amount) = text.split_once(' ').unwrap_or((text, ""));
+    let amount = amount.trim().parse().ok();
+    let amount = amount.filter(|amount| (0.0..=4.0).contains(amount));
+    let amount = amount.ok_or_else(|| format!("`{name}` needs an amount from 0 to 4"))?;
+    Ok((name.into(), amount))
 }
 
 /// Reads the name of a tree and its share, like `oak 0.5`. Without a share, it is 1. No part of the
@@ -298,6 +313,10 @@ mod tests {
             (
                 "[A]\nflora = rose",
                 "line 2: `rose` needs a share from 0 to 1",
+            ),
+            (
+                "[A]\nparticles = pollen 1, snow",
+                "line 2: `snow` needs an amount from 0 to 4",
             ),
             (
                 "[A]\nsounds = owl 2, bird",

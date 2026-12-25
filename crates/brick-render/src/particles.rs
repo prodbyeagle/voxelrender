@@ -3,13 +3,14 @@
 
 use crate::shaders::Pipelines;
 use crate::{Camera, Frame, RETIRE_FRAMES, Rings};
+use brick_core::math::smoothstep;
 use brick_core::{Config, Pod};
-use brick_gpu::{Buffer, Commands, Device, Texture};
+use brick_gpu::{Buffer, Commands, Device, Format, Texture};
 use brick_particles::{
-    AIR_BOXES, AIR_COUNT, Air, Color, Drift, Effect, Layer, LayerView, MOST_ORDERS, OrderView,
-    POOL_ROOM, Place, SourceId, Sources, tables,
+    AIR_BOXES, AIR_COUNT, Air, Color, Drift, Effect, LEAVES, Layer, LayerView, MOST_ORDERS,
+    OrderView, POOL_ROOM, Place, SourceId, Sources, TREES, tables, wrapped,
 };
-use brick_world::{Material, Scale};
+use brick_world::{Material, Scale, Voxel};
 
 /// Same as in the shader, and the sizes of the structures there.
 const LARGE_ROOM: usize = 1 << 14;
@@ -21,6 +22,14 @@ const GROUP: usize = 64;
 /// Places are stored in parts of a voxel, and repeat after so many voxels.
 const PLACES: f64 = 256.0;
 const REPEAT: f64 = 4096.0;
+/// Squares along each edge of the maps of roofs, one for each box of air. As in the shader.
+const ROOF_SIDE: usize = 256;
+/// All of them are looked at again within so many frames.
+const ROOF_TURNS: usize = 16;
+/// The camera was put somewhere else if it moved further than this in a frame, in meters.
+const LEAP: f64 = 6.0;
+/// Between night and day, by the height of the sun.
+const DAWN: (f32, f32) = (-0.08, 0.16);
 /// The longest time in seconds that particles move for at once, after a stall.
 const LONGEST_STEP: f32 = 0.1;
 
@@ -43,15 +52,28 @@ unsafe impl Pod for DotStep {}
 struct AirStep {
     view: DotStep,
     count: u32,
-    first_color: u32,
-    colors: u32,
-    spare: u32,
+    layer: u32,
+    spare: [u32; 2],
     air: Air,
 }
 
 // SAFETY: `repr(C)`, and all of it is `Pod` and comes in whole vectors of four, so there is no padding.
 unsafe impl Pod for AirStep {}
 const _: () = assert!(size_of::<AirStep>() == size_of::<DotStep>() + 16 + size_of::<Air>());
+
+/// `RoofStep` in the shader.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RoofStep {
+    frame: Frame,
+    eye: [f32; 4],
+    turn: [u32; 4],
+    trees: [u32; 4],
+    leaves: [u32; 4],
+}
+
+// SAFETY: `repr(C)`, and all of it is `Pod` and comes in whole vectors of four, so there is no padding.
+unsafe impl Pod for RoofStep {}
 
 /// `StoredStep` in the shader.
 #[repr(C)]
@@ -78,6 +100,8 @@ pub(crate) struct Starting {
     first_order: u32,
     particles: u32,
     seconds: f32,
+    /// Every how many rows of the maps of roofs are looked at in this frame, and which ones. None at 0.
+    roofs: [u32; 2],
 }
 
 pub(crate) struct Particles {
@@ -85,7 +109,6 @@ pub(crate) struct Particles {
     /// Of the world. Effects take their colors from them.
     materials: Vec<Material>,
     /// All layers of all effects.
-    views: Vec<LayerView>,
     layers: Buffer,
     pub colors: Buffer,
     /// How much there is of every effect in the air.
@@ -98,6 +121,11 @@ pub(crate) struct Particles {
     /// For as many frames as may be unfinished.
     orders: Buffer,
     frame: usize,
+    /// What is above and below the air. See `find_roofs` in the shader.
+    roofs: Texture,
+    /// Where the camera was when they were last looked at, in meters. `None` if nothing is known.
+    roofs_from: Option<[f64; 3]>,
+    turn: u32,
     /// Particles that cover many pixels, and their rows of pixels.
     large: Buffer,
     rows: Buffer,
@@ -109,7 +137,6 @@ impl Particles {
         Self {
             effects: Vec::new(),
             materials,
-            views: Vec::new(),
             layers: device.new_buffer::<LayerView>(&[]),
             colors: device.new_buffer::<u32>(&[]),
             air: Vec::new(),
@@ -119,6 +146,9 @@ impl Particles {
             stored: device.new_zeroed_buffer(POOL_ROOM * MOTE_BYTES),
             orders: device.new_zeroed_buffer(RETIRE_FRAMES * MOST_ORDERS * size_of::<OrderView>()),
             frame: 0,
+            roofs: device.new_texture(Format::Rg32Uint, ROOF_SIDE, ROOF_SIDE * AIR_BOXES),
+            roofs_from: None,
+            turn: 0,
             large: device.new_zeroed_buffer(LARGE_HEADER_BYTES + LARGE_ROOM * LARGE_BYTES),
             rows: device.new_zeroed_buffer(ROW_ROOM * 4),
         }
@@ -141,7 +171,6 @@ impl Particles {
         // New buffers, as the GPU may still be reading the old ones.
         self.layers = device.new_buffer(&views);
         self.colors = device.new_buffer(&colors);
-        self.views = views;
         self.air.resize(effects.len(), 0.0);
         self.effects = effects;
         Ok(())
@@ -173,6 +202,12 @@ impl Particles {
         self.sources.clear();
     }
 
+    /// For when the world is another one.
+    pub fn forget_world(&mut self) {
+        self.clear();
+        self.roofs_from = None;
+    }
+
     /// Lets time pass, with the wind in m/s along x and z.
     pub fn advance(&mut self, config: &Config, seconds: f32, wind: [f32; 2], scale: Scale) {
         let seconds = seconds * self.pace;
@@ -182,19 +217,21 @@ impl Particles {
             .advance(&self.effects, seconds, config.particles, scale.meters());
     }
 
-    /// Everything that is in the air: each layer with how the GPU sees it, and its number of particles
-    /// in every box.
-    fn layers(&self, config: &Config) -> impl Iterator<Item = (&Layer, &LayerView, usize)> {
+    /// Everything that is in the air: each layer with its place among those of all effects, and its number
+    /// of particles in every box.
+    fn layers(&self, config: &Config) -> impl Iterator<Item = (&Layer, u32, usize)> {
+        let height = crate::sun_direction(config.time, config.sun_angle).y;
+        let day = smoothstep(DAWN.0, DAWN.1, height);
         let amounts = self.effects.iter().zip(&self.air);
         let layers =
             amounts.flat_map(|(effect, amount)| effect.layers.iter().map(move |l| (l, *amount)));
-        let airy = layers
-            .zip(&self.views)
-            .filter(|((layer, _), _)| layer.is_air());
-        airy.filter_map(|((layer, amount), view)| {
-            let share = amount * layer.numbers.amount * config.particles;
+        let airy = layers.enumerate().filter(|(_, (layer, _))| layer.is_air());
+        airy.filter_map(move |(i, (layer, amount))| {
+            let numbers = &layer.numbers;
+            let hour = numbers.by_night + (numbers.by_day - numbers.by_night) * day;
+            let share = amount * numbers.amount * hour * config.particles;
             let count = (AIR_COUNT as f32 * share).round() as usize;
-            (count > 0).then_some((layer, view, count))
+            (count > 0).then_some((layer, i as u32, count))
         })
     }
 
@@ -233,7 +270,12 @@ impl Particles {
     }
 
     /// Hands over what starts in this frame.
-    pub fn prepare(&mut self, camera: &Camera, scale: Scale) -> Starting {
+    pub fn prepare(&mut self, config: &Config, camera: &Camera, scale: Scale) -> Starting {
+        let eye = camera.position.map(|c| c * f64::from(scale.meters()));
+        let needs_roofs = self.layers(config).any(|(layer, ..)| layer.needs_ground());
+        let last = std::mem::replace(&mut self.roofs_from, needs_roofs.then_some(eye));
+        let stayed = last.is_some_and(|last| (0..3).all(|a| (last[a] - eye[a]).abs() < LEAP));
+        self.turn = (self.turn + 1) % ROOF_TURNS as u32;
         let (orders, particles, seconds) =
             self.sources.take_orders(camera.position, scale.meters());
         if !orders.is_empty() {
@@ -245,6 +287,12 @@ impl Particles {
             first_order: (self.frame * MOST_ORDERS) as u32,
             particles,
             seconds: seconds.min(LONGEST_STEP),
+            roofs: match (needs_roofs, stayed) {
+                (false, _) => [0; 2],
+                // Everything at once, or nothing would show for a moment.
+                (_, false) => [1, 0],
+                _ => [ROOF_TURNS as u32, self.turn],
+            },
         }
     }
 
@@ -305,23 +353,39 @@ impl Particles {
                 &step,
             );
         }
-        commands.barrier();
         let meters = f64::from(scale.meters());
         let eye = camera.position.map(|voxels| voxels * meters);
-        for (layer, about, count) in self.layers(config).filter(|_| air) {
+        let [every, turn] = starting.roofs;
+        if every > 0 {
+            let [x, y, z] = wrapped(eye);
+            commands.dispatch(
+                &pipelines.find_roofs,
+                (ROOF_SIDE, ROOF_SIDE / every as usize * AIR_BOXES),
+                &[&rings.cells, &rings.bricks],
+                &[&self.roofs],
+                &RoofStep {
+                    frame: *frame,
+                    eye: [x, y, z, 0.0],
+                    turn: [every, turn, 0, 0],
+                    trees: bits(LEAVES.iter().chain(TREES)),
+                    leaves: bits(LEAVES),
+                },
+            );
+        }
+        commands.barrier();
+        for (layer, number, count) in self.layers(config).filter(|_| air) {
             let step = AirStep {
                 view,
                 count: count as u32,
-                first_color: about.first_color,
-                colors: about.colors,
-                spare: 0,
+                layer: number,
+                spare: [0; 2],
                 air: Air::new(layer, &self.drift, eye),
             };
             commands.dispatch_alongside(
                 &pipelines.fly_air,
                 (count * AIR_BOXES, 1),
-                &[dots, &self.large, &self.rows],
-                &[depth],
+                &[dots, &self.large, &self.rows, &self.layers],
+                &[depth, &self.roofs],
                 &step,
             );
         }
@@ -336,6 +400,15 @@ impl Particles {
             &view,
         );
     }
+}
+
+/// A bit for each of these materials.
+fn bits<'a>(voxels: impl IntoIterator<Item = &'a Voxel>) -> [u32; 4] {
+    let mut bits = [0; 4];
+    for voxel in voxels {
+        bits[usize::from(*voxel) / 32] |= 1 << (voxel % 32);
+    }
+    bits
 }
 
 #[cfg(test)]
@@ -513,6 +586,68 @@ mod tests {
             );
             assert!(resting > 19_000, "{contact}: only {resting} rest");
         }
+    }
+
+    /// How many pixels show a layer in the air that is easy to recognize. Places are in meters.
+    fn seen(ground: &mut Ground, layer: &str, at: [f32; 3], pitch: f32, time: f32) -> usize {
+        let text = format!(
+            "[a]\nfall = 0.5\nwidth = 3 4\ncolor = #ff00ff\nglow = 30\nnearest = 0.3\n{layer}"
+        );
+        let effect = Effect::parse("test", &text).unwrap();
+        ground.renderer.set_effects(vec![effect]).unwrap();
+        ground.renderer.set_air(0, 1.0);
+        ground.config.time = time;
+        ground.camera.position = at.map(|c| f64::from(c / Scale::default().meters()));
+        ground.camera.pitch = pitch;
+        // The second frame is no different, as everything is known at once.
+        ground.run(1.0 / 60.0, 60.0);
+        let image = ground.output.read();
+        let is_particle = |[r, g, b, _]: &&[u8; 4]| *r > 190 && *b > 190 && *g < 150;
+        image.iter().filter(is_particle).count()
+    }
+
+    #[test]
+    fn air_is_only_where_it_belongs() {
+        let _pool = AutoreleasePool::new();
+        let mut ground = Ground::new("[a]\nfrom = ball");
+        let noon = 12.0;
+        // Under the roof, close to the wall behind it.
+        let under_roof = [12.2, 1.0, -3.2];
+        let outside = [0.0, 1.0, 6.0];
+        let under_tree = [0.0, 1.0, -7.6];
+        let mut look = |layer: &str, at, pitch, time| seen(&mut ground, layer, at, pitch, time);
+        let [open, leaves] = ["within = open", "within = leaves"];
+        let everywhere = look("", under_roof, -0.9, noon);
+        assert!(everywhere > 50, "{everywhere} pixels test little");
+        assert_eq!(
+            look(open, under_roof, -0.9, noon),
+            0,
+            "it snows under the roof"
+        );
+        assert!(
+            look(open, outside, -0.5, noon) > 50,
+            "it does not snow outside"
+        );
+        let falling = look(leaves, under_tree, -0.4, noon);
+        assert!(falling > 25, "only {falling} pixels of falling leaves");
+        assert_eq!(
+            look(leaves, outside, 0.6, noon),
+            0,
+            "leaves fall from the sky"
+        );
+
+        // Close to the ground there is something, and above it nothing.
+        let low = "over_ground = 1.2";
+        let high = [0.0, 5.0, 6.0];
+        assert!(look(low, outside, -0.4, noon) > 50);
+        assert_eq!(look(low, high, 0.6, noon), 0, "something is up in the air");
+        // Only at night.
+        assert_eq!(look("by_day = 0", outside, 0.0, noon), 0);
+        assert!(look("by_day = 0", outside, 0.0, 0.0) > 50);
+        // Dark for one half of its life.
+        let all = look("", outside, 0.3, noon);
+        let half = look("size = 0 1", outside, 0.3, noon);
+        assert!((all / 3..all * 2 / 3).contains(&half), "{half} of {all}");
     }
 
     #[test]

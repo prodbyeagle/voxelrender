@@ -20,8 +20,19 @@ constant float LARGE_DOT =
 constant uint LARGE_ROOM = 1 << 14; // As in `brick-render/src/particles.rs`.
 constant uint ROW_ROOM = 1 << 18;
 
+struct Layer {
+    Numbers numbers;
+    float size[8]; // Over the life.
+    uint first_color;
+    uint colors;  // 0 if the source decides.
+    uint fades;   // Whether colors come one after the other.
+    uint changes; // Whether those in the air live again and again.
+    uint spare[3];
+    uint then;
+};
+
 struct Air {
-    float4 eye;
+    float4 eye; // w: the time.
     float4 moved;
     float4 spread;
     Numbers numbers;
@@ -38,9 +49,8 @@ struct DotStep {
 struct AirStep {
     DotStep view;
     uint count; // Particles in each box.
-    uint first_color;
-    uint colors; // How many there are.
-    uint spare;
+    uint layer;
+    uint2 spare;
     Air air;
 };
 
@@ -153,21 +163,157 @@ static void cover(device atomic_uint *dots, device LargeDots &large, device uint
     }
 }
 
+// A map of what is above and below the air, for each of the boxes: how high the highest thing is at a
+// place, what it is made of, and how high the ground is if that was a tree. Every square of it keeps its
+// place in the world, and says which part of the world it is about.
+constant int ROOF_SIDE = 256;     // As in `brick-render/src/particles.rs`.
+constant int ROOF_REPEAT = 4096;  // Squares of the finest map, after which places repeat.
+constant float ROOF_ABOVE = 45.0; // Where rays start above the camera, in meters.
+constant int ROOF_DEPTH = 170;    // The highest trees, in voxels.
+constant uint WITHIN_OPEN = 1;    // As in `WORDS` in `src/layer.rs`.
+constant uint WITHIN_LEAVES = 2;
+
+struct RoofStep {
+    Frame frame;
+    float4 eye;   // As in `Air`.
+    uint4 turn;   // x: only every so many rows, y: and which ones.
+    uint4 trees;  // A bit for each material that is not ground.
+    uint4 leaves; // And for each that leaves fall from.
+};
+
+struct Roof {
+    float top; // Relative to the camera, in meters.
+    float ground;
+    uint material; // Of what is on top, or 0 if nothing is known.
+};
+
+static bool has_bit(uint4 bits, uint i) { return i < 128 && bits[i >> 5] >> (i & 31) & 1; }
+
+// Which part of the world a square of the map is about.
+static uint roof_tag(int2 square, uint box) {
+    uint2 part = uint2(square & ((ROOF_REPEAT >> box) - 1)) >> 8;
+    return 1u << 15 | part.x << 4 | part.y;
+}
+
+kernel void find_roofs(const device uint *cells [[buffer(0)]],
+                       const device Brick *bricks [[buffer(1)]],
+                       constant RoofStep &step [[buffer(2)]],
+                       texture2d<uint, access::write> roofs [[texture(0)]],
+                       uint2 at [[thread_position_in_grid]]) {
+    constant Frame &frame = step.frame;
+    uint rows = uint(ROOF_SIDE) / step.turn.x;
+    uint box = at.y / rows;
+    int2 slot = int2(at.x, at.y % rows * step.turn.x + step.turn.y);
+    // The place closest to the camera that has this square.
+    float wide = AIR_SIDE * float(1u << box) / float(ROOF_SIDE);
+    int2 middle = int2(floor(step.eye.xz / wide));
+    int half_side = ROOF_SIDE / 2;
+    int2 square = middle + ((slot - middle + half_side) & (ROOF_SIDE - 1)) - half_side;
+    float meters = voxel_meters(frame);
+    float2 away = (float2(square) + 0.5) * wide - step.eye.xz;
+    float3 from = frame.camera.position.xyz + float3(away.x, ROOF_ABOVE, away.y) / meters;
+    World world = world_of(cells, bricks, nullptr, frame);
+    world.passable = 0xFFFFFFFF;
+    Hit hit = trace(world, from, float3(0.0, -1.0, 0.0), 0.0, INFINITY, int(box), 0.0);
+    uint2 result = 0;
+    if (hit.material != 0) {
+        int top = int(round(from.y - hit.t)) + frame.base.y;
+        int ground = top;
+        if (has_bit(step.trees, hit.material)) {
+            // Down through branches, up to something that is not one.
+            constant Ring &ring = world.rings[hit.level];
+            int3 voxel = hit.voxel;
+            int most = max(ROOF_DEPTH >> hit.level, 8);
+            for (int i = 0; i < most; i++) {
+                voxel.y--;
+                if (voxel.y < ring.first.y * 8) break;
+                uint material = material_at(world, hit.level, voxel);
+                if (material == 0 || material & PLANT || has_bit(step.trees, material)) continue;
+                break;
+            }
+            ground = ring.origin.y + ((voxel.y + 1) << hit.level);
+        }
+        uint material = min(hit.material, 0x7FFFu);
+        // Leaves are told apart here, so that whoever looks something up does not need the list.
+        if (has_bit(step.leaves, hit.material)) material |= 1u << 15;
+        result = uint2(uint(top & 0xFFFF) | uint(ground & 0xFFFF) << 16,
+                       roof_tag(square, box) << 16 | material);
+    }
+    roofs.write(uint4(result, 0, 0), uint2(slot.x, slot.y + int(box) * ROOF_SIDE));
+}
+
+static Roof roof_of(texture2d<uint, access::read> roofs, constant Frame &frame, int2 square,
+                    uint box) {
+    int2 slot = square & (ROOF_SIDE - 1);
+    uint2 found = roofs.read(uint2(slot.x, slot.y + int(box) * ROOF_SIDE)).xy;
+    if (found.y >> 16 != roof_tag(square, box)) return {0.0, 0.0, 0};
+    float eye = frame.camera.position.y + float(frame.base.y);
+    float meters = voxel_meters(frame);
+    float2 heights = float2(int2(int(found.x << 16), int(found.x)) >> 16);
+    return {(heights.x - eye) * meters, (heights.y - eye) * meters, found.y & 0xFFFF};
+}
+
+// `at` is relative to the camera, in meters.
+static Roof roof_at(texture2d<uint, access::read> roofs, constant Air &air, constant Frame &frame,
+                    float2 at, uint box) {
+    float wide = AIR_SIDE * float(1u << box) / float(ROOF_SIDE);
+    return roof_of(roofs, frame, int2(floor((air.eye.xz + at) / wide)), box);
+}
+
+// How high the ground is, without its steps. Large if that is not known.
+static float ground_at(texture2d<uint, access::read> roofs, constant Air &air,
+                       constant Frame &frame, float2 at, uint box) {
+    box = min(box + 1, AIR_BOXES - 1);
+    float wide = AIR_SIDE * float(1u << box) / float(ROOF_SIDE);
+    float2 place = (air.eye.xz + at) / wide - 0.5;
+    int2 corner = int2(floor(place));
+    float2 f = place - float2(corner);
+    float sum = 0.0;
+    float total = 0.0;
+    for (int i = 0; i < 4; i++) {
+        int2 beside = int2(i & 1, i >> 1);
+        Roof roof = roof_of(roofs, frame, corner + beside, box);
+        if (roof.material == 0) continue;
+        float2 near = mix(1.0 - f, f, float2(beside));
+        float share = near.x * near.y + 1e-4;
+        sum += roof.ground * share;
+        total += share;
+    }
+    return total > 0.0 ? sum / total : INFINITY;
+}
+
 // Works out one particle of a layer in the air, and writes it into the image. Runs for all boxes.
 kernel void fly_air(device atomic_uint *dots [[buffer(0)]], device LargeDots &large [[buffer(1)]],
-                    device uint *rows [[buffer(2)]], constant AirStep &step [[buffer(3)]],
+                    device uint *rows [[buffer(2)]], const device Layer *layers [[buffer(3)]],
+                    constant AirStep &step [[buffer(4)]],
                     texture2d<float, access::read> depths [[texture(0)]],
+                    texture2d<uint, access::read> roofs [[texture(1)]],
                     uint i [[thread_position_in_grid]]) {
     constant Frame &frame = step.view.frame;
-    constant Numbers &numbers = step.air.numbers;
+    constant Air &air = step.air;
+    constant Numbers &numbers = air.numbers;
     constant Camera &camera = frame.camera;
+    const device Layer &layer = layers[step.layer];
     uint box = i / step.count;
     uint seed;
-    float3 at = air_place(step.air, i % step.count, box, seed);
+    float3 at = air_place(air, i % step.count, box, seed);
+    float larger = float(1u << box);
+    float fading = 1.0;
+    if (numbers.over_ground > 0.0) {
+        // The air over the ground is cut into layers that all look the same, and only the lowest one is
+        // there. A whole number of them fits into a box, or particles would jump at its edge.
+        float ground = ground_at(roofs, air, frame, at.xz, box);
+        if (ground == INFINITY) return;
+        float high = AIR_SIDE / max(round(AIR_SIDE / numbers.over_ground), 1.0);
+        float part = fract((at.y + air.eye.y) / high);
+        at.y = ground + part * high;
+        // They come and go at both ends.
+        fading = saturate(min(part, 1.0 - part) * 8.0);
+    }
 
     // Each box shows what lies between half its reach and its reach. Around the line between two of
     // them, one particle after the other goes over.
-    float reach = 0.5 * AIR_SIDE * float(1u << box);
+    float reach = 0.5 * AIR_SIDE * larger;
     float away = length(at);
     if (away > reach * (0.75 + 0.25 * random(seed))) return;
     if (box > 0 && away < 0.5 * reach * (0.75 + 0.25 * random(seed))) return;
@@ -176,13 +322,12 @@ kernel void fly_air(device atomic_uint *dots [[buffer(0)]], device LargeDots &la
     // Small ones are more common.
     float chance = random(seed);
     float width = mix(numbers.width, numbers.width_to, chance * chance) * 0.01;
-    width *= mix(1.0, float(1u << box), numbers.grow);
-    float2 size = float2(width, width * numbers.height);
+    width *= mix(1.0, larger, numbers.grow) * fading;
     float forward = dot(at, camera.forward.xyz);
     float up = length(camera.up.xyz);
     float aspect = length(camera.right.xyz) / up;
     // Most are out of view, so this comes before anything else. With room for what moves them below.
-    float room = numbers.sway + AIR_GUST * numbers.wind + size.x + size.y;
+    float room = numbers.sway + AIR_GUST * numbers.wind + width * (1.0 + numbers.height);
     float2 aside =
         abs(float2(dot(at, camera.right.xyz) / (up * aspect), dot(at, camera.up.xyz) / up));
     if (any(aside > (forward + room) * up * float2(aspect, 1.0) + room)) return;
@@ -191,19 +336,44 @@ kernel void fly_air(device atomic_uint *dots [[buffer(0)]], device LargeDots &la
     float2 square = float2(frame.squares.xy & 4095) +
                     (camera.position.xz + at.xz / meters) / float(frame.squares.w);
     float2 pushed = frame.wind.xy * (gust_at(square, frame.wind) * AIR_GUST * frame.wind.z);
-    float2 turn = float2(random(seed), random(seed));
-    float2 pace = SWAY_PACE * (0.5 + 0.5 * turn.yx);
-    float2 sway = numbers.sway * sin(frame.wind.w * pace + turn * 2.0 * M_PI_F);
-    at.xz += pushed * numbers.wind + sway;
-    if (numbers.smooth == 0.0) {
-        at = round((at + step.air.eye.xyz) / PART_METERS) * PART_METERS - step.air.eye.xyz;
-    }
+    float3 turn = float3(random(seed), random(seed), random(seed));
+    float3 pace = SWAY_PACE * (0.5 + 0.5 * turn.yzx);
+    float3 sway = sin(air.eye.w * pace + turn * 2.0 * M_PI_F) * float3(1.0, 0.4, 1.0);
+    at += numbers.sway * sway;
+    at.xz += pushed * numbers.wind;
+    if (numbers.smooth == 0.0)
+        at = round((at + air.eye.xyz) / PART_METERS) * PART_METERS - air.eye.xyz;
     // Rain and snow come out of the clouds.
     if (at.y + (camera.position.y + frame.clouds.w) * meters > CLOUD_BOTTOM) return;
 
-    uint color = step.first_color + uint(random(seed) * float(step.colors));
-    cover(dots, large, rows, step.view, depths, at, size, numbers.nearest,
-          dot_look(color, pcg(seed) >> 29), seed);
+    uint material = 0;
+    uint within = uint(numbers.within);
+    if (within > 0) {
+        Roof roof = roof_at(roofs, air, frame, at.xz, box);
+        if (roof.material == 0) return;
+        bool is_below = at.y < roof.top;
+        if (within == WITHIN_OPEN && is_below) return;
+        if (within == WITHIN_LEAVES &&
+            (!is_below || at.y < roof.ground || !(roof.material >> 15))) {
+            return;
+        }
+        material = roof.material & 0x7FFF;
+    }
+
+    float share = random(seed);
+    if (layer.changes) {
+        float life = mix(numbers.life, numbers.life_to, random(seed));
+        share = fract(air.eye.w / life + share);
+        width *= layer.size[uint(share * 8.0)];
+        if (width <= 0.0) return;
+    }
+    uint color = material;
+    if (layer.colors > 0) {
+        float pick = layer.fades ? share : random(seed);
+        color = layer.first_color + uint(pick * float(layer.colors));
+    }
+    cover(dots, large, rows, step.view, depths, at, float2(width, width * numbers.height),
+          numbers.nearest, dot_look(color, pcg(seed) >> 29), seed);
 }
 
 // From here on: particles that start at a source. They are stored.
@@ -224,15 +394,6 @@ constant int MOST_STEPS = 6;      // For a particle in one frame.
 constant float RESTS = 5.0;       // What bounces slower than this lies still, in voxels per second.
 constant float FRICTION = 0.7;    // The share of its speed along a surface that is left.
 constant float SWIRL_SIZE = 0.45; // In meters.
-
-struct Layer {
-    Numbers numbers;
-    float size[8]; // Over the life.
-    uint first_color;
-    uint colors; // 0 if the source decides.
-    uint fades;  // Whether colors come one after the other.
-    uint then;
-};
 
 // Particles of one layer that start in this frame, along the way of their source. Places are relative
 // to the camera, in voxels.

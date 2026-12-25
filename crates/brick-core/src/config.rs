@@ -250,7 +250,9 @@ impl<T> Setting<T> {
     /// Sets a value, rounded to the nearest step and limited to the allowed range.
     pub fn set(&self, all: &mut T, value: f32) {
         let steps = ((value - self.min) / self.step).round();
-        *(self.get_mut)(all) = (self.min + steps * self.step).clamp(self.min, self.max);
+        let value = (self.min + steps * self.step).clamp(self.min, self.max);
+        // Steps do not add up exactly. Nobody wants to read 3.9499998 in a file.
+        *(self.get_mut)(all) = (value * 1e4).round() / 1e4;
     }
 
     pub fn display(&self, all: &T) -> String {

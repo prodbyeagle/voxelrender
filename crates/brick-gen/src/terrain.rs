@@ -760,6 +760,15 @@ impl Terrain {
         &self.biomes[self.shares(&self.climate_at(x, z)).best() as usize]
     }
 
+    /// All biomes that a place is a mix of, by their numbers, with their shares.
+    pub fn biomes_at(&self, x: i32, z: i32) -> Vec<(usize, f32)> {
+        let shares = self.shares(&self.climate_at(x, z));
+        shares
+            .iter()
+            .map(|(biome, share)| (usize::from(biome), share))
+            .collect()
+    }
+
     /// Temperature, moisture and magic at a place, after height has cooled it.
     pub fn climate_at(&self, x: i32, z: i32) -> Climate {
         let slow = self.slow(x, z);
