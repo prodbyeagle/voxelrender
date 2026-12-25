@@ -104,5 +104,7 @@ kernel void find_holes(const device uint *cells [[buffer(0)]],
         // White stripes over stand-ins.
         if (is_coarser && (at.x + at.y) / 6 % 2 == 0) result = 1.2;
     }
+    // As `compose` does.
+    if (frame.air.z == 1.0) result = tone_down(result);
     color.write(float4(result, 1.0), at);
 }

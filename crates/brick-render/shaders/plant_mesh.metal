@@ -144,7 +144,9 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     uint index = atomic_fetch_add_explicit(&draws[PLANT_ROUND].plants, 1, memory_order_relaxed);
     if (index >= PLANT_ROOM) return;
     uint out = atomic_fetch_add_explicit(&draws[PLANT_ROUND].quads, total, memory_order_relaxed);
-    if (out + total > PLANT_QUADS) return;
+    if (out >= PLANT_QUADS) return;
+    // As in `cull`.
+    uint end = PLANT_ROUND * VISIBLE_ROOM + min(out + total, PLANT_QUADS);
     PlantInstance instance;
     instance.middle = middle;
     instance.model = model | turn << 8 | mip << 10 | (entry >> 17 & 7) << 12 | level << 15;
@@ -158,8 +160,9 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     out += PLANT_ROUND * VISIBLE_ROOM;
     for (uint side = 0; side < 6; side++) {
         if (!shows[side]) continue;
-        uint end = models[start + side + 1];
-        for (uint k = models[start + side]; k < end; k++) visible[out++] = uint2(index, models[k]);
+        uint first = models[start + side];
+        uint count = min(models[start + side + 1] - first, end - out);
+        for (uint k = 0; k < count; k++) visible[out++] = uint2(index, models[first + k]);
     }
 }
 

@@ -6,6 +6,10 @@ use brick_core::{Vec3, math::smoothstep, math::vec3};
 /// How high the sun or the moon stands at least, and at most, as the sine of the angle.
 const LOWEST: f32 = 0.50;
 const HIGHEST: f32 = 0.80;
+/// How high the sun really is when the moon takes over, and how far from there both are at full
+/// strength.
+const HANDOVER: f32 = -0.04;
+const FADE: f32 = 0.12;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Light {
@@ -58,9 +62,12 @@ impl Light {
         let dusk = 1.0 - day - night;
         let blend =
             |pick: fn(&Self) -> Vec3| pick(&DAY) * day + pick(&DUSK) * dusk + pick(&NIGHT) * night;
-        // The moon is opposite of the sun.
-        let source = if sun.y > -0.04 { sun } else { -sun };
+        // The moon is opposite of the sun. Both fade out where they trade places, or shadows would
+        // jump. Light from above makes up for it, so that level ground stays as bright.
+        let source = if sun.y > HANDOVER { sun } else { -sun };
         let height = source.y.clamp(LOWEST, HIGHEST);
+        let strength = smoothstep(0.0, FADE, (sun.y - HANDOVER).abs());
+        let sunlight = blend(|l| l.sunlight);
         let level = vec3(source.x, 0.0, source.z);
         let level = if level.length() > 1e-3 {
             level.normalized()
@@ -69,8 +76,8 @@ impl Light {
         };
         Self {
             sun: level * (1.0 - height * height).sqrt() + vec3(0.0, height, 0.0),
-            sunlight: blend(|l| l.sunlight),
-            sky: blend(|l| l.sky),
+            sunlight: sunlight * strength,
+            sky: blend(|l| l.sky) + sunlight * (height * (1.0 - strength)),
             bounce: blend(|l| l.bounce),
             near: blend(|l| l.near),
             far: blend(|l| l.far),
@@ -91,6 +98,28 @@ mod tests {
             assert!((light.sun.length() - 1.0).abs() < 1e-4);
             assert!(light.sun.y >= LOWEST - 1e-4);
             assert!(light.sunlight.y + light.sky.y > 0.9, "minute {minute}");
+        }
+    }
+
+    #[test]
+    fn sides_never_jump_in_brightness() {
+        let sides = [
+            vec3(1.0, 0.0, 0.0),
+            vec3(-1.0, 0.0, 0.0),
+            vec3(0.0, 1.0, 0.0),
+            vec3(0.0, 0.0, 1.0),
+            vec3(0.0, 0.0, -1.0),
+        ];
+        let at = |minute: i32| {
+            let angle = minute as f32 / (24.0 * 60.0) * std::f32::consts::TAU;
+            let light = Light::new(vec3(angle.cos(), angle.sin(), 0.5).normalized());
+            // Red is the strongest at dusk.
+            sides.map(|side| light.sunlight.x * side.dot(light.sun).max(0.0))
+        };
+        for minute in 0..24 * 60 {
+            for (a, b) in at(minute).into_iter().zip(at(minute + 1)) {
+                assert!((a - b).abs() < 0.2, "minute {minute}: {a} to {b}");
+            }
         }
     }
 }

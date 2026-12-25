@@ -483,11 +483,13 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
     }
     if (total == 0) return;
     uint out = atomic_fetch_add_explicit(&draws[round].quads, total, memory_order_relaxed);
-    if (out + total > VISIBLE_ROOM) return;
+    if (out >= VISIBLE_ROOM) return;
+    // Whatever is reserved also gets drawn, so the last cluster fills the room with what fits.
+    uint end = round * VISIBLE_ROOM + min(out + total, VISIBLE_ROOM);
     out += round * VISIBLE_ROOM;
     for (uint side = 0; side < SIDES; side++) {
         if (!shows[side]) continue;
-        uint count = cluster.count[side];
+        uint count = min(uint(cluster.count[side]), end - out);
         const device ushort *from = quads + slot * QUAD_ROOM + cluster.first[side];
         uint where = place | level << 24 | side << 28;
         for (uint k = 0; k < count; k++) visible[out++] = uint2(where, from[k]);
