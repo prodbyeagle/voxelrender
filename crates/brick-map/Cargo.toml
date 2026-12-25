@@ -1,0 +1,18 @@
+[package]
+name = "brick-map"
+version = "26.12.1"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+brick-core.workspace = true
+brick-gen.workspace = true
+brick-gpu.workspace = true
+brick-world.workspace = true
+
+[dev-dependencies]
+brick-sys.workspace = true
+
+[lints]
+workspace = true

@@ -2,20 +2,17 @@
 
 use crate::landmarks::LandmarkKind;
 use brick_core::{Mood, mood::parse_color};
+use brick_trees::Kind;
 use brick_world::{Voxel, find_material, materials};
 
 /// The biomes that come with the game.
 pub const DEFAULT_BIOMES: &str = include_str!("../../../assets/biomes.cfg");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TreeKind {
-    Round,
-    Tall,
-    Pine,
-    Umbrella,
-    Cactus,
-    Mushroom,
-}
+/// How far trees may reach from their foot, in meters: ordinary ones, shrubs and giants. The generator
+/// looks no further for them.
+pub const MOST_REACH: f32 = 4.7;
+pub const MOST_SHRUB_REACH: f32 = 1.9;
+pub const MOST_GIANT_REACH: f32 = 8.0;
 
 /// How much moisture counts against temperature when choosing a biome. Temperature comes first:
 /// it cuts the land into zones, and moisture only splits each zone. With equal weights, the
@@ -61,9 +58,12 @@ pub struct Biome {
     pub landmarks: Vec<(LandmarkKind, f32)>,
     /// Share of possible places that have a tree.
     pub trees: f32,
-    pub kinds: Vec<TreeKind>,
-    pub trunk: Voxel,
-    pub leaves: Vec<Voxel>,
+    /// Which trees these are, by their number in the list of kinds, each with its share.
+    pub kinds: Vec<(usize, f32)>,
+    /// Bushes and young trees, each with the share of the smaller places between trees that have it.
+    pub shrubs: Vec<(usize, f32)>,
+    /// What giant trees are, and fallen ones.
+    pub giant: usize,
     /// Plants by their number in `brick-plants`, each with the share of places that have it.
     pub flora: Vec<(usize, f32)>,
     /// Color of deep water, and how far one can see in it, in meters.
@@ -94,9 +94,9 @@ impl Biome {
             mesas: 0.0,
             landmarks: Vec::new(),
             trees: 0.3,
-            kinds: vec![TreeKind::Round],
-            trunk: materials::WOOD,
-            leaves: vec![materials::LEAVES],
+            kinds: vec![(0, 1.0)],
+            shrubs: Vec::new(),
+            giant: 0,
             flora: Vec::new(),
             water: [0.03, 0.14, 0.22],
             clarity: 1.5,
@@ -106,7 +106,7 @@ impl Biome {
         }
     }
 
-    fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
+    fn set(&mut self, key: &str, value: &str, trees: &[Kind]) -> Result<(), String> {
         let number = |min: f32, max: f32| {
             let number = value.parse().ok().filter(|n| (min..=max).contains(n));
             number.ok_or_else(|| format!("`{key}` must be a number from {min} to {max}"))
@@ -142,9 +142,18 @@ impl Biome {
                 self.landmarks = list().map(parse_landmark).collect::<Result<_, _>>()?;
             }
             "trees" => self.trees = number(0.0, 1.0)?,
-            "kinds" => self.kinds = list().map(parse_kind).collect::<Result<_, _>>()?,
-            "trunk" => self.trunk = find_material(value)?,
-            "leaves" => self.leaves = list().map(find_material).collect::<Result<_, _>>()?,
+            "kinds" => {
+                let tree = |text| parse_tree(text, trees, MOST_REACH);
+                self.kinds = list().map(tree).collect::<Result<_, _>>()?;
+                if self.kinds.iter().all(|(_, share)| *share == 0.0) {
+                    return Err("`kinds` needs a tree with a share".into());
+                }
+            }
+            "shrubs" => {
+                let shrub = |text| parse_tree(text, trees, MOST_SHRUB_REACH);
+                self.shrubs = list().map(shrub).collect::<Result<_, _>>()?;
+            }
+            "giant" => self.giant = parse_tree(value, trees, MOST_GIANT_REACH)?.0,
             "flora" => self.flora = list().map(parse_plant).collect::<Result<_, _>>()?,
             "water" => self.water = parse_color(value)?,
             "clarity" => self.clarity = number(0.1, 8.0)?,
@@ -193,20 +202,31 @@ fn parse_sound(text: &str) -> Result<(String, f32), String> {
     Ok((name.into(), rate))
 }
 
-fn parse_kind(name: &str) -> Result<TreeKind, String> {
-    Ok(match name {
-        "round" => TreeKind::Round,
-        "tall" => TreeKind::Tall,
-        "pine" => TreeKind::Pine,
-        "umbrella" => TreeKind::Umbrella,
-        "cactus" => TreeKind::Cactus,
-        "mushroom" => TreeKind::Mushroom,
-        _ => return Err(format!("unknown kind of tree `{name}`")),
-    })
+/// Reads the name of a tree and its share, like `oak 0.5`. Without a share, it is 1. No part of the
+/// tree may be further from its foot than `reach`, in meters.
+fn parse_tree(text: &str, trees: &[Kind], reach: f32) -> Result<(usize, f32), String> {
+    let (name, share) = text.split_once(' ').unwrap_or((text, "1"));
+    let tree = brick_trees::find(trees, name)?;
+    if trees[tree].reach() > reach {
+        return Err(format!("`{name}` is too wide to stand there"));
+    }
+    let share = share.trim().parse().ok();
+    let share = share.filter(|share| (0.0..=1.0).contains(share));
+    let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
+    Ok((tree, share))
 }
 
-/// Reads a list of biomes. Each starts with its name in brackets.
-pub fn parse_biomes(text: &str) -> Result<Vec<Biome>, String> {
+/// The biomes and the trees that come with the game.
+pub fn included() -> (Vec<Biome>, Vec<Kind>) {
+    let trees = brick_trees::parse_trees(brick_trees::DEFAULT_TREES);
+    let trees = trees.expect("the included trees are valid");
+    let biomes = parse_biomes(DEFAULT_BIOMES, &trees).expect("the included biomes are valid");
+    (biomes, trees)
+}
+
+/// Reads a list of biomes. Each starts with its name in brackets. `trees` are the kinds of trees that
+/// there are.
+pub fn parse_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
     let mut biomes: Vec<Biome> = Vec::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
@@ -223,7 +243,9 @@ pub fn parse_biomes(text: &str) -> Result<Vec<Biome>, String> {
         let (key, value) = line
             .split_once('=')
             .ok_or_else(|| explain("expected `key = value`".into()))?;
-        biome.set(key.trim(), value.trim()).map_err(explain)?;
+        biome
+            .set(key.trim(), value.trim(), trees)
+            .map_err(explain)?;
     }
     if biomes.is_empty() {
         return Err("there are no biomes".into());
@@ -237,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_included_biomes_are_valid() {
-        let biomes = parse_biomes(DEFAULT_BIOMES).unwrap();
+        let (biomes, _) = included();
         assert!(biomes.len() >= 10);
         assert!(biomes.iter().any(|b| b.climate.magic == 1.0));
         assert!(biomes.iter().any(|b| b.climate.magic == 0.0));
@@ -245,15 +267,21 @@ mod tests {
 
     #[test]
     fn mistakes_are_explained() {
+        let (_, trees) = included();
         for (text, message) in [
             (
                 "ground = grass",
                 "line 1: expected a name like [Forest] first",
             ),
             ("[A]\nground = gras", "line 2: unknown material `gras`"),
+            ("[A]\nkinds = oak, elm", "line 2: unknown tree `elm`"),
             (
-                "[A]\nkinds = round, oak",
-                "line 2: unknown kind of tree `oak`",
+                "[A]\nkinds = oak 3",
+                "line 2: `oak` needs a share from 0 to 1",
+            ),
+            (
+                "[A]\nshrubs = oak 0.1",
+                "line 2: `oak` is too wide to stand there",
             ),
             (
                 "[A]\ntrees = 2",
@@ -282,7 +310,7 @@ mod tests {
             ("[A]\ncolour = 1", "line 2: unknown key `colour`"),
             ("", "there are no biomes"),
         ] {
-            assert_eq!(parse_biomes(text).unwrap_err(), message);
+            assert_eq!(parse_biomes(text, &trees).unwrap_err(), message);
         }
     }
 }

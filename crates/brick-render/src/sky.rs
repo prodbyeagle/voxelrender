@@ -185,8 +185,8 @@ impl Light {
     }
 }
 
-/// The sun rises at 6 and sets at 18. `angle` turns its path, in degrees.
-fn sun_direction(time: f32, angle: f32) -> Vec3 {
+/// Towards the sun. It rises at 6 and sets at 18. `angle` turns its path, in degrees.
+pub fn sun_direction(time: f32, angle: f32) -> Vec3 {
     let (sin, cos) = ((time - 6.0) / 12.0 * std::f32::consts::PI).sin_cos();
     let path = vec3(cos, sin, 0.5).normalized();
     let (turn_sin, turn_cos) = angle.to_radians().sin_cos();

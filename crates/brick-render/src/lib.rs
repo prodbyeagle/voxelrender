@@ -14,6 +14,7 @@ pub use camera::Camera;
 pub use coverage::Holes;
 pub use rings::{RingState, RingView, Rings};
 pub use shaders::compile_embedded;
+pub use sky::sun_direction;
 
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, Mood, Pod, error, info};
@@ -165,6 +166,30 @@ struct FilterStep {
 
 unsafe impl Pod for FilterStep {}
 
+/// A light over a place that can be seen from far away. See `show_beacon` in `shaders/post.metal`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Beacon {
+    /// Where it stands on the ground, in voxels.
+    pub at: [f64; 3],
+    /// Linear, not sRGB.
+    pub color: [f32; 3],
+}
+
+/// Half the width of a beacon, in meters, and how bright it is by day.
+const BEACON_WIDTH: f32 = 0.16;
+const BEACON_LIGHT: f32 = 7.0;
+
+/// `BeaconStep` in `shaders/post.metal`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct BeaconStep {
+    frame: Frame,
+    at: [f32; 4],
+    color: [f32; 4],
+}
+
+unsafe impl Pod for BeaconStep {}
+
 /// `Finish` in `shaders/present.metal`.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -237,6 +262,8 @@ struct Targets {
     finished: Texture,
     /// The image smeared by the camera's motion. See `motion_blur` in `shaders/post.metal`.
     blurred: Texture,
+    /// The image with a beacon in it. Only there once one was shown.
+    marked: Option<Texture>,
 }
 
 impl Targets {
@@ -281,6 +308,7 @@ impl Targets {
             }),
             finished: texture(Format::Rgba16Float, screen),
             blurred: texture(Format::Rgba16Float, screen),
+            marked: None,
         }
     }
 }
@@ -353,6 +381,7 @@ pub struct Renderer {
     scale: Scale,
     /// Seconds between frames, smoothed.
     pace: f32,
+    beacon: Option<Beacon>,
 }
 
 impl Renderer {
@@ -400,6 +429,7 @@ impl Renderer {
             wind: Wind::default(),
             scale: Scale::default(),
             pace: 1.0 / 60.0,
+            beacon: None,
             device: device.clone(),
         })
     }
@@ -411,6 +441,11 @@ impl Renderer {
         self.settled = 0;
         self.unchanged = 0;
         self.unchanged_but_time = 0;
+    }
+
+    /// Shows a light over a place from now on, or none.
+    pub fn set_beacon(&mut self, beacon: Option<Beacon>) {
+        self.beacon = beacon;
     }
 
     /// Lets the wind blow for some seconds.
@@ -538,6 +573,12 @@ impl Renderer {
                 light_step,
             ));
             self.previous = None;
+        }
+        if let (Some(_), Some(targets)) = (self.beacon, &mut self.targets) {
+            targets.marked.get_or_insert_with(|| {
+                self.device
+                    .new_texture(Format::Rgba16Float, screen.0, screen.1)
+            });
         }
         let targets = self.targets.as_ref().expect("just created");
 
@@ -1043,6 +1084,33 @@ impl Renderer {
                 &frame,
             );
             (&targets.blurred, 0.0)
+        } else {
+            (image, is_toned)
+        };
+        // Views that explain the image show only what is in the world.
+        let beacon = self.beacon.filter(|_| config.debug_view == 0.0);
+        let (image, is_toned) = if let (Some(beacon), Some(marked)) = (beacon, &targets.marked) {
+            commands.step("Wegpunkt");
+            let local = |a: usize| (beacon.at[a] - f64::from(base[a])) as f32;
+            let light = BEACON_LIGHT / light.adaptation();
+            let [r, g, b] = beacon.color.map(|c| c * light);
+            commands.dispatch(
+                &pipelines.show_beacon,
+                screen,
+                &[],
+                &[image, &targets.depth[new], marked],
+                &BeaconStep {
+                    frame,
+                    at: [
+                        local(0),
+                        local(1),
+                        local(2),
+                        BEACON_WIDTH / self.scale.meters(),
+                    ],
+                    color: [r, g, b, (self.wind.seconds % 3600.0) as f32],
+                },
+            );
+            (marked, 0.0)
         } else {
             (image, is_toned)
         };

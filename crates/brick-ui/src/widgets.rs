@@ -558,6 +558,103 @@ impl Ui {
         pressed
     }
 
+    /// An entry of a list, with room for a picture at its left end. Returns where that goes, and
+    /// whether the entry was clicked.
+    pub fn item(&mut self, label: &str, detail: &str, is_marked: bool) -> (Rect, bool) {
+        const HEIGHT: f32 = 38.0;
+        const PICTURE: f32 = 22.0;
+        let response = self.control_of_height(HEIGHT);
+        let row = response.row;
+        let middle = row.y + row.height * 0.5;
+        let color = if is_marked {
+            theme::ACCENT
+        } else {
+            theme::TEXT
+        };
+        let end = [row.x + row.width, middle];
+        let dim = theme::TEXT_DIM;
+        self.painter
+            .text(detail, end, Style::Small, Align::Right, dim);
+        let at = [row.x + PICTURE + 12.0, middle];
+        self.painter
+            .text(label, at, Style::Body, Align::Left, color);
+        let pressed = response.clicked || response.activated;
+        if pressed {
+            self.feedback = Some(Feedback::Pressed);
+        }
+        let picture = Rect::new(row.x, middle - PICTURE * 0.5, PICTURE, PICTURE);
+        (picture, pressed)
+    }
+
+    /// One of several pictures, `across` of them in each row. `draw` draws one into a square.
+    pub fn pictures(
+        &mut self,
+        (count, across): (usize, usize),
+        chosen: &mut usize,
+        mut draw: impl FnMut(&mut Painter, usize, Rect),
+    ) {
+        const GAP: f32 = 6.0;
+        let width = (self.row.width + GAP) / across as f32;
+        let rows = count.div_ceil(across);
+        let response = self.control_of_height(width * rows as f32);
+        let before = *chosen;
+        for i in 0..count {
+            let place = Rect::new(
+                response.row.x + width * (i % across) as f32,
+                response.row.y + width * (i / across) as f32 + GAP * 0.5,
+                width - GAP,
+                width - GAP,
+            );
+            let hovered = place.contains(self.input.cursor) && response.glow > 0.0;
+            if response.clicked && hovered {
+                *chosen = i;
+            }
+            let color = match () {
+                () if i == *chosen => theme::ACCENT,
+                () if hovered => theme::RAISED,
+                () => theme::GROOVE,
+            };
+            self.fill(place, color, 8.0);
+            draw(&mut self.painter, i, place.inset(place.width * 0.2));
+        }
+        if response.change != 0 {
+            let next = *chosen as isize + response.change.signum() as isize;
+            *chosen = next.rem_euclid(count.max(1) as isize) as usize;
+        }
+        self.note_choice(before, *chosen);
+    }
+
+    /// Text that can be changed. Whoever shows it takes care of what is typed. Returns whether it
+    /// was clicked.
+    pub fn field(&mut self, text: &str, is_editing: bool) -> bool {
+        let response = self.control_of_height(40.0);
+        let row = response.row;
+        let area = Rect::new(row.x, row.y + 4.0, row.width, row.height - 8.0);
+        let fill = Fill {
+            color: theme::GROOVE,
+            radius: 8.0,
+            border: theme::ACCENT,
+            border_width: if is_editing { 1.5 } else { 0.0 },
+            ..Fill::default()
+        };
+        self.painter.rect(area, fill);
+        let middle = area.y + area.height * 0.5;
+        let left = area.x + 10.0;
+        self.painter.text(
+            text,
+            [left, middle],
+            Style::Strong,
+            Align::Left,
+            theme::TEXT,
+        );
+        if is_editing {
+            let end = left + self.painter.measure(text, Style::Strong) + 1.0;
+            let caret = Rect::new(end, middle - 8.0, 1.5, 16.0);
+            self.fill(caret, theme::ACCENT, 0.0);
+        }
+        response.clicked || response.activated
+    }
+
     /// Buttons side by side. Returns the number of the one that was clicked.
     pub fn buttons(&mut self, labels: &[&str]) -> Option<usize> {
         const GAP: f32 = 8.0;

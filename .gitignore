@@ -2,3 +2,5 @@
 screenshot-*.png
 /brickstorm.cfg
 /presets.cfg
+/waypoints.cfg*
+/explored-*.map*

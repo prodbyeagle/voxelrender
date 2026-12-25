@@ -2,7 +2,7 @@
 
 use crate::input::{Input, key};
 use brick_sys::ffi::{self, NSDefaultRunLoopMode, Point, Rect, Size};
-use brick_sys::{Id, Obj, class, msg, nsstring, sel, while_tracking};
+use brick_sys::{Id, Obj, class, msg, nsstring, sel, string_from, while_tracking};
 use std::cell::RefCell;
 
 const ACTIVATION_POLICY_REGULAR: isize = 0;
@@ -163,6 +163,9 @@ impl Window {
                         return true;
                     }
                     input.set_key(code, kind == event::KEY_DOWN);
+                    if kind == event::KEY_DOWN {
+                        input.add_typed(&string_from(msg![event, sel::characters(); Id]));
+                    }
                     // AppKit beeps at key-downs that no view handles.
                     return false;
                 }

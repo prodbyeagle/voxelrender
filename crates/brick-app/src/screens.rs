@@ -13,6 +13,8 @@ pub enum Screen {
         page: usize,
         from_title: bool,
     },
+    /// See `map`.
+    Map,
     Game,
 }
 
@@ -80,17 +82,20 @@ const PAGES: [(&str, &[&str]); 4] = [
             "mouse_inverted",
             "camera_lag",
             "fov",
+            "map_mode",
             "ui_scale",
         ],
     ),
 ];
 
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 11] = [
     ("W A S D", "Laufen"),
     ("Leertaste", "Springen"),
     ("Umschalt", "Sprinten"),
     ("C", "Schleichen"),
     ("G", "Fliegen an und aus"),
+    ("M", "Karte"),
+    ("N", "Wegpunkt, wo du stehst"),
     ("F", "Vollbild"),
     ("H", "Anzeige der Bildrate"),
     ("P", "Bild speichern"),
@@ -161,7 +166,7 @@ pub fn show(
     size: (f32, f32),
 ) -> Option<Choice> {
     match screen {
-        Screen::Game => None,
+        Screen::Game | Screen::Map => None,
         Screen::Title => {
             shade(ui, size, 0.28);
             logo(ui, size.0 * 0.5, size.1 * 0.26);

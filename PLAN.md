@@ -67,7 +67,7 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 In this order. Two larger plans have files of their own, both for issue #23:
 
 - [`docs/world.md`](docs/world.md): how the rings work, why there were holes at speed, and how the land far away gets better.
-- [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Nothing of it is built yet.
+- [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Trees, bushes and where they grow are built. Wind in trees is left.
 
 ### 0. Right now
 
@@ -93,13 +93,13 @@ Ideas that are left, for 240 Hz or when a later step needs time back:
 
 ### 2. Walking: done
 
-Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because trees are only 4 to 5 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
+Walk, sprint, jump, sneak and swim, with collision. G switches to flying. The player is 0.5 m tall by default, because most trees are only 3 to 8 m high. Size, speed, jumps and gravity can be changed in the menu. Ledges of up to a quarter of the player's height need no jump, and sneaking does not walk off edges. It costs nothing on the GPU and under 0.1 ms on the CPU.
 
 Plants do not block the way.
 
 ### 3. Biomes and terrain: done, land rebuilt 2026-12-22
 
-Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest, cherry grove, autumn forest, taiga, snow, savanna, desert, magic forest and mushroom land. Temperature comes first, as in Minecraft: it cuts the land into zones, and moisture only splits each zone. Where two biomes meet, they blend over a stretch of ground rather than a line, with ground, trees and flora mixed in patches. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`. The running game picks up changes to both.
+Maps of temperature, moisture and magic choose one of 14 biomes: meadow, flower field, forest, cherry grove, autumn forest, swamp, jungle, taiga, mountains, snow, savanna, desert, magic forest and mushroom land. Temperature comes first, as in Minecraft: it cuts the land into zones, and moisture only splits each zone. Where two biomes meet, they blend over a stretch of ground rather than a line, with ground, trees and flora mixed in patches. Biomes whose climates lie too close together would only exist as such a mix: with four more biomes, there was no cherry grove left without the flower field in it. So the flower field moved to a warm, dry climate, blends got narrower, and a test looks for every biome in eight worlds. Each has its own sky, light, haze and color grading, which blend over about 60 m. Colors are in `assets/materials.cfg`, biomes in `assets/biomes.cfg`, trees in `assets/trees.cfg`. The running game picks up changes to all of them.
 
 **The player is half a meter tall**, so land in real sizes looks empty and far too large. Mountains are 140 m wide and 45 m high, hills 60 m wide, and biomes are several hundred meters across. The setting `land_size` scales all of it at once, heights included.
 
@@ -117,7 +117,7 @@ Maps of temperature, moisture and magic choose one of ten biomes: meadow, forest
 - **The page "Land" in the debug menu** has 32 sliders: land, mountains, hills and valleys, water, ground and caves. Ten presets of the group "Gelände" set the first four at once. A map of 1 to 20 km sits next to the menu and shows changes at once, also far away. The world is built anew when a slider is let go.
 - **Pictures without the game:** `PREVIEW_OUT=folder cargo test --release -p brick-gen preview -- --ignored` draws maps and a view.
 
-**Generating is faster.** The maps use 2D gradient noise, which brings its slope along and needs half the work of the 3D noise before. Mountains, hills and bumps are worked out every third of a meter, once for all bricks around, with smooth curves in between. Straight lines in between showed as a pattern of bare rock along the crests of dunes. Caves look up their two noises at the corners of a brick only and blend those, which also makes tunnels rounder. Trees no longer work out their levels of detail for every voxel.
+**Generating is faster.** The maps use 2D gradient noise, which brings its slope along and needs half the work of the 3D noise before. Mountains, hills and bumps are worked out every third of a meter, once for all bricks around, with smooth curves in between. Straight lines in between showed as a pattern of bare rock along the crests of dunes. Caves look up their two noises at the corners of a brick only and blend those, which also makes tunnels rounder. Trees are copied from models instead of worked out for every voxel.
 
 **Open:** measure generation and rendering of this land with `brick-bench`.
 
@@ -163,6 +163,10 @@ In this order:
 
 **Cost:** nothing without water in view. Budget: 1.5 ms at 2560×1440 and 100 %. Measured: 1.3 ms at a lake and at sea; before the columns, 1.0 and 0.75. Of that, the map takes 0.2 ms and following rays to columns 0.35 ms at sea, 0.5 ms in strong wind. Measure with nothing else on the GPU: a benchmark running next to it doubles all numbers.
 
+#### Trees
+
+37 kinds of trees, bushes and giants, grown once by `brick-trees` and then placed all over the world. `assets/trees.cfg` describes them, and `kinds`, `shrubs` and `giant` in `assets/biomes.cfg` say what grows where. [`docs/vegetation.md`](docs/vegetation.md) explains how. They have no wind yet.
+
 #### Plants
 
 29 kinds, from grass over poppies and sunflowers to glowing mushrooms, drawn by `brick-plants` with voxels of 2.5 cm. `flora` in `assets/biomes.cfg` says what grows where.
@@ -198,6 +202,27 @@ Things are heard because of where they are, not because of the biome one stands 
 
 The debug menu shows everything that can be heard, where it is and how loud, and plays every sound.
 
+### 9. Map and waypoints: done
+
+M opens a map: a round piece of the world as a model on a table, made of blocks. `brick-map` draws it, and `brick-app/src/map.rs` handles the mouse and the waypoints.
+
+- **It asks the generator, not the loaded world.** `Terrain::overview` says for every column how high it is, what it is made of and what stands on it. So any place can be shown at once, also 10 km away. Trees and landmarks are the real ones, at their real places, as long as blocks are no wider than 3.2 m. Bushes show up close. Further away, blocks stand in for trees, of the kinds that grow there and in the color of their leaves. A column of the map knows one piece of a tree: where it starts, how far bark reaches and where it ends. Trunks are crooked, so that a column may hold a part of one without its foot.
+- **Ten levels of detail**, with blocks from 15 cm to 77 m, so that there are always 130 to 260 of them from one side to the other. Every block also knows what the next coarser level shows in its place. A new level starts in that shape, and then its blocks take their own, from the middle outwards. So nothing jumps while zooming.
+- **Heights are raised from far away**, up to 14 times. Mountains 45 m high would be flat on a map of 9 km.
+- **Tiles** of 32² blocks are made on up to 5 threads, which only work while the map is open. 1024 of them fit into 22 MB.
+- **Mountains duck.** Up close, one between the eye and the middle hid everything, as it is as high as the land is wide. `bend.rs` limits how high land may be there, by how steeply the eye looks down, and lets it spring back when the view turns. Trees move with the ground at their foot, or steep slopes would pull them apart.
+- **The edge fades out.** Land comes down to one height towards it, stays green on the way instead of showing rock, and fades block by block into the background. There was a cut with a wall of stone before, which filled the screen in the mountains.
+- **Survival and Creative:** the setting `map_mode`, and a switch on the map. In Survival, land that nobody has seen lies under a sea of fog, without its name, height or shape. The player sees 44 m far, and a meter further for each meter above the sea, up to 140 m. `explored.rs` keeps squares of 4 m, coarser ones for looking at more land, and a file `explored-<seed>.map` for each world. What is new clears up when the map is opened. Nobody can travel to where they have never been.
+- **Shadows of clouds and waves keep their place** in the world while the view zooms. Patches of the next size take over from those of the last one. They followed the width of the land before, and slid over the ground.
+- **Closing** takes 0.4 s. The land sinks over the world, in which the player already moves.
+- **Drawing:** every frame, two compute steps find the height of each block and how far up the shadow of others reaches. Vertex shaders then turn blocks into columns with a top and the two sides that face the eye. Four samples per pixel keep edges smooth, and take no memory on Apple GPUs. Light follows the time of day, but never gets too low or too dark to read the land.
+- **The world stands still behind it** and is not drawn, so the map has the GPU for itself. H or Tab shows the statistics there, too, with the level of detail and the tiles.
+- **Waypoints** have one of 12 pictures and a name, which are guessed from the place. They are kept for each world in `waypoints.cfg`. One can walk there, or travel at once.
+- **The way there:** a column of light in the world, `show_beacon` in `shaders/post.metal`. It hides behind what is closer. Without a target, this step and its texture do not exist.
+- **Pictures without the game:** `brickstorm --map 700 --screenshot map.png`, and `PREVIEW_OUT=folder cargo test -p brick-map pictures -- --ignored` for many places and times of day.
+
+**Cost,** measured on 2026-12-24 with other work on the Mac, so rather too high: the map takes 2.2 to 5 ms at 2560×1440, most of it from 1 to 5 km of land. The column of light takes about 0.4 ms while there is a target, and nothing otherwise. No view of `brick-bench` got slower than its noise, from −1.5 to +1.0 %.
+
 ## Later
 
 - **Several worlds (planets).** Switching to another planet is a new terrain with other settings, which the game can already build. Far planets in space can be plain shaded spheres, so no voxel levels of detail are needed there; only the surface uses the rings. The flat voxel grid is the main design question: planets must be large enough that their edge is never seen, and the horizon curve is only suggested. Positions far from the origin also need more precision. Rough order: (1) switch between worlds with a loading screen, (2) a space view with spheres and flight up to them, (3) the transition from orbit to the surface, with atmosphere. A gas planet needs a particle system and comes last.
@@ -219,8 +244,10 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-gpu` | Safe wrapper around Metal and MetalFX |
 | `brick-world` | Voxels, bricks, rings, CPU ray tracer for tests |
 | `brick-plants` | Models of all plants, and how they are placed |
-| `brick-gen` | Terrain, biomes, trees, and loading them around the viewer |
+| `brick-trees` | Grows the models of all trees and bushes, at every level of detail |
+| `brick-gen` | Terrain, biomes, which tree stands where, and loading it all around the viewer |
 | `brick-render` | Ray tracing, light, sky, final image |
+| `brick-map` | The map: land as a model made of blocks, at any scale |
 | `brick-ui` | Interface toolkit, independent of the game |
 | `brick-app` | The game: window, input, camera, menu |
 | `brick-bench` | Compares the speed of the working tree with a commit |
@@ -241,5 +268,6 @@ What else is not good enough yet, and ideas that are not planned, are in `docs/i
 - Clouds do not cast shadows yet.
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate.
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them.
+- **Sunlight can stay where it was after the time of day jumps**, as with the buttons in the debug menu. In one of six forests, 12 % of the pixels were still lit by the sun 800 frames after a jump from noon to 17:30, although the same picture without the jump has them in shadow. To see it, use seed 1 in `outdoors` in `crates/brick-render/tests/oracle.rs`.
 - **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.
 - **Caves are off by default** (`caves = 0`). The slider stays; the cave view in the benchmark sets `caves=1`.

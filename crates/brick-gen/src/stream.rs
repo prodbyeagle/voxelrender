@@ -531,8 +531,8 @@ mod tests {
             caves: 1.0,
             ..Default::default()
         };
-        let biomes = Terrain::with_seed(1).biomes().to_vec();
-        Arc::new(Terrain::new(settings, biomes))
+        let (biomes, trees) = crate::included();
+        Arc::new(Terrain::new(settings, biomes, &trees))
     }
 
     /// 64-bit FNV-1a.
@@ -552,7 +552,7 @@ mod tests {
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0xcaf1_f289_8578_9855, 0xce59_6ad7_5893_87c6],
+            [0xd958_903d_2c57_15ff, 0x95ed_6efa_ab06_11a3],
             "new hashes: {hash:#018x?}"
         );
     }
