@@ -1,13 +1,10 @@
 //! Counts holes in the world: places where the rectangles do not show land that the rings hold. For
 //! tests, for measuring flights, and for the debug menu. See `shaders/coverage.metal`.
 
-use crate::Frame;
+use crate::{Frame, RETIRE_FRAMES};
 use brick_core::Pod;
 use brick_gpu::{Buffer, Device};
 use brick_world::RING_LEVELS;
-
-/// Frames until the GPU is certainly done with one. At most three are in flight.
-const FRAMES: usize = 4;
 
 /// What one frame showed, in pixels. `Holes` in the shader.
 #[repr(C)]
@@ -47,24 +44,24 @@ pub(crate) struct Counter {
     /// Pixels between rays along each axis, in those views.
     pub spacing: u32,
     /// Which of the last frames were counted.
-    pending: [bool; FRAMES],
+    pending: [bool; RETIRE_FRAMES],
     latest: Option<Holes>,
 }
 
 impl Counter {
     pub fn new(device: &Device) -> Self {
         Self {
-            counts: device.new_zeroed_buffer(FRAMES * size_of::<Holes>()),
+            counts: device.new_zeroed_buffer(RETIRE_FRAMES * size_of::<Holes>()),
             on: false,
             spacing: 1,
-            pending: [false; FRAMES],
+            pending: [false; RETIRE_FRAMES],
             latest: None,
         }
     }
 
-    /// Reads what was counted `FRAMES` frames ago, and returns the place for a new frame.
+    /// Reads what was counted [`RETIRE_FRAMES`] frames ago, and returns the place for a new frame.
     pub fn advance(&mut self, index: u32, counts: bool) -> usize {
-        let place = index as usize % FRAMES;
+        let place = index as usize % RETIRE_FRAMES;
         self.latest = self.pending[place].then(|| self.counts.read_at(place));
         self.pending[place] = counts;
         if counts {

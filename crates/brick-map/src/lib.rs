@@ -28,7 +28,7 @@ pub use light::Light;
 pub use view::{Lens, View};
 
 use bend::Bend;
-use brick_core::Pod;
+use brick_core::{Pod, math::smoothstep};
 use brick_gen::Terrain;
 use brick_gpu::{
     Buffer, Commands, Device, DrawPipeline, Format, Library, Math, MeshDraw, MeshPipeline,
@@ -305,7 +305,7 @@ impl Map {
         let Some(bend) = &self.bend else {
             return Some(ground);
         };
-        let clear = bend::smoothstep(0.12, 0.96, self.known(at));
+        let clear = smoothstep(0.12, 0.96, self.known(at));
         let top = bend.apply(at, ground);
         let fog = bend.base + bend.radius() * FOG_TOP;
         Some(fog + (top - fog) * clear)
@@ -365,6 +365,7 @@ impl Map {
             |[x, y, z]: [f64; 3]| [(x - corner[0]) as f32, y as f32, (z - corner[1]) as f32];
         let lens = scene.view.lens(size.0 as f32 / size.1 as f32);
         let light = &scene.light;
+        let bend = Bend::new(&scene.view);
         let [x, y, z] = from_corner(lens.eye);
         let focus = from_corner([
             scene.view.focus[0],
@@ -387,10 +388,7 @@ impl Map {
             near: light.near.extend(light.stars),
             far: light.far.extend(scene.seconds % 3600.0),
             size: [size.0 as f32, size.1 as f32, scene.backdrop, 0.0],
-            toward: {
-                let (sin, cos) = scene.view.yaw.sin_cos();
-                [-sin, cos, scene.view.pitch.tan().clamp(0.1, 20.0), 0.0]
-            },
+            toward: [bend.toward[0], bend.toward[1], bend.slope, 0.0],
             fog: match &self.fog {
                 Some(fog) => {
                     let width = Explored::width(fog.level);

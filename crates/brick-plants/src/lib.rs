@@ -10,10 +10,11 @@ mod canvas;
 mod mesh;
 mod shapes;
 
-pub use shapes::{Habitat, SHAPES, Shape, TINT};
+pub use shapes::{Habitat, SHAPES, Shape};
 
 use brick_world::{PLANT, Scale, Voxel, materials};
 use canvas::{Canvas, WIDTH};
+use shapes::TINT;
 use std::sync::OnceLock;
 
 const VARIANTS: usize = 3;
@@ -23,7 +24,7 @@ const MOST_ACROSS: usize = 9;
 /// Each model comes in so many sizes, each half as fine as the last.
 const MIPS: usize = 4;
 
-/// Colors that grass can take on. Same order as in the shaders' table.
+/// Colors that grass can take on. The last one is for plants on any other ground.
 const TINTS: [Voxel; 8] = [
     materials::GRASS,
     materials::FOREST_GRASS,
@@ -40,17 +41,22 @@ pub fn find(name: &str) -> Option<usize> {
     SHAPES.iter().position(|shape| shape.name == name)
 }
 
+/// The index in [`TINTS`] of what a plant on some ground looks like.
+fn tint_on(ground: Voxel) -> usize {
+    let tint = TINTS.iter().position(|tint| *tint == ground);
+    tint.unwrap_or(TINTS.len() - 1)
+}
+
 /// The voxel that shows the slice of a plant that starts `section` voxels above its foot. `beyond`
 /// tells how many squares it is past the one that the plant belongs to, along x and z.
 pub fn voxel(shape: usize, ground: Voxel, beyond: [i32; 2], section: i32) -> Voxel {
-    let tint = TINTS.iter().position(|tint| *tint == ground);
-    let tint = tint.unwrap_or(TINTS.len() - 1) as u16;
+    let tint = tint_on(ground) as u16;
     let beyond = (beyond[0] | beyond[1] << 1) as u16;
     PLANT | (shape as u16) << 9 | tint << 6 | beyond << 4 | section as u16
 }
 
 /// Width of the squares that have room for one plant each, in voxels. As small as possible, while
-/// no plant reaches further than into the next one. Same as in `shaders/plants.metal`.
+/// no plant reaches further than into the next one.
 pub fn spacing(scale: Scale) -> i32 {
     let parts = scale.parts();
     (WIDTH as i32 + 2 * parts - 3) / parts - 1
@@ -149,11 +155,7 @@ pub struct Drawing {
 /// Draws one of the variants of a plant that grows on `ground`, from the side that shows most of it.
 pub fn draw(shape: usize, variant: usize, ground: Voxel) -> Drawing {
     let model = &library().models[shape * VARIANTS + variant % VARIANTS];
-    let tint = if TINTS.contains(&ground) {
-        ground
-    } else {
-        materials::STEM
-    };
+    let tint = TINTS[tint_on(ground)];
     let count = |drawing: &Drawing| drawing.pixels.iter().flatten().count();
     let [front, side] = [false, true].map(|aside| draw_from(model, aside, tint));
     if count(&side) > count(&front) {
@@ -385,11 +387,10 @@ mod tests {
         for (i, model) in library().models.iter().enumerate() {
             let name = SHAPES[i / VARIANTS].name;
             let solid = model.voxels.iter().filter(|v| **v != 0).count();
-            println!("{name}: {solid}");
             assert!((20..20_000).contains(&solid), "{name} has {solid}");
             assert_eq!(model.height % 32, 0, "{name}");
             assert!(model.height <= 64, "{name}");
-            // Everything but what floats stands on the ground.
+            // Everything stands on the ground, or lies on the water.
             assert!(
                 model.voxels[..WIDTH * WIDTH].iter().any(|v| *v != 0),
                 "{name} hovers"

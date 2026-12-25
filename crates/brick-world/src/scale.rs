@@ -1,5 +1,7 @@
 //! How big voxels are.
 
+use brick_core::Config;
+
 /// The size of the world's voxels, which can be chosen when a world is built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scale {
@@ -8,7 +10,7 @@ pub struct Scale {
 
 impl Default for Scale {
     fn default() -> Self {
-        Self::from_centimeters(7.5)
+        Self::from_centimeters(Config::default().voxel_size)
     }
 }
 

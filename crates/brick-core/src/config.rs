@@ -24,7 +24,7 @@ pub enum Unit {
 pub struct Setting {
     /// Name in the file.
     pub key: &'static str,
-    /// Name in the menu. Empty for settings that are only read at startup.
+    /// Name in the menu. Empty for settings that no menu shows.
     pub label: &'static str,
     pub min: f32,
     pub max: f32,
@@ -178,7 +178,8 @@ settings! {
     motion_blur = 0.0, "Bewegungsunschärfe", 0.0..1.0 / 0.05, Percent;
     /// How far fine voxels reach.
     lod = 1.0, "Detailreichweite", 0.3..1.0 / 0.05, Percent;
-    /// Number of rings of detail. Each one doubles the distance.
+    /// How far one sees. Each step doubles the distance. Counts rings of 128 cells with voxels of
+    /// 5 cm. See `rings_for` in `brick-render` for how many rings that takes.
     view = 10.0, "Sichtweite", 4.0..10.0 / 1.0, None, &[
         "", "", "", "", "200 m", "400 m", "800 m", "1,6 km", "3,3 km", "6,5 km", "13 km",
     ];
@@ -269,6 +270,11 @@ impl Config {
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(format!("{}: {e}", path.display())),
         }
+    }
+
+    /// Wind speed in m/s, with what storms add.
+    pub fn wind_speed(&self) -> f32 {
+        self.wind * (1.0 + 2.0 * self.storm)
     }
 
     pub fn save(&self, path: &Path) -> Result<(), String> {

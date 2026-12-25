@@ -65,9 +65,7 @@ static SPANS: Mutex<VecDeque<Span>> = Mutex::new(VecDeque::new());
 pub fn record(span: Span) {
     let mut spans = SPANS.lock().unwrap_or_else(PoisonError::into_inner);
     spans.push_back(span);
-    let Some(horizon) = span.end.checked_sub(KEEP) else {
-        return;
-    };
+    let horizon = span.end - KEEP;
     while spans.front().is_some_and(|old| old.end < horizon) {
         spans.pop_front();
     }
@@ -87,9 +85,7 @@ pub fn since(lane: Lane, name: &'static str, level: Option<u8>, start: Instant) 
 /// Records a span that ended now and took `ms` milliseconds, for when only the duration is known.
 pub fn record_ms(lane: Lane, name: &'static str, ms: f64) {
     let end = Instant::now();
-    let start = end
-        .checked_sub(Duration::from_secs_f64(ms.max(0.0) / 1000.0))
-        .unwrap_or(end);
+    let start = end - Duration::from_secs_f64(ms.max(0.0) / 1000.0);
     record(Span {
         lane,
         name,

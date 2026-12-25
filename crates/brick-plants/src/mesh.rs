@@ -92,7 +92,7 @@ fn add_side(voxels: &[u16], width: usize, side: usize, data: &mut Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::{SHAPES, library};
+    use crate::library;
 
     #[test]
     fn rectangles_cover_every_open_side_once() {
@@ -126,9 +126,5 @@ mod tests {
             }
         }
         assert_eq!(covered, open);
-        for (i, shape) in SHAPES.iter().enumerate() {
-            let count = |mip| data[(i * 12 + mip) * 8 + 6] - data[(i * 12 + mip) * 8];
-            println!("{}: {:?}", shape.name, [0, 1, 2, 3].map(count));
-        }
     }
 }

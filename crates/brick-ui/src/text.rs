@@ -3,6 +3,7 @@
 //! scales.
 
 use crate::atlas::{Atlas, MARGIN};
+use crate::theme;
 use brick_core::png::Image;
 use std::collections::HashMap;
 
@@ -42,7 +43,7 @@ impl Style {
     pub fn pixel(self) -> f32 {
         match self {
             Self::Small => 1.0,
-            Self::Body => 1.5,
+            Self::Body => theme::BLOCK,
             Self::Title => 2.0,
             Self::Huge => 3.0,
         }
@@ -126,9 +127,7 @@ impl Font {
         let mut pen = 0.0;
         for character in text.chars() {
             let glyph = self.glyphs.get(&character);
-            let Some(glyph) = glyph.or_else(|| self.glyphs.get(&'?')) else {
-                continue;
-            };
+            let glyph = glyph.unwrap_or_else(|| &self.glyphs[&'?']);
             place(glyph, pen);
             pen += glyph.advance;
         }

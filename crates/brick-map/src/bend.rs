@@ -3,6 +3,7 @@
 //! does the same, see `bent` in `shaders/map.metal`.
 
 use crate::view::View;
+use brick_core::math::smoothstep;
 
 /// How high land may be over the middle before it ducks, as a share of the land's radius...
 const FREE: f32 = 0.15;
@@ -24,8 +25,8 @@ pub struct Bend {
     /// Height that land comes down to.
     pub base: f32,
     /// Level direction from the middle to the eye.
-    toward: [f32; 2],
-    slope: f32,
+    pub toward: [f32; 2],
+    pub slope: f32,
 }
 
 impl Bend {
@@ -62,11 +63,6 @@ impl Bend {
         let spring = limit * SPRING;
         self.base + limit + spring * (1.0 - (-excess / spring).exp())
     }
-}
-
-pub fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

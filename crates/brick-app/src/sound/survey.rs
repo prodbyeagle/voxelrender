@@ -8,11 +8,11 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 /// Meters between the places that are looked at. They stay where they are when the listener moves.
-const CELL: f32 = 3.0;
+pub const CELL: f32 = 3.0;
 /// How far away things can be heard, in meters.
 pub const REACH: f32 = 54.0;
-/// Up to where waves at the shore are at full volume, how far they carry, and how many cells of them
-/// it takes.
+/// How far away waves at the shore have half their power left, how far they carry, and how many cells
+/// of them it takes.
 pub const SEA: (f32, f32) = (5.0, 48.0);
 pub const SEA_ENOUGH: f32 = 5.0;
 /// After moving this far, it is time to look again, in meters.
@@ -192,8 +192,8 @@ pub struct Heard {
     pub distance: f32,
 }
 
-/// Adds up sources. Each is at full volume up to `near`, and `enough` of them close by are as loud
-/// as it gets.
+/// Adds up sources. Each has half its power left at `near` and none at `far`, and `enough` of them
+/// close by are as loud as it gets.
 pub fn gather(
     sources: impl Iterator<Item = ([f32; 3], f32)>,
     ear: [f32; 3],

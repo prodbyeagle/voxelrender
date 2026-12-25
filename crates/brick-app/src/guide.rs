@@ -1,12 +1,13 @@
 //! What leads the player to a waypoint while playing: a strip with the directions at the top, a
 //! picture where the waypoint is, and short notes.
 
+use crate::look::{COMPASS, shortest_turn};
 use crate::map::{describe_distance, distance, label};
 use crate::waypoints::{ICONS, Waypoint, Waypoints};
 use brick_gen::Terrain;
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
-use std::f32::consts::{PI, TAU};
+use brick_ui::{Align, Color, Fill, Rect, Style, Ui, faded, theme};
+use std::f32::consts::TAU;
 
 /// Closer than this, in meters, the player has arrived.
 const ARRIVED: f64 = 2.5;
@@ -194,12 +195,11 @@ fn show_strip(
     target: &Waypoint,
     (width, _): (f32, f32),
 ) {
-    const NAMES: [&str; 8] = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
     let strip = STRIP.min(width - 40.0);
     let middle = width * 0.5;
     // Where a direction is on the strip, and how well one can see it.
     let place = |angle: f32| {
-        let off = (angle - camera.yaw + PI).rem_euclid(TAU) - PI;
+        let off = shortest_turn(angle - camera.yaw);
         let share = off / (STRIP_ANGLE * 0.5);
         let fade = ((1.0 - share.abs()) * 3.5).clamp(0.0, 1.0);
         (middle + share * strip * 0.5, share, fade)
@@ -217,7 +217,7 @@ fn show_strip(
             let is_main = i % 6 == 0;
             let style = if is_main { Style::Body } else { Style::Small };
             let color: Color = [1.0, 1.0, 1.0, fade * if is_main { 0.95 } else { 0.55 }];
-            painter.text(NAMES[i / 3], [x, TOP], style, Align::Center, color);
+            painter.text(COMPASS[i / 3], [x, TOP], style, Align::Center, color);
         } else {
             let fill = Fill {
                 color: [1.0, 1.0, 1.0, 0.28 * fade],
@@ -237,14 +237,14 @@ fn show_strip(
 }
 
 fn show_note(ui: &mut Ui, text: &str, (width, height): (f32, f32), opacity: f32) {
-    let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
     let sign = ui.theme.sign;
     let painter = &mut ui.painter;
     let wide = painter.measure(text, Style::Title) + 44.0;
     let area = Rect::new((width - wide) * 0.5, height * 0.17, wide, 44.0);
     painter.rect(area, sign.faded(opacity));
     let at = [width * 0.5, area.y + 22.0];
-    painter.text(text, at, Style::Title, Align::Center, faded(theme::TEXT));
+    let color = faded(theme::TEXT, opacity);
+    painter.text(text, at, Style::Title, Align::Center, color);
 }
 
 #[cfg(test)]

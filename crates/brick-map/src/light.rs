@@ -1,7 +1,7 @@
 //! The light on the map. It follows the time of day, but never gets so dark or so low that the land
 //! could not be read.
 
-use brick_core::{Vec3, math::vec3};
+use brick_core::{Vec3, math::smoothstep, math::vec3};
 
 /// How high the sun or the moon stands at least, and at most, as the sine of the angle.
 const LOWEST: f32 = 0.50;
@@ -77,12 +77,6 @@ impl Light {
             stars: DAY.stars * day + DUSK.stars * dusk + NIGHT.stars * night,
         }
     }
-}
-
-/// Goes from 0 to 1 between the edges, which may be in either order.
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! Squares of land as they are shown, and the threads that work them out.
 
-use crate::levels::{LEVELS, Levels};
+use crate::levels::Levels;
 use brick_core::Pod;
 use brick_gen::{Spot, Terrain};
 use brick_world::materials::AIR;
@@ -85,8 +85,7 @@ impl Tile {
             key.at.map(|c| c * COLUMNS),
             COLUMNS,
         );
-        // The coarsest level has none to take its shape from.
-        let next = (key.level + 1).min(LEVELS);
+        let next = key.level + 1;
         let half = COLUMNS / 2;
         let coarse = terrain.overview(levels.in_world(next), key.at.map(|c| c * half), half);
         let cells: Vec<Cell> = own

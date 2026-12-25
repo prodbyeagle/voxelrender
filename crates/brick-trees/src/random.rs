@@ -1,5 +1,7 @@
 //! Random numbers and noise that are the same on every computer.
 
+use brick_core::math;
+
 /// Xorshift.
 pub struct Random(u32);
 
@@ -31,14 +33,8 @@ impl Random {
 }
 
 /// A number from 0 to 1 for a place.
-pub fn hash(seed: u32, at: [i32; 3]) -> f32 {
-    let mut h = seed ^ 0x9E37_79B9;
-    for v in at {
-        h = (h ^ v as u32).wrapping_mul(0xCC9E_2D51);
-        h = (h ^ h >> 15).wrapping_mul(0x1B87_3593);
-        h ^= h >> 13;
-    }
-    (h >> 8) as f32 / (1 << 24) as f32
+pub fn hash(seed: u32, [x, y, z]: [i32; 3]) -> f32 {
+    (math::hash(seed, x, y, z) >> 8) as f32 / (1 << 24) as f32
 }
 
 /// Smooth noise from -1 to 1 that changes over a distance of about 1.

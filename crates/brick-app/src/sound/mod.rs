@@ -20,15 +20,15 @@ pub use panel::{Debug, show_controls, show_panel};
 use bank::Bank;
 use brick_audio::tools::{Drift, Rng};
 use brick_audio::{BUSES, Engine, Key, Levels, Listener, Params, Place, Scene, loudness};
-use brick_core::{Config, info};
+use brick_core::{Config, info, math::smoothstep};
 use brick_gen::{Biome, Terrain};
-use brick_render::Camera;
+use brick_render::{Camera, wind_force};
 use brick_ui::Feedback;
 use brick_world::{Voxel, materials::WATER};
-use room::{Room, distance};
+use room::{RAYS, Room, distance};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use survey::{Cell, Heard, Kind, SEA, SEA_ENOUGH, Surveyor, gather};
+use survey::{CELL, Cell, Heard, Kind, SEA, SEA_ENOUGH, Surveyor, gather};
 
 /// Groups of sounds with a volume of their own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -532,7 +532,7 @@ impl Sounds {
                 }
             }
             let sea = self.beds[0].now.heard.gain;
-            let wind = force(wind(config));
+            let wind = wind_force(config.wind_speed());
             if self.rng.unit() < chance(sea.sqrt() * (0.35 + 0.35 * wind))
                 && let Some(at) = self.find_place(|cell| cell.coast, 30.0)
             {
@@ -546,7 +546,7 @@ impl Sounds {
         }
         let closed = self.room.closed;
         if self.rng.unit() < chance(0.35 * closed * closed) {
-            let i = self.rng.below(64);
+            let i = self.rng.below(RAYS);
             if let Some(offset) = self.room.ceiling(i) {
                 let point = std::array::from_fn(|i| self.listener.at[i] + offset[i]);
                 let place = Place::At {
@@ -600,8 +600,9 @@ impl Sounds {
         for _ in 0..80 {
             let cell = &cells[self.rng.below(cells.len())];
             let [x, y, z] = cell.at;
+            let mut aside = || self.rng.noise() * CELL * 0.5;
             // Anywhere in the cell.
-            let at = [x + self.rng.noise() * 1.5, y, z + self.rng.noise() * 1.5];
+            let at = [x + aside(), y, z + aside()];
             if fits(cell) && distance(at, self.listener.at) < reach {
                 return Some(at);
             }
@@ -630,8 +631,8 @@ impl Sounds {
         let above_ground = here.map_or(0.0, |cell| ear[1] - cell.at[1]);
         let trees = here.map_or(0.0, |cell| cell.trees);
 
-        let speed = wind(config);
-        let force = force(speed);
+        let speed = config.wind_speed();
+        let force = wind_force(speed);
         let gust = 0.55 + 0.75 * self.gust.advance(seconds);
         let exposed = smoothstep(3.0, 25.0, above_ground) + 0.5 * smoothstep(20.0, 45.0, ear[1]);
         let night = night(config.time);
@@ -707,7 +708,6 @@ impl Sounds {
             size: self.room.size,
             night,
             wind: speed,
-            ground: self.impression.ground,
             yaw: moment.camera.yaw,
             ..self.impression
         };
@@ -893,26 +893,10 @@ fn dull(distance: f32) -> f32 {
     18_000.0 / (1.0 + distance / 28.0)
 }
 
-/// In m/s, with what storms add.
-fn wind(config: &Config) -> f32 {
-    config.wind * (1.0 + 2.0 * config.storm)
-}
-
-/// From calm, at 0, to a storm, at 1.
-fn force(speed: f32) -> f32 {
-    1.0 - (-speed.max(0.0) / 11.0).exp()
-}
-
 /// From 0, by day, to 1, at night. `time` is in hours.
 fn night(time: f32) -> f32 {
     let height = ((time - 6.0) / 12.0 * std::f32::consts::PI).sin();
     smoothstep(0.12, -0.1, height)
-}
-
-/// Goes from 0 to 1 between the edges, which may be in either order.
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]

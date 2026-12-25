@@ -50,10 +50,6 @@ impl Filter {
         self.split(x, tuning)[0]
     }
 
-    pub fn band(&mut self, x: f32, tuning: &Tuning) -> f32 {
-        self.split(x, tuning)[1]
-    }
-
     pub fn high(&mut self, x: f32, tuning: &Tuning) -> f32 {
         self.split(x, tuning)[2]
     }

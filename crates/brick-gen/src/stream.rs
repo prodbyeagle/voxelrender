@@ -3,10 +3,10 @@
 use crate::Terrain;
 use crate::terrain::{Filling, Grounds};
 use brick_core::trace::{self, Lane};
-use brick_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, RING_CELLS, RING_LEVELS, RING_VOXELS};
+use brick_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, PALETTE_SIZE};
 use brick_world::{
-    CellBox, RingUpdate, Voxels, WaterTexel, cell_index, is_plant, materials::AIR,
-    measure_empty_space,
+    CellBox, RING_CELLS, RING_LEVELS, RING_VOXELS, RingUpdate, Voxels, WaterTexel, cell_index,
+    is_plant, materials::AIR, measure_empty_space,
 };
 use std::cell;
 use std::cmp::Reverse;
@@ -153,29 +153,28 @@ impl Builder {
 
     /// Centers a ring if it needs to be, and grows it by a step.
     fn improve(&mut self, level: usize, focus: Focus) -> RingUpdate {
+        let (origin, grown) = self.next_step(level, focus);
+        let filled = grown.map(|corner| corner.map(|cell| cell.clamp(0, CELLS)));
+        self.build(level, origin, if focus.at_once { FULL } else { filled })
+    }
+
+    /// Where a loaded ring should be, and what is filled there once it has grown by a step in every
+    /// direction. That box may reach out of the ring.
+    fn next_step(&self, level: usize, focus: Focus) -> ([i32; 3], CellBox) {
         let ring = self.rings[level].as_ref().expect("the ring is loaded");
         let origin = if self.off_center(level, focus) > SLACK_CELLS {
             centered(level, focus.target(level))
         } else {
             ring.origin
         };
-        // Keep what is there, and grow it by a step in every direction.
         let cell_size = (BRICK_SIZE as i32) << level;
         let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - ring.origin[a]) / cell_size);
         let [low, high] = ring.filled;
-        let filled = [
-            std::array::from_fn(|a| (low[a] - moved[a] - GROW_CELLS).clamp(0, CELLS)),
-            std::array::from_fn(|a| (high[a] - moved[a] + GROW_CELLS).clamp(0, CELLS)),
+        let grown = [
+            std::array::from_fn(|a| low[a] - moved[a] - GROW_CELLS),
+            std::array::from_fn(|a| high[a] - moved[a] + GROW_CELLS),
         ];
-        self.build(level, origin, if focus.at_once { FULL } else { filled })
-    }
-
-    /// Like [`Builder::advance`], but only for one ring.
-    pub fn advance_level(&mut self, level: usize, focus: Focus) -> Option<RingUpdate> {
-        if !self.surrounds(level, focus.position) {
-            return Some(self.start(level, focus));
-        }
-        (self.urgency(level, focus) >= 1.0).then(|| self.improve(level, focus))
+        (origin, grown)
     }
 
     fn surrounds(&self, level: usize, position: [i32; 3]) -> bool {
@@ -189,23 +188,14 @@ impl Builder {
     /// Whether one step of [`Builder::improve`] would leave the viewer inside a loaded ring. Checked
     /// in the ring's new position, since moving it moves what it already holds.
     fn is_near(&self, level: usize, focus: Focus) -> bool {
-        let Some(ring) = self.rings[level].as_ref() else {
+        if self.rings[level].is_none() {
             return false;
-        };
-        let origin = if self.off_center(level, focus) > SLACK_CELLS {
-            centered(level, focus.target(level))
-        } else {
-            ring.origin
-        };
+        }
+        let (origin, [low, high]) = self.next_step(level, focus);
         let cell_size = (BRICK_SIZE as i32) << level;
-        let moved: [i32; 3] = std::array::from_fn(|a| (origin[a] - ring.origin[a]) / cell_size);
-        let at: [i32; 3] =
-            std::array::from_fn(|a| (focus.position[a] - origin[a]).div_euclid(cell_size));
-        let [low, high] = ring.filled;
         (0..3).all(|a| {
-            let grown_low = low[a] - moved[a] - GROW_CELLS;
-            let grown_high = high[a] - moved[a] + GROW_CELLS;
-            at[a] >= grown_low + MARGIN_CELLS && at[a] < grown_high - MARGIN_CELLS
+            let at = (focus.position[a] - origin[a]).div_euclid(cell_size);
+            at >= low[a] + MARGIN_CELLS && at < high[a] - MARGIN_CELLS
         })
     }
 
@@ -428,14 +418,14 @@ fn pack(voxels: &Voxels) -> Brick {
         }
     }
     counts.sort_by_key(|(count, voxel)| (is_plant(*voxel), Reverse((*count, *voxel))));
-    let common = &counts[..16];
+    let common = &counts[..PALETTE_SIZE];
     let keep = |voxel: &u16| *voxel == 0 || common.iter().any(|(_, material)| material == voxel);
     let reduced = voxels.map(|voxel| match voxel {
         _ if keep(&voxel) => voxel,
         _ if is_plant(voxel) => 0,
         _ => common[0].1,
     });
-    Brick::pack(&reduced).expect("sixteen materials fit")
+    Brick::pack(&reduced).expect("the materials fit")
 }
 
 /// Runs a [`Builder`] on background threads.
@@ -502,6 +492,15 @@ impl Streamer {
     }
 }
 
+fn cores() -> usize {
+    thread::available_parallelism().map_or(1, NonZero::get)
+}
+
+/// Threads that build rings while the game runs. Two cores are left to the renderer and the system.
+pub fn background_threads() -> usize {
+    cores().saturating_sub(2).max(1)
+}
+
 /// Answers every request with a ring, or with `None` if there is nothing left to do. Ends together
 /// with the [`Streamer`].
 fn work(
@@ -510,15 +509,11 @@ fn work(
     updates: &Sender<Option<RingUpdate>>,
     slots: &Receiver<Vec<u32>>,
 ) {
-    let cores = thread::available_parallelism().map_or(1, NonZero::get);
-    let mut builder = Builder::new(terrain, cores);
+    let (all, background) = (cores(), background_threads());
+    let mut builder = Builder::new(terrain, all);
     for focus in requests {
-        // Leave two cores to the renderer and the system, unless there is nothing to see yet.
-        builder.threads = if focus.at_once {
-            cores
-        } else {
-            cores.saturating_sub(2).max(1)
-        };
+        // While there is nothing to see yet, nothing else needs a core.
+        builder.threads = if focus.at_once { all } else { background };
         slots.try_iter().for_each(|slots| builder.release(slots));
         if updates.send(builder.advance(focus)).is_err() {
             break;

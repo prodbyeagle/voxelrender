@@ -35,6 +35,8 @@ pub(crate) const RAGGED: f32 = 3.0 * VOXEL;
 pub(crate) const THICK: f32 = 2.0 * BLOCK;
 pub(crate) const ROW: f32 = 32.0;
 pub(crate) const TITLE: f32 = 58.0;
+/// Height of an entry of a list, see [`crate::Ui::item`].
+pub const ITEM: f32 = 38.0;
 
 /// Red, green and blue as on screen, of what the world is made of.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,8 +103,6 @@ fn lit(color: [f32; 3], goal: f32, strength: f32) -> Color {
 pub struct Theme {
     pub materials: Materials,
     pub accent: Color,
-    /// For text on the accent color.
-    pub ink: Color,
     /// A piece of land, without the turf on it.
     pub panel: Fill,
     /// What lies over the world while playing, and hides less of it.
@@ -163,7 +163,6 @@ impl Theme {
         Self {
             materials,
             accent,
-            ink: lit([accent[0], accent[1], accent[2]], 0.10, 0.7),
             panel: Fill {
                 color: [r, g, b, 1.0],
                 under: lit(rock, 0.145, 1.0),
@@ -257,7 +256,6 @@ mod tests {
                 assert!(contrast(theme.accent, ground) > 4.5, "{color:?}");
             }
             assert!(contrast(TEXT, theme.raised.color) > 4.5, "{color:?}");
-            assert!(contrast(theme.ink, theme.accent) > 4.5, "{color:?}");
         }
     }
 }

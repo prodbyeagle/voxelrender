@@ -47,7 +47,6 @@ impl Camera {
         self.position.map(|p| p.floor() as i32)
     }
 
-    /// The view for shaders, which count positions from `base`.
     /// Pixels shift by this fraction of one, differently in every frame. Over time, each pixel then
     /// sees everything it covers, which is what makes edges smooth.
     pub(crate) fn jitter(index: u32) -> [f32; 2] {
@@ -63,6 +62,7 @@ impl Camera {
         [halton(2), halton(3)]
     }
 
+    /// The view for shaders, which count positions from `base`.
     pub(crate) fn view(&self, base: [i32; 3], aspect: f32) -> View {
         let (forward, right) = (self.forward(), self.right());
         let half_height = (self.fov * 0.5).tan();

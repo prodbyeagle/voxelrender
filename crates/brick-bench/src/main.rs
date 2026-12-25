@@ -42,8 +42,8 @@ const VIEWS: &[(&str, &[&str])] = &[
     ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
 ];
 
-/// Fast ways through the world, to see whether it keeps up. The first two test a long view and a
-/// dense forest on their own, the others both together.
+/// Fast ways through the world, to see whether it keeps up: with a long view, in a dense forest, and
+/// with both at once. The others are a long view over other land, and one at twice the speed.
 const FLIGHTS: &[(&str, &[&str])] = &[
     (
         "long view",
@@ -123,16 +123,9 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if args.generation {
-        return match compare_generation(args.rounds) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("error: {error}");
-                ExitCode::from(2)
-            }
-        };
-    }
-    let result = if args.flights {
+    let result = if args.generation {
+        compare_generation(args.rounds).map(|()| true)
+    } else if args.flights {
         fly(&args)
     } else {
         compare(&args)
@@ -149,14 +142,13 @@ fn main() -> ExitCode {
 
 /// Measures the CPU time to create the near ring and then grow it, with fresh terrain each round.
 fn compare_generation(rounds: usize) -> Result<(), String> {
-    use brick_gen::{Builder, Focus, Terrain};
+    use brick_gen::{Builder, Focus, Terrain, background_threads};
     use std::sync::Arc;
     use std::time::Instant;
 
-    let threads = std::thread::available_parallelism()
-        .map_or(1, |count| count.get().saturating_sub(2).max(1));
-    let mut start = Vec::with_capacity(rounds);
-    let mut grow = Vec::with_capacity(rounds);
+    const STAGES: [&str; 2] = ["first ring", "ring growth"];
+    let threads = background_threads();
+    let mut totals: [Vec<f64>; 2] = std::array::from_fn(|_| Vec::with_capacity(rounds));
     let mut phases: [[Vec<f64>; 4]; 2] =
         std::array::from_fn(|_| std::array::from_fn(|_| Vec::with_capacity(rounds)));
     for round in 0..rounds {
@@ -166,41 +158,26 @@ fn compare_generation(rounds: usize) -> Result<(), String> {
             rings: 1,
             ..Focus::default()
         };
-        let before = Instant::now();
-        let update = builder
-            .advance(focus)
-            .ok_or("generator did not create its first ring")?;
-        start.push(before.elapsed().as_secs_f64() * 1000.0);
-        let times = builder.last_timings();
-        for (samples, duration) in
-            phases[0]
-                .iter_mut()
-                .zip([times.fill, times.slots, times.empty_space, times.reuse])
-        {
-            samples.push(duration.as_secs_f64() * 1000.0);
+        for ((stage, totals), phases) in STAGES.iter().zip(&mut totals).zip(&mut phases) {
+            let before = Instant::now();
+            let update = builder
+                .advance(focus)
+                .ok_or_else(|| format!("generator had nothing to do for the {stage}"))?;
+            totals.push(before.elapsed().as_secs_f64() * 1000.0);
+            let times = builder.last_timings();
+            let times = [times.fill, times.slots, times.empty_space, times.reuse];
+            for (samples, duration) in phases.iter_mut().zip(times) {
+                samples.push(duration.as_secs_f64() * 1000.0);
+            }
+            drop(update);
         }
-        drop(update);
-
-        let before = Instant::now();
-        let update = builder
-            .advance(focus)
-            .ok_or("generator did not grow its first ring")?;
-        grow.push(before.elapsed().as_secs_f64() * 1000.0);
-        let times = builder.last_timings();
-        for (samples, duration) in
-            phases[1]
-                .iter_mut()
-                .zip([times.fill, times.slots, times.empty_space, times.reuse])
-        {
-            samples.push(duration.as_secs_f64() * 1000.0);
-        }
-        drop(update);
     }
     println!("CPU world generation, median of {rounds} fresh seeds, {threads} worker threads");
     println!("{:<18} {:>12}", "stage", "median ms");
-    println!("{:<18} {:>12.2}", "first ring", median(&mut start));
-    println!("{:<18} {:>12.2}", "ring growth", median(&mut grow));
-    for (stage, samples) in ["first ring", "ring growth"].into_iter().zip(&mut phases) {
+    for (stage, totals) in STAGES.iter().zip(&mut totals) {
+        println!("{stage:<18} {:>12.2}", median(totals));
+    }
+    for (stage, samples) in STAGES.iter().zip(&mut phases) {
         println!(
             "{stage} phases (median ms): fill {:.2}, slots {:.2}, empty-space {:.2}, reuse {:.2}",
             median(&mut samples[0]),
@@ -231,16 +208,8 @@ fn fly(args: &Args) -> Result<bool, String> {
     let mut keeps_up = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
     for (name, view) in FLIGHTS.iter().filter(|(name, _)| chosen(name)) {
-        let mut command = Command::new(&game);
-        command
-            .current_dir(&empty)
-            .args(["--screenshot", "flight.png", "--size", "2560x1440"])
-            .args(["--frames", FLIGHT_FRAMES, "--holes"])
-            .args(*view)
-            .args(&args.game)
-            .stderr(Stdio::piped());
-        let output = command.output().map_err(|e| e.to_string())?;
-        let log = String::from_utf8_lossy(&output.stderr);
+        let options = ["flight.png", "--frames", FLIGHT_FRAMES, "--holes"];
+        let log = game_log(&game, &empty, &options, view, &args.game)?;
         // The number after a word, in the line that starts with a name.
         let number = |line: &str, word: &str| -> Result<f64, String> {
             let start = format!("{line}: ");
@@ -349,18 +318,31 @@ fn build(tree: &Path, target: &Path) -> Result<PathBuf, String> {
     Ok(target.join("release/brickstorm"))
 }
 
-/// Renders a view and returns the median GPU time.
-fn measure(game: &Path, directory: &Path, view: &[&str], extra: &[String]) -> Result<f64, String> {
+/// Renders a view into a picture and returns what the game logs. `options` start with the name of
+/// the picture.
+fn game_log(
+    game: &Path,
+    directory: &Path,
+    options: &[&str],
+    view: &[&str],
+    extra: &[String],
+) -> Result<String, String> {
     let mut command = Command::new(game);
     command
         .current_dir(directory)
-        .args(["--screenshot", "frame.png", "--size", "2560x1440"])
-        .args(["--frames", "120"])
+        .args(["--size", "2560x1440", "--screenshot"])
+        .args(options)
         .args(view)
         .args(extra)
         .stderr(Stdio::piped());
     let output = command.output().map_err(|e| e.to_string())?;
-    let log = String::from_utf8_lossy(&output.stderr);
+    Ok(String::from_utf8_lossy(&output.stderr).into_owned())
+}
+
+/// Renders a view and returns the median GPU time.
+fn measure(game: &Path, directory: &Path, view: &[&str], extra: &[String]) -> Result<f64, String> {
+    let options = ["frame.png", "--frames", "120"];
+    let log = game_log(game, directory, &options, view, extra)?;
     log.lines()
         .find_map(|line| line.split_once("gpu: ")?.1.split_once("p50 "))
         .and_then(|(_, rest)| rest.split(',').next()?.trim().parse().ok())

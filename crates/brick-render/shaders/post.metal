@@ -1,4 +1,4 @@
-// Effects on the whole image: bloom, smoothing edges, and sharpening.
+// Effects on the whole image: bloom, motion blur, beacons, smoothing edges, and sharpening.
 
 // Makes the image smaller for bloom. Each tap averages four pixels of the source.
 kernel void bloom_down(constant float &is_toned [[buffer(0)]],

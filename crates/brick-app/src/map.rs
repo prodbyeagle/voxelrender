@@ -3,14 +3,15 @@
 
 use crate::icons;
 use crate::input::{BACKSPACE, Input, key};
+use crate::look::{shortest_turn, walk_direction};
 use crate::waypoints::{self, ICONS, LONGEST_NAME, Waypoint, Waypoints};
-use brick_core::{Vec3, error, math::vec3};
+use brick_core::{Vec3, error, math::smoothstep};
 use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
 use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
-use std::f32::consts::{PI, TAU};
+use brick_ui::{Align, Color, Fill, Rect, Style, Ui, faded, theme};
+use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -448,9 +449,7 @@ impl MapScreen {
             *from += (to - *from) * moved;
         }
         view.width = width;
-        // The short way around.
-        let turn = (goal.yaw - view.yaw + PI).rem_euclid(TAU) - PI;
-        view.yaw += turn * share;
+        view.yaw += shortest_turn(goal.yaw - view.yaw) * share;
         view.pitch += (goal.pitch - view.pitch) * share;
         // Mountains lift the view slowly, as it should not bump over every rock. In the fog, the
         // view does not tell what is below.
@@ -655,8 +654,7 @@ impl MapScreen {
             |positive, negative| f32::from(input.held(positive)) - f32::from(input.held(negative));
         let (ahead, aside) = (axis(key::W, key::S), axis(key::D, key::A));
         if ahead != 0.0 || aside != 0.0 {
-            let (sin, cos) = self.view.yaw.sin_cos();
-            let way = vec3(sin * ahead + cos * aside, 0.0, sin * aside - cos * ahead).normalized();
+            let way = walk_direction(self.view.yaw, ahead, aside);
             let fast = if input.held(key::SHIFT) { 2.5 } else { 1.0 };
             let by = self.view.width * KEY_PAN * fast * f64::from(seconds);
             self.goal.focus[0] += f64::from(way.x) * by;
@@ -689,12 +687,11 @@ impl MapScreen {
     fn click(&mut self, cursor: [f32; 2], at: (f64, f64), around: &Around, points: &mut Waypoints) {
         if let Some(i) = self.point_at(cursor, points) {
             self.selected = Some(i);
-            let (place, is_near) = self.within(points.all()[i].at);
+            let (_, is_near) = self.within(points.all()[i].at);
             if !is_near {
                 self.goal.focus = points.all()[i].at;
             }
             self.last_click = None;
-            self.hover = Some(place);
             return;
         }
         let is_second = self.last_click.is_some_and(|(last, when)| {
@@ -758,14 +755,13 @@ impl MapScreen {
             self.add_waypoints(&mut models, points);
             self.add_cursor(&mut models);
         }
-        let ease = self.cover * self.cover * (3.0 - 2.0 * self.cover);
         let scene = Scene {
             view: self.view,
             light: Light::new(around.sun),
             seconds: self.seconds,
             risen: self.risen,
-            backdrop: ease,
-            cleared: self.cleared * self.cleared * (3.0 - 2.0 * self.cleared),
+            backdrop: smoothstep(0.0, 1.0, self.cover),
+            cleared: smoothstep(0.0, 1.0, self.cleared),
             blocks: &models.blocks,
             beams: &models.beams,
         };
@@ -774,8 +770,7 @@ impl MapScreen {
 
     /// Things appear once the land is there.
     fn grown(&self) -> f32 {
-        let t = ((self.risen - 0.55) / 0.4).clamp(0.0, 1.0);
-        t * t * (3.0 - 2.0 * t)
+        smoothstep(0.55, 0.95, self.risen)
     }
 
     fn add_trail(&self, models: &mut Models) {
@@ -907,21 +902,7 @@ impl MapScreen {
             return;
         }
         let y = f64::from(self.map.height(at)) + self.view.width * 0.004;
-        for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let long = reach as f32 + thin;
-            let is_across = dx != 0.0;
-            models.blocks.push(Block {
-                at: [at[0] + dx * reach, y, at[1] + dz * reach],
-                size: [
-                    if is_across { thin } else { long },
-                    thin,
-                    if is_across { long } else { thin },
-                ],
-                yaw: 0.0,
-                color: linear(color),
-                glow: 1.0,
-            });
-        }
+        models.add_square([at[0], y, at[1]], reach, thin, linear(color));
     }
 
     fn add_waypoints(&self, models: &mut Models, points: &Waypoints) {
@@ -1029,17 +1010,7 @@ impl MapScreen {
             .fold(f32::MIN, f32::max);
         let thin = (self.view.width * 0.0011) as f32;
         let y = f64::from(top + thin);
-        for (x, z) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let long = half as f32 + thin;
-            let (size_x, size_z) = if x != 0.0 { (thin, long) } else { (long, thin) };
-            models.blocks.push(Block {
-                at: [at[0] + x * half, y, at[1] + z * half],
-                size: [size_x, thin, size_z],
-                yaw: 0.0,
-                color: [1.0; 4],
-                glow: 1.0,
-            });
-        }
+        models.add_square([at[0], y, at[1]], half, thin, [1.0; 4]);
     }
 
     /// Everything around the map: names, the waypoint that was chosen, and where one is. `top` is
@@ -1167,7 +1138,6 @@ impl MapScreen {
         let area = self.compass();
         let middle = [area.x + COMPASS, area.y + COMPASS];
         self.covered.push(area);
-        let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
         let dial = Fill {
             radius: COMPASS,
             ..ui.theme.sign
@@ -1183,7 +1153,7 @@ impl MapScreen {
             if name.is_empty() {
                 let dot = Rect::new(at[0] - 1.0, at[1] - 1.0, 2.0, 2.0);
                 let fill = Fill {
-                    color: faded([1.0, 1.0, 1.0, 0.4]),
+                    color: faded([1.0, 1.0, 1.0, 0.4], opacity),
                     ..Fill::default()
                 };
                 ui.painter.rect(dot, fill);
@@ -1196,7 +1166,7 @@ impl MapScreen {
             };
             let style = if i == 0 { Style::Body } else { Style::Small };
             ui.painter
-                .text(name, at, style, Align::Center, faded(color));
+                .text(name, at, style, Align::Center, faded(color, opacity));
         }
     }
 
@@ -1211,7 +1181,6 @@ impl MapScreen {
     fn show_modes(&mut self, ui: &mut Ui, around: &Around, opacity: f32) {
         let area = self.modes();
         self.covered.push(area);
-        let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
         ui.painter.rect(area, ui.theme.sunk.faded(opacity));
         let half = area.width * 0.5;
         for (i, name) in MODES.iter().enumerate() {
@@ -1227,7 +1196,7 @@ impl MapScreen {
             };
             let at = [part.x + half * 0.5, part.y + part.height * 0.5];
             ui.painter
-                .text(name, at, Style::Small, Align::Center, faded(color));
+                .text(name, at, Style::Small, Align::Center, faded(color, opacity));
         }
     }
 
@@ -1328,7 +1297,6 @@ impl MapScreen {
         top: f32,
     ) -> Option<Request> {
         let player = around.player();
-        self.selected = self.selected.filter(|i| *i < points.all().len());
         let area = |height: f32| {
             let most = self.size.1 - top - GROWING - MARGIN - 90.0;
             let height = Ui::panel_height(height);
@@ -1347,7 +1315,7 @@ impl MapScreen {
                 .map(|(i, point)| (i, distance(point.at, player)))
                 .collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let area = area(38.0 * order.len() as f32);
+            let area = area(theme::ITEM * order.len() as f32);
             self.covered.push(area);
             let mut chosen = None;
             ui.panel("Wegpunkte", "", area, |ui| {
@@ -1456,6 +1424,27 @@ struct Models {
     beams: Vec<Block>,
 }
 
+impl Models {
+    /// Adds four bars around a square whose sides are `reach` from its middle.
+    fn add_square(&mut self, at: [f64; 3], reach: f64, thin: f32, color: Color) {
+        let long = reach as f32 + thin;
+        for (dx, dz) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+            let (size_x, size_z) = if dx != 0.0 {
+                (thin, long)
+            } else {
+                (long, thin)
+            };
+            self.blocks.push(Block {
+                at: [at[0] + dx * reach, at[1], at[2] + dz * reach],
+                size: [size_x, thin, size_z],
+                yaw: 0.0,
+                color,
+                glow: 1.0,
+            });
+        }
+    }
+}
+
 /// Light that stands on a place and fades upwards. `thin` is half its width.
 fn beam(at: [f64; 2], ground: f64, height: f64, thin: f64, color: [f32; 3], alpha: f32) -> Block {
     let [r, g, b, _] = linear(color);
@@ -1514,6 +1503,7 @@ pub fn label(ui: &mut Ui, text: &str, [x, y]: [f32; 2], opacity: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brick_core::math::vec3;
     use brick_sys::AutoreleasePool;
     use std::time::{Duration, Instant};
 

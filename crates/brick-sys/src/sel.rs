@@ -97,7 +97,6 @@ selectors! {
     new_compute_pipeline = "newComputePipelineStateWithFunction:error:";
     new_library_with_source = "newLibraryWithSource:options:error:";
     new_texture = "newTextureWithDescriptor:";
-    supports_raytracing = "supportsRaytracing";
 
     // MTLCounterSet, MTLCounterSampleBuffer and the attachments that sample into them
     counter_sets = "counterSets";

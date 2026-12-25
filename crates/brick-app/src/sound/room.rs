@@ -1,9 +1,11 @@
 //! What is close around the listener: looks along rays through the voxels that are loaded.
 
 use super::bank::{Sound, step_on};
+use brick_core::math::smoothstep;
 use brick_world::{Voxel, materials::*};
+use std::sync::LazyLock;
 
-const RAYS: usize = 64;
+pub const RAYS: usize = 64;
 /// Rays per frame. All of them take 16 frames.
 const PER_FRAME: usize = 4;
 /// How far they look, in meters, and how far they go in each step, in voxels.
@@ -51,12 +53,14 @@ impl Default for Room {
 }
 
 /// Directions that are evenly spread over a sphere.
-fn direction(i: usize) -> [f32; 3] {
-    let y = 1.0 - (i as f32 + 0.5) * 2.0 / RAYS as f32;
-    let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
-    let flat = (1.0 - y * y).sqrt();
-    [cos * flat, y, sin * flat]
-}
+static DIRECTIONS: LazyLock<[[f32; 3]; RAYS]> = LazyLock::new(|| {
+    std::array::from_fn(|i| {
+        let y = 1.0 - (i as f32 + 0.5) * 2.0 / RAYS as f32;
+        let (sin, cos) = (i as f32 * 2.399_963).sin_cos();
+        let flat = (1.0 - y * y).sqrt();
+        [cos * flat, y, sin * flat]
+    })
+});
 
 /// Whether sound bounces off it. Trees let it pass.
 fn reflects(voxel: Voxel) -> bool {
@@ -79,7 +83,7 @@ impl Room {
         for _ in 0..PER_FRAME {
             let i = self.next;
             self.next = (i + 1) % RAYS;
-            let ray = direction(i);
+            let ray = DIRECTIONS[i];
             let steps = (REACH / (meters * STEP)) as usize;
             self.hits[i] = None;
             for step in 1..steps {
@@ -99,15 +103,23 @@ impl Room {
             }
         }
         // The ground is everywhere. What matters is whether there is something above and around.
-        let upper = || (0..RAYS).filter(|i| direction(*i)[1] > 0.1);
-        let hits = || upper().filter_map(|i| self.hits[i]);
-        let count = hits().count() as f32;
-        let share = count / upper().count() as f32;
-        let closed = ((share - 0.4) / 0.45).clamp(0.0, 1.0);
+        let (mut upper, mut count, mut sum) = (0.0, 0.0, 0.0);
+        for (_, hit) in DIRECTIONS
+            .iter()
+            .zip(&self.hits)
+            .filter(|(ray, _)| ray[1] > 0.1)
+        {
+            upper += 1.0;
+            if let Some(distance) = hit {
+                count += 1.0;
+                sum += distance;
+            }
+        }
+        let closed = smoothstep(0.4, 0.85, count / upper);
         let follow = 1.0 - (-SPEED * seconds).exp();
-        self.closed += (closed * closed * (3.0 - 2.0 * closed) - self.closed) * follow;
+        self.closed += (closed - self.closed) * follow;
         if count > 0.0 {
-            self.size += (hits().sum::<f32>() / count - self.size) * follow;
+            self.size += (sum / count - self.size) * follow;
         }
 
         let eye = eye.map(|c| (c * f64::from(meters)) as f32);
@@ -128,8 +140,7 @@ impl Room {
     /// How much is in the way of what comes from a direction, from 0 to 1.
     pub fn blocks(&self, toward: [f32; 3]) -> f32 {
         let (mut sum, mut total) = (0.0, 1e-6);
-        for (i, hit) in self.hits.iter().enumerate() {
-            let ray = direction(i);
+        for (ray, hit) in DIRECTIONS.iter().zip(&self.hits) {
             // What is far away gets around hills. The ground below says nothing.
             if ray[1] < -0.05 {
                 continue;
@@ -145,7 +156,7 @@ impl Room {
     /// Where water can drip from: something overhead that a ray has hit.
     pub fn ceiling(&self, i: usize) -> Option<[f32; 3]> {
         let i = i % RAYS;
-        let ray = direction(i);
+        let ray = DIRECTIONS[i];
         let t = self.hits[i].filter(|_| ray[1] > 0.1)?;
         // Drops are heard where they land, about as far away.
         Some([ray[0] * t, -0.3, ray[2] * t])

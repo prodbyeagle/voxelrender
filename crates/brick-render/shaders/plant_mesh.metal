@@ -1,11 +1,11 @@
 // Draws plants as rectangles. Every ring with plants has a map that says what grows in each square of
 // the land. See `brick-plants`, and `plants.metal`, which does the same for rays.
 
-constant uint PLANT_SIDE = 800;      // Squares along each edge of a map. As in `src/mesh.rs`.
-constant uint PLANT_ROOM = 1 << 17;  // Plants that can be seen at once,
-constant uint PLANT_QUADS = 1 << 21; // and their rectangles.
-constant uint PLANT_HEADERS = 8;     // See `mesh_data` in `brick-plants/src/mesh.rs`.
-constant uint PLANT_ROUND = 2;       // Where their `DrawArguments` are.
+constant uint PLANT_SIDE = 800;           // Squares along each edge of a map. As in `src/mesh.rs`.
+constant uint PLANT_ROOM = 1 << 17;       // Plants that can be seen at once,
+constant uint PLANT_QUADS = VISIBLE_ROOM; // and their rectangles.
+constant uint PLANT_HEADERS = 8;          // See `mesh_data` in `brick-plants/src/mesh.rs`.
+constant uint PLANT_ROUND = 2;            // Where their `DrawArguments` are.
 constant float PLANT_FINEST = 320.0; // Up to here, models are shown as fine as they were drawn.
 
 // Entries of the maps: bit 31, the shape, the color of the ground, and the height above the ring's
@@ -88,8 +88,7 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     float tiny = 1.0 / float(parts);
     int2 square = int2(at) + first_square(ring.origin, spacing);
     uint look = plant_hash(square);
-    uint room = uint(spacing * parts / 2);
-    int2 offset = int2(uint2(look >> 4 & 0xFFF, look >> 16 & 0xFFF) * room >> 12) * 2;
+    int2 offset = plant_offset(look, spacing, parts);
     float2 foot =
         float2(square * spacing - frame.base.xz) + float2(offset + PLANT_WIDTH / 2) * tiny;
     float3 eye = frame.camera.position.xyz;
@@ -106,17 +105,15 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
         if (all(middle + eye >= from) && all(middle + eye <= to)) return;
     }
 
-    uint shape = entry >> 20 & 63;
-    uint variant = (look >> 22) * 3 >> 10;
-    uint model = shape * 3 + variant;
-    const device uint *header = plants + PLANT_TINTS + model * PLANT_HEADER;
+    uint model = plant_model(entry >> 20 & 63, look);
+    const device uint *header = plant_header(plants, model);
     float height = float(header[2 * PLANT_MIPS]);
     float bend = as_type<float>(header[2 * PLANT_MIPS + 1]);
     float detail = away * float(parts);
     float calm = frame.wind.z * saturate(2.0 - detail / PLANT_CALM);
 
-    float3 lowest = float3(unpack_corner(header[2 * PLANT_MIPS + 2])) - float3(16.0, 0.0, 16.0);
-    float3 highest = float3(unpack_corner(header[2 * PLANT_MIPS + 3])) - float3(16.0, 0.0, 16.0);
+    float3 lowest = float3(unpack_bytes(header[2 * PLANT_MIPS + 2])) - PLANT_MIDDLE;
+    float3 highest = float3(unpack_bytes(header[2 * PLANT_MIPS + 3])) - PLANT_MIDDLE;
     uint turn = look >> 2 & 3;
     float3 a = turn_forward(lowest, turn);
     float3 b = turn_forward(highest, turn);
@@ -125,13 +122,7 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     float3 low = middle + (min(a, b) - room_for_wind) * tiny;
     float3 width = (abs(b - a) + 2.0 * room_for_wind) * tiny;
     constant Camera &camera = frame.camera;
-    float3 center = low + width * 0.5;
-    float radius = length(width) * 0.5;
-    float depth = dot(center, camera.forward.xyz);
-    if (depth < -radius) return;
-    float2 wide = float2(length(camera.right.xyz), length(camera.up.xyz));
-    float2 aside = abs(float2(dot(center, camera.right.xyz), dot(center, camera.up.xyz))) / wide;
-    if (any(aside - wide * depth > radius * sqrt(1.0 + wide * wide))) return;
+    if (is_out_of_view(camera, low + width * 0.5, length(width) * 0.5)) return;
     if (is_hidden(tiles, camera, frame.size, low, width, level_depth(frame, level))) return;
 
     uint mip = detail < PLANT_FINEST
@@ -183,7 +174,6 @@ struct PlantCorner {
 vertex PlantCorner plant_vertex(uint id [[vertex_id]], uint instance_id [[instance_id]],
                                 const device PlantInstance *instances [[buffer(0)]],
                                 const device uint2 *visible [[buffer(1)]],
-                                const device uint *plants [[buffer(2)]],
                                 constant Frame &frame [[buffer(3)]]) {
     PlantCorner out;
     uint2 entry = visible[instance_id * BATCH + (id >> 2)];
@@ -212,20 +202,12 @@ vertex PlantCorner plant_vertex(uint id [[vertex_id]], uint instance_id [[instan
     place.xz += float2(instance.sway) * up * up;
     place += float3(instance.middle);
     out.place = place;
-    constant Camera &camera = frame.camera;
-    float w = dot(place, camera.forward.xyz);
-    float2 on_screen = float2(dot(place, camera.right.xyz) / length_squared(camera.right.xyz),
-                              dot(place, camera.up.xyz) / length_squared(camera.up.xyz));
-    on_screen += float2(-2.0, 2.0) * frame.jitter.xy / float2(frame.size) * w;
-    out.position = float4(on_screen, level_depth(frame, instance.model >> 15), w);
+    out.position = clip_position(frame, place, instance.model >> 15);
     return out;
 }
 
 fragment uint4 plant_fragment(PlantCorner in [[stage_in]],
-                              const device PlantInstance *instances [[buffer(0)]],
-                              const device uint2 *visible [[buffer(1)]],
-                              const device uint *plants [[buffer(2)]],
-                              constant Frame &frame [[buffer(3)]]) {
+                              const device uint *plants [[buffer(2)]]) {
     uint quad = in.quad;
     uint side = quad >> 26 & 7;
     int axis = side >> 1;
@@ -237,15 +219,7 @@ fragment uint4 plant_fragment(PlantCorner in [[stage_in]],
     voxel[others.x] = clamp(int(floor(in.voxel[others.x])), from.x, last.x);
     voxel[others.y] = clamp(int(floor(in.voxel[others.y])), from.y, last.y);
     uint mip = in.model >> 10 & 3;
-    const device uint *header = plants + PLANT_TINTS + (in.model & 255) * PLANT_HEADER;
-    int size = PLANT_WIDTH >> mip;
-    int index = voxel.x + size * (voxel.z + size * voxel.y);
-    uint content =
-        plants[header[PLANT_MIPS + mip] + uint(index >> 1)] >> ((index & 1) * 16) & 0xFFFF;
-    uint material = content & 0xFF;
-    if (material == PLANT_TINT) material = plants[in.model >> 12 & 7];
-    // Sides are darker than tops, or plants would look flat.
-    float shade = float(content >> 8) * (axis == 1 ? 1.1 : axis == 0 ? 0.97 : 0.86);
-    return uint4(as_type<uint>(length(in.place)),
-                 PLANT_FACE | material << 8 | uint(min(shade, 255.0)) << 24, 0, 0);
+    const device uint *header = plant_header(plants, in.model & 255);
+    uint2 seen = plant_voxel(plants, header, mip, voxel, in.model >> 12 & 7, axis);
+    return uint4(as_type<uint>(length(in.place)), PLANT_FACE | seen.x << 8 | seen.y << 24, 0, 0);
 }

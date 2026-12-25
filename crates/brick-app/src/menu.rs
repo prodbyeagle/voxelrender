@@ -1,14 +1,15 @@
 //! The debug menu: every setting, and tools to look into the world, on pages.
 
 use crate::icons;
+use crate::look::COMPASS;
 use crate::presets::{LAND_GROUP, Preset};
-use crate::relief::{self, Relief};
+use crate::relief::{self, Relief, solid};
 use crate::sound;
 use crate::timeline;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::{Biome, Terrain, WaterKind};
 use brick_render::{Camera, Holes, RingState};
-use brick_ui::{Align, Color, Fill, Picture, Rect, Slider, Style, Ui, theme};
+use brick_ui::{Align, Color, Picture, Rect, Slider, Style, Ui, theme};
 use brick_world::{Voxel, is_plant, main_material, materials};
 
 const WIDTH: f32 = 460.0;
@@ -179,18 +180,17 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
         "Schritte abschalten",
         &["water_off", "denoise_off", "cache_off"],
     ),
-    (
-        SOUND,
-        "Lautstärke",
-        &[
-            "volume",
-            "volume_world",
-            "volume_water",
-            "volume_body",
-            "volume_menu",
-            "sound_in_background",
-        ],
-    ),
+    (SOUND, "Lautstärke", VOLUMES),
+];
+
+/// The settings about sound, also for the player's own settings.
+pub const VOLUMES: &[&str] = &[
+    "volume",
+    "volume_world",
+    "volume_water",
+    "volume_body",
+    "volume_menu",
+    "sound_in_background",
 ];
 
 /// Times of day to jump to: name, picture and hour.
@@ -515,7 +515,7 @@ fn info_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) {
     ui.heading("Ort");
     ui.line("Position", &format!("x {mx:.0}  y {my:.0}  z {mz:.0} m"));
     ui.line("Blick", &describe_direction(camera));
-    ui.line("Biom", &terrain.biome_at(x, z).name);
+    ui.line("Biom", &terrain.biomes()[site.biome].name);
     ui.line(
         "Klima",
         &format!(
@@ -584,9 +584,8 @@ fn info_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) {
 
 /// Names the direction the camera looks in. North is towards -z.
 fn describe_direction(camera: &Camera) -> String {
-    const NAMES: [&str; 8] = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
     let degrees = camera.yaw.to_degrees().rem_euclid(360.0);
-    let name = NAMES[((degrees / 45.0).round() as usize) % 8];
+    let name = COMPASS[((degrees / 45.0).round() as usize) % 8];
     let pitch = camera.pitch.to_degrees();
     format!("{degrees:.0}° {name}, {pitch:+.0}° hoch")
 }
@@ -636,7 +635,7 @@ impl Map {
             .biomes()
             .iter()
             .map(|b| world.biomes.iter().position(|all| all.name == b.name))
-            .map(|i| i.unwrap_or(0))
+            .map(|i| i.expect("the terrain has no other biomes"))
             .collect();
         let half = MAP_CELLS / 2;
         let mut cells = Vec::with_capacity((MAP_CELLS * MAP_CELLS) as usize);
@@ -683,30 +682,14 @@ fn draw_map(ui: &mut Ui, menu: &mut Menu, world: &World) {
         let color = biome.map_or(MAP_WATER, biome_color);
         painter.rect(rect, solid(color, 0.0));
     }
-    // The camera, and where it looks.
-    let start = (middle[0] - MAP_CELLS / 2) * cell;
-    let top = (middle[1] - MAP_CELLS / 2) * cell;
-    let at = [
-        left + (world.camera.position[0] - f64::from(start)) as f32 / cell as f32 * size,
-        area.y + (world.camera.position[2] - f64::from(top)) as f32 / cell as f32 * size,
-    ];
-    let forward = world.camera.forward();
-    let flat = [forward.x, forward.z];
-    let length = flat[0].hypot(flat[1]).max(1e-3);
-    for step in 1..=4 {
-        let reach = step as f32 * 4.0;
-        let dot = [
-            at[0] + flat[0] / length * reach,
-            at[1] + flat[1] / length * reach,
-        ];
-        painter.rect(
-            Rect::new(dot[0] - 1.5, dot[1] - 1.5, 3.0, 3.0),
-            solid(theme::TEXT, 1.5),
-        );
-    }
-    painter.rect(
-        Rect::new(at[0] - 4.0, at[1] - 4.0, 8.0, 8.0),
-        solid(accent, 4.0),
+    let start = middle.map(|c| (c - MAP_CELLS / 2) * cell);
+    let points = size / cell as f32;
+    relief::mark_camera(
+        painter,
+        world.camera,
+        ([left, area.y], start),
+        points,
+        accent,
     );
 
     // Which color is which biome, in two columns.
@@ -739,14 +722,6 @@ fn draw_map(ui: &mut Ui, menu: &mut Menu, world: &World) {
         Align::Left,
         theme::TEXT,
     );
-}
-
-fn solid(color: Color, radius: f32) -> Fill {
-    Fill {
-        color,
-        radius,
-        ..Fill::default()
-    }
 }
 
 /// A color for each biome that is easy to tell from its neighbors in the list.

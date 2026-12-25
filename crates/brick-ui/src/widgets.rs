@@ -641,27 +641,22 @@ impl Ui {
         area.inset(4.0 * theme::BLOCK)
     }
 
-    /// Takes up room for a row of the given height.
-    fn next_row(&mut self, height: f32) -> Rect {
-        let row = Rect { height, ..self.row };
-        self.row.y += height;
-        row
-    }
-
     /// Leaves some room.
     pub fn space(&mut self, height: f32) {
-        self.next_row(height);
+        self.reserve(height);
     }
 
     /// Takes up a row of the given height and returns where it is, for drawing something of one's
     /// own with [`Ui::painter`]. It cannot be clicked.
     pub fn reserve(&mut self, height: f32) -> Rect {
-        self.next_row(height)
+        let row = Rect { height, ..self.row };
+        self.row.y += height;
+        row
     }
 
     /// Two pieces of text at the ends of a row.
     pub fn line(&mut self, left: &str, right: &str) {
-        let row = self.next_row(24.0);
+        let row = self.reserve(24.0);
         let y = row.y + row.height * 0.5;
         // What is on the right matters more, so the left makes way first.
         let widths = [left, right].map(|text| self.painter.measure(text, Style::Body));
@@ -682,7 +677,7 @@ impl Ui {
 
     /// What a key does, with the key at the right end of the row.
     pub fn key_line(&mut self, action: &str, key: &str) {
-        let row = self.next_row(27.0);
+        let row = self.reserve(27.0);
         let y = row.y + row.height * 0.5;
         let at = [row.x, y];
         self.painter
@@ -693,7 +688,7 @@ impl Ui {
 
     /// A title for the controls below it.
     pub fn heading(&mut self, text: &str) {
-        let row = self.next_row(38.0);
+        let row = self.reserve(38.0);
         let middle = row.y + 24.0;
         let accent = self.theme.accent;
         self.painter
@@ -737,7 +732,7 @@ impl Ui {
             // Starts where it belongs: a negative value is replaced below or by the control.
             self.motion.resize(id + 1, [0.0, -1.0]);
         }
-        let row = self.next_row(height);
+        let row = self.reserve(height);
         let over = self.view.contains(self.input.cursor) && row.contains(self.input.cursor);
         let hovered = over && self.active.is_none_or(|active| active == id);
         let clicked = hovered && self.input.pressed && !self.last.pressed;
@@ -956,23 +951,31 @@ impl Ui {
             theme::ROW - 6.0,
         );
         let track = Self::flush(track);
-        let width = track.width / options.len() as f32;
-        let last = options.len() - 1;
+        self.choose(&response, track, options.len(), chosen, default);
+        let slide = self.approach(id, 1, *chosen as f32);
+        self.segments(track, options, *chosen, slide);
+    }
+
+    /// Changes which of `count` options side by side in `track` is chosen.
+    fn choose(
+        &mut self,
+        response: &Response,
+        track: Rect,
+        count: usize,
+        chosen: &mut usize,
+        default: usize,
+    ) {
         let before = *chosen;
         if response.clicked && track.contains(self.input.cursor) {
-            *chosen = ((self.input.cursor[0] - track.x) / width) as usize;
+            let share = (self.input.cursor[0] - track.x) / track.width;
+            *chosen = (share * count as f32) as usize;
         }
-        if response.change != 0 {
-            *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
-        }
+        *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
         if response.reset {
             *chosen = default;
         }
-        *chosen = (*chosen).min(last);
+        *chosen = (*chosen).min(count - 1);
         self.note_choice(before, *chosen);
-
-        let slide = self.approach(id, 1, *chosen as f32);
-        self.segments(track, options, *chosen, slide);
     }
 
     /// Options side by side in a groove, with a block on the chosen one. `slide` is where that is
@@ -988,10 +991,10 @@ impl Ui {
             let hovered = self.view.contains(self.input.cursor)
                 && part.contains(self.input.cursor)
                 && self.active.is_none();
-            let color = match () {
-                () if i == chosen => theme::TEXT,
-                () if hovered => theme::TEXT,
-                () => theme::TEXT_DIM,
+            let color = if i == chosen || hovered {
+                theme::TEXT
+            } else {
+                theme::TEXT_DIM
             };
             self.caption(part, name, style, color);
         }
@@ -1058,18 +1061,7 @@ impl Ui {
             height: HEIGHT - 6.0,
             ..Self::flush(row)
         };
-        let before = *chosen;
-        if response.clicked && track.contains(self.input.cursor) {
-            let share = (self.input.cursor[0] - track.x) / track.width;
-            *chosen = (share * options.len() as f32) as usize;
-        }
-        *chosen = chosen.saturating_add_signed(response.change.signum() as isize);
-        if response.reset {
-            *chosen = default;
-        }
-        *chosen = (*chosen).min(options.len() - 1);
-        self.note_choice(before, *chosen);
-
+        self.choose(&response, track, options.len(), chosen, default);
         self.label(first, label, row.width * 0.6);
         let end = [row.x + row.width, first.y + first.height * 0.5];
         let dim = theme::TEXT_DIM;
@@ -1155,8 +1147,7 @@ impl Ui {
     /// An entry of a list, with room for a picture at its left end. Returns where that goes, and
     /// whether the entry was clicked.
     pub fn item(&mut self, label: &str, detail: &str, is_marked: bool) -> (Rect, bool) {
-        const HEIGHT: f32 = 38.0;
-        let response = self.control_of_height(HEIGHT);
+        let response = self.control_of_height(theme::ITEM);
         let row = response.row;
         let middle = row.y + row.height * 0.5;
         let color = if is_marked {

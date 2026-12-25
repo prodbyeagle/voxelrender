@@ -60,18 +60,18 @@ pub fn loudness(distance: f32, near: f32, far: f32) -> f32 {
 }
 
 impl Place {
-    /// What arrives at the left and the right ear, and how far the sound has come.
-    pub fn ears(&self, listener: &Listener) -> ([Ear; 2], f32) {
-        let (direction, gain, spread, distance) = match *self {
-            Self::Here => (listener.ahead, 1.0, 1.0, 0.0),
-            Self::Toward { direction, spread } => (direction, 1.0, spread, 0.0),
+    /// What arrives at the left and the right ear.
+    pub fn ears(&self, listener: &Listener) -> [Ear; 2] {
+        let (direction, gain, spread) = match *self {
+            Self::Here => (listener.ahead, 1.0, 1.0),
+            Self::Toward { direction, spread } => (direction, 1.0, spread),
             Self::At { point, near, far } => {
                 let offset: [f32; 3] = std::array::from_fn(|i| point[i] - listener.at[i]);
                 let distance = dot(offset, offset).sqrt();
                 let direction = offset.map(|o| o / distance.max(1e-3));
                 // Close by, a source is wider than a point, and one can be in the middle of it.
                 let spread = (1.0 - distance / (near * 0.5).max(1e-3)).max(0.0);
-                (direction, loudness(distance, near, far), spread, distance)
+                (direction, loudness(distance, near, far), spread)
             }
         };
         let focus = 1.0 - spread.clamp(0.0, 1.0);
@@ -87,6 +87,6 @@ impl Place {
                 shade,
             }
         };
-        ([ear(-side), ear(side)], distance)
+        [ear(-side), ear(side)]
     }
 }

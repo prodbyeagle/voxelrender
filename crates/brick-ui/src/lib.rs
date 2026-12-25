@@ -7,8 +7,10 @@
 //!
 //! ```ignore
 //! ui.begin(input, scale, seconds);
-//! ui.panel("Settings", area, |ui| {
-//!     ui.slider(&Slider { label: "Volume", text: "50 %", range: (0.0, 1.0), step: 0.1 }, &mut volume);
+//! ui.panel("Settings", "Esc: back", area, |ui| {
+//!     let range = (0.0, 1.0);
+//!     let slider = Slider { label: "Volume", text: "50 %", range, step: 0.1, default: 0.8 };
+//!     ui.slider(&slider, &mut volume);
 //! });
 //! ui.render(&mut commands, &target);
 //! ```
@@ -20,8 +22,8 @@ mod text;
 pub mod theme;
 mod widgets;
 
-pub use painter::{Align, Color, Fill, Painter, Pattern, Rect, Vec2};
+pub use painter::{Align, Color, Fill, Painter, Pattern, Rect, Vec2, faded};
 pub use picture::{Label, Picture};
 pub use text::Style;
-pub use theme::{Materials, Theme};
+pub use theme::Materials;
 pub use widgets::{Entry, Feedback, Input, Plant, Slider, Ui};

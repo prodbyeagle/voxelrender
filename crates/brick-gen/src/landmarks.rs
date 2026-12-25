@@ -5,8 +5,9 @@
 //! Giant trees are the exception: they are trees like all others, only larger.
 
 use crate::biome::Biome;
-use crate::noise::{hash, perlin};
+use crate::noise::perlin;
 use crate::trees::Tree;
+use brick_core::math::hash;
 use brick_world::{
     Scale, Voxel,
     materials::{AIR, CRYSTAL, ICE},
@@ -90,9 +91,6 @@ pub struct Landmark {
 const ROOTS: f32 = 1.6;
 
 impl Landmark {
-    /// The largest radius that any can have, in steps of 5 cm.
-    pub const MAX_RADIUS: i32 = 100;
-
     /// `h` decides about everything that differs between landmarks of a kind. `bark` is what fallen
     /// trunks are made of, and `tree` the one that a giant tree is.
     pub fn new(
@@ -190,7 +188,7 @@ impl Landmark {
                 if body + noise(1.3, 1) * 0.3 > grow {
                     return AIR;
                 }
-                self.layer(y)
+                layer(&self.layers, y as f32 * self.voxel)
             }
             LandmarkKind::Circle => {
                 let rough = noise(0.5, 1) * 0.07;
@@ -229,11 +227,6 @@ impl Landmark {
         } else {
             self.rock
         }
-    }
-
-    /// Rock in layers that lie at the same height everywhere.
-    pub fn layer(&self, y: i32) -> Voxel {
-        layer(&self.layers, y as f32 * self.voxel)
     }
 
     fn boulders(&self, [x, y, z]: [f32; 3]) -> f32 {
@@ -330,7 +323,7 @@ pub fn layer(layers: &[Voxel; 4], height: f32) -> Voxel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::biome::included;
+    use crate::biome::{MOST_GIANT_REACH, included};
     use brick_world::materials::WOOD;
 
     #[test]
@@ -341,7 +334,8 @@ mod tests {
         for (kind, _) in kinds.filter(|(kind, _)| *kind != LandmarkKind::GiantTree) {
             for h in [0, u32::MAX, 0x1234_5678, 0x9ABC_DEF0] {
                 let mark = Landmark::new(*kind, (&biomes[0], WOOD), [0, 0, 0], h, scale, None);
-                assert!(mark.radius <= scale.size(Landmark::MAX_RADIUS), "{kind:?}");
+                let reach = mark.radius as f32 * scale.meters();
+                assert!(reach <= MOST_GIANT_REACH, "{kind:?}");
                 let r = mark.radius;
                 let mut filled = 0;
                 for y in 0..=mark.top() {

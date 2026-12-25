@@ -98,24 +98,20 @@ fn csv(now: Instant, spans: &[Span]) -> String {
 
 /// Writes every span that is kept as a CSV file on the desktop.
 fn export(now: Instant) -> std::io::Result<PathBuf> {
-    let since = now.checked_sub(trace::KEEP).unwrap_or(now);
+    let since = now - trace::KEEP;
     let text = csv(now, &trace::spans_since(since));
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let folder = std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join("Desktop"))
-        .filter(|desktop| desktop.is_dir())
-        .or_else(|| std::env::var_os("HOME").map(PathBuf::from))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let path = folder.join(format!("brickstorm-ablauf-{seconds}.csv"));
+    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    let path = home.join(format!("Desktop/brickstorm-ablauf-{seconds}.csv"));
     std::fs::write(&path, text)?;
     Ok(path)
 }
 
 pub fn show(ui: &mut Ui, config: &mut Config) {
     let now = Instant::now();
-    let earliest = now.checked_sub(WINDOW).unwrap_or(now);
+    let earliest = now - WINDOW;
     let spans = trace::spans_since(earliest);
 
     if ui.button(("Bericht als CSV speichern", icons::DISK)) {

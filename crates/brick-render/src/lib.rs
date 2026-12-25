@@ -1,5 +1,5 @@
-//! The renderer: ray traces the rings of the world, keeps light in a cache, and
-//! turns the result into an image.
+//! The renderer: draws the rings of the world as rectangles that the GPU builds, traces rays through
+//! them for sunlight and bounced light, keeps light in a cache, and turns the result into an image.
 
 mod camera;
 mod clouds;
@@ -15,6 +15,7 @@ pub use coverage::Holes;
 pub use rings::{RingState, RingView, Rings};
 pub use shaders::compile_embedded;
 pub use sky::sun_direction;
+pub use waves::force as wind_force;
 
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, Mood, Pod, error, info};
@@ -30,6 +31,8 @@ use shaders::{Pipelines, Watcher};
 use sky::{Air, Light};
 use waves::{LAYERS, Waves};
 
+/// Frames until the GPU is certainly done with something. At most three are in flight.
+const RETIRE_FRAMES: usize = 4;
 /// Past frames to average while the camera moves. Longer is smoother, but trails more.
 const MOVING_HISTORY: u32 = 16;
 /// In the first frame after it stops, so that what trailed behind fades quickly.
@@ -129,7 +132,6 @@ struct Frame {
     mode: u32,
     shadows: u32,
     lod_distance: f32,
-    cache_history: f32,
     view: u32,
     /// 1 if nothing changed for a while, 2 if only time passed while the camera rested.
     is_still: u32,
@@ -142,7 +144,7 @@ struct Frame {
     water_off: u32,
     /// Rays from before this frame went to where the sun no longer is.
     sun_since: u32,
-    spare: u32,
+    spare: [u32; 2],
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -658,10 +660,10 @@ impl Renderer {
             // Everything in view still waits for its first ray to the moving sun.
             0
         };
-        let rests = self.previous == Some(*camera) && !light_changes && !sun_moves;
         // A moving sun alone does not stop light from averaging over many frames, only over fewer
         // than it takes the sun to move a degree.
         let steady = self.previous == Some(*camera) && !light_changes;
+        let rests = steady && !sun_moves;
         let sun_history = match sun_step {
             step if sun_moves && step > 0.0 => {
                 ((SUN_DRIFT / step) as u32).clamp(MOVING_HISTORY, RESTING_HISTORY)
@@ -717,11 +719,6 @@ impl Renderer {
             } else {
                 (LOD_DISTANCE * config.lod).min(finest)
             },
-            cache_history: if light_changes {
-                CACHE_HISTORY_CHANGING
-            } else {
-                CACHE_HISTORY
-            },
             view: config.debug_view as u32,
             is_still: if is_still { 1 } else { 2 * u32::from(drifts) },
             light_step: targets.light_step as u32,
@@ -733,7 +730,7 @@ impl Renderer {
             show_all_levels: u32::from(config.lod_off > 0.0),
             water_off: u32::from(water_off),
             sun_since,
-            spare: 0,
+            spare: [0; 2],
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -753,8 +750,7 @@ impl Renderer {
                 // Waves wash up the shore every few seconds.
                 (self.wind.drift * 0.9).rem_euclid(std::f64::consts::TAU) as f32,
                 foam(self.wind.over_water(config)),
-                // The map of waves is made in every frame, so it is never stale.
-                f32::from(!water_off),
+                0.0,
             ],
             wave_places: waves.places,
             wave_sizes: waves.sizes,
@@ -1061,13 +1057,18 @@ impl Renderer {
                 &[surfaces],
                 &frame,
             );
+            let history = if light_changes {
+                CACHE_HISTORY_CHANGING
+            } else {
+                CACHE_HISTORY
+            };
             // One half of the patches per frame.
             commands.dispatch(
                 &pipelines.resolve_cache,
                 (CACHE_SLOTS / 2, 1),
                 &[&cache.keys, &cache.sums, &cache.patches],
                 &[],
-                &[f32::from_bits(self.index), frame.cache_history],
+                &[f32::from_bits(self.index), history],
             );
         }
         let is_toned = f32::from(upscaling == Antialiasing::Temporal);
@@ -1218,7 +1219,7 @@ impl Wind {
     /// In m/s. There is none before it has started to blow.
     fn speed(&self, config: &Config) -> f32 {
         if self.seconds > 0.0 {
-            config.wind * (1.0 + 2.0 * config.storm)
+            config.wind_speed()
         } else {
             0.0
         }

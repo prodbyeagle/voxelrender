@@ -38,10 +38,7 @@ static WaterLook water_look(const device packed_uint2 *map, constant Ring &ring,
 
 struct Waves {
     float2 slope;
-    float height;  // In voxels.
-    float rough;   // Mean square slope of what is too small to see.
-    float crest;   // About 1 where the tips of waves are.
-    float bubbles; // A fine pattern from 0 to 1.
+    float crest; // About 1 where the tips of waves are.
 };
 
 // Looks up one layer of waves, at a place in voxels from the base: the slopes, the height and the
@@ -68,27 +65,23 @@ static float3 gust_at(texture2d<float, access::sample> picture, float2 at, float
     return float3(clamp(1.0 + 0.45 * wide.z, 0.45, 1.8), wide.xy * 0.4 / voxel_meters(frame));
 }
 
-// Adds up the layers of waves at a place. What is finer than `pixel` voxels only makes it rougher.
-// `open` is for the long waves, and gusts are for the short ones.
+// Adds up the layers of waves at a place, without what is finer than `pixel` voxels. `open` is for the
+// long waves, and gusts are for the short ones.
 static Waves waves_at(texture2d<float, access::sample> picture, float2 at, float pixel, float gust,
                       float open, constant Frame &frame) {
-    Waves sum = {float2(0.0), 0.0, 0.0, 0.0, 0.0};
+    float2 slope = 0.0;
+    float height = 0.0;
     float typical = 0.0;
     for (int i = 1; i < LAYERS; i++) {
         float4 wave = wave_layer(picture, i, at, pixel, frame);
         float strength = i == 1 ? open : gust;
         float steep = frame.wave_sizes[i].x * strength;
         float tall = frame.wave_sizes[i].y * strength;
-        sum.slope += wave.xy * steep;
-        sum.height += wave.z * tall;
-        sum.rough += max(wave.w * wave.w - dot(wave.xy, wave.xy), 0.0) * steep * steep;
+        slope += wave.xy * steep;
+        height += wave.z * tall;
         typical += tall * tall;
-        if (i >= LAYERS - 2) sum.bubbles += wave.z;
     }
-    sum.rough += dot(sum.slope, sum.slope) * 0.04;
-    sum.crest = sum.height / max(sqrt(typical) * 2.0, 1e-4);
-    sum.bubbles = saturate(0.5 + 0.34 * sum.bubbles);
-    return sum;
+    return {slope, height / max(sqrt(typical) * 2.0, 1e-4)};
 }
 
 // Width in voxels of the squares that water is drawn in: one voxel, and more where those would be
@@ -368,10 +361,10 @@ kernel void water_columns(const device packed_uint2 *map [[buffer(0)]],
 }
 
 // What the map says about the column that `at` is in.
-// Without water nearby, there is no map.
+// There is no map while waves are switched off.
 static float3 column_at(texture2d<float, access::read> columns, float2 at, constant Frame &frame) {
     int2 texel = int2(floor(at)) - water_map_origin(frame);
-    bool outside = any(texel < 0) || any(texel >= WATER_MAP_SIDE) || frame.water.w == 0.0;
+    bool outside = any(texel < 0) || any(texel >= WATER_MAP_SIDE) || frame.water_off;
     if (outside) return float3(0.0, 0.0, SHORE_REACH + 1);
     return columns.read(uint2(texel)).xyz;
 }
@@ -483,8 +476,7 @@ static float3 column_side(float side) {
 
 // How many voxels of the surface a pixel covers along its length, which is much more at flat angles.
 static float surface_smear(constant Frame &frame, float3 d, float t) {
-    float pixel = t * 2.0 * length(frame.camera.up.xyz) / float(frame.size.y);
-    return pixel / sqrt(max(-d.y, 0.02));
+    return pixel_width(frame, t) / sqrt(max(-d.y, 0.02));
 }
 
 // The still surface is flat, so even a guess of how far it is can be made exact.
@@ -656,8 +648,7 @@ static float3 under_water(const device packed_uint2 *map, constant Frame &frame,
         // Only a round window straight above shows the world outside. Around it, the surface mirrors
         // the water.
         float2 spot = eye.xz + d.xz * out;
-        float pixel = out * 2.0 * length(frame.camera.up.xyz) / float(frame.size.y);
-        float cell = water_cell(pixel / sqrt(d.y));
+        float cell = water_cell(pixel_width(frame, out) / sqrt(d.y));
         spot = cell_middle(spot, cell);
         d = normalize(float3(spot.x - eye.x, deep, spot.y - eye.z));
         float3 gust = gust_at(picture, spot, cell, frame);
@@ -670,8 +661,8 @@ static float3 under_water(const device packed_uint2 *map, constant Frame &frame,
         color += light.sunlight.rgb * 0.4 * smoothstep(0.95, 0.96, sun);
     } else if (d.y < 0.5 || t * meters < 30.0) {
         float3 spot = eye + d * t;
-        float pixel = t * 2.0 * length(frame.camera.up.xyz) / float(frame.size.y);
-        float lines = bed_caustics(picture, spot, n, water_cell(pixel), frame);
+        float cell = water_cell(pixel_width(frame, t));
+        float lines = bed_caustics(picture, spot, n, cell, frame);
         color *= mix(0.8, 0.1 + lines, saturate(light.sun.y * 2.0));
     }
     // Shafts of light, where the waves gather it.
