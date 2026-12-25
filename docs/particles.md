@@ -194,7 +194,7 @@ particles.set_air(snow, 0.6);             // weather and biomes
 - **They belong to the world, not to the camera.** Who walks, walks through them. A particle that leaves the box on one side comes back in on the other, too far away to see.
 - **Wind and falling are added up on the CPU,** as `Wind::blown` does for clouds. A formula with the wind times the time would throw all flakes across the sky whenever the wind changes. They sway with the gusts that also bend the grass.
 
-**A roof over one's head** (`find_roofs`). For each box, a map of 256² places says how high the highest thing above is, what it is made of, and how high the ground is, looking through branches and leaves. It comes from rays straight down through the rings, a sixteenth of them per frame. Every place keeps its square in the map as the camera moves, and says which part of the world it is about, so that nothing old is taken for something new. With it:
+**A roof over one's head** (`find_roofs`). For each box, a map of 256² places says how high the highest thing above is, what it is made of, and how high the ground is, looking through branches and leaves. It comes from rays straight down through the rings, a 32nd of them per frame. Every place keeps its square in the map as the camera moves, and says which part of the world it is about, so that nothing old is taken for something new. With it:
 
 - `within = open`: it does not snow under trees, roofs or arches.
 - `within = leaves`: leaves and petals fall where leaves are, in their color. No list of trees is needed.
@@ -341,7 +341,7 @@ The maps of roofs and "below certain materials" are done, see step 5. Left are s
 | Desert, savanna | Sand close to the ground, with the wind |
 | Snow, mountains | Snow |
 
-**It costs** 0.23 to 0.32 ms at 2560×1440 and 100 %, in the meadow, the forest and the autumn forest. Of that, the maps of roofs take 0.07.
+**It costs** 0.15 to 0.3 ms at 2560×1440 and 100 %, and up to 0.38 where something glows, as in mushroom land and the magic forest, because bloom then looks at particles, too. The maps of roofs take 0.05 of that. High above the ground and in caves there is none of it, and it costs nothing.
 
 **Left:** the grid of light, so that dust glitters where the sun falls through the trees. Powder from ridges.
 
@@ -360,7 +360,7 @@ At 2560×1440 and 100 %, on top of a frame without particles:
 | | Limit |
 |---|---|
 | Nothing to show | 0, and the same image |
-| The air of a biome | 0.3 ms |
+| The air of a biome | 0.3 ms, and 0.4 where it glows |
 | Heavy snow or rain | 0.6 ms |
 | A burning sword, a few hundred particles | 0.25 ms, of which 0.15 for showing, and bloom |
 | A million stored at once, which never happens in the game | 1.2 ms |

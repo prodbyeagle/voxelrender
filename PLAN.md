@@ -68,7 +68,7 @@ In this order. Three larger plans have files of their own, the first two for iss
 
 - [`docs/world.md`](docs/world.md): how the rings work, why there were holes at speed, and how the land far away gets better.
 - [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Trees, bushes and where they grow are built. Wind in trees is left.
-- [`docs/particles.md`](docs/particles.md): an open system for everything small that moves, from rain to a burning sword, with an editor. Built so far: snow, everything that starts at a source, like fire or an explosion, a testing ground, the editor, and what is in the air of each biome, from petals to fireflies, for up to 0.3 ms. Rain is next.
+- [`docs/particles.md`](docs/particles.md): an open system for everything small that moves, from rain to a burning sword, with an editor. Built so far: snow, everything that starts at a source, like fire or an explosion, a testing ground, the editor, and what is in the air of each biome, from petals to fireflies, for 0.15 to 0.4 ms. Rain is next.
 
 ### 0. Small tools: done
 

@@ -18,6 +18,10 @@ fn find(effects: &[Effect], name: &str) -> Option<usize> {
 
 /// How quickly the air changes from one biome to the next, per second.
 const CHANGE: f32 = 0.5;
+/// What belongs to a biome is close to its ground: from this far above it on, there is less and less, in
+/// meters. The same for caves.
+const ABOVE: (f32, f32) = (18.0, 34.0);
+const BELOW: (f32, f32) = (1.5, 4.0);
 
 /// What is in the air of the place where the camera is.
 #[derive(Default)]
@@ -38,11 +42,14 @@ impl Wild {
         let effects = renderer.effects();
         let mut goals = vec![0.0; effects.len()];
         if !terrain.settings().stage {
-            let [x, _, z] = camera.voxel();
+            let [x, y, z] = camera.voxel();
+            let above =
+                (y - terrain.height(x, z).max(0)) as f32 * terrain.settings().scale.meters();
+            let near = smoothstep(ABOVE.1, ABOVE.0, above) * smoothstep(-BELOW.1, -BELOW.0, above);
             for (biome, share) in terrain.biomes_at(x, z) {
                 for (name, amount) in &terrain.biomes()[biome].particles {
                     if let Some(effect) = find(effects, name) {
-                        goals[effect] += share * amount;
+                        goals[effect] += share * amount * near;
                     }
                 }
             }

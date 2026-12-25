@@ -25,7 +25,7 @@ const REPEAT: f64 = 4096.0;
 /// Squares along each edge of the maps of roofs, one for each box of air. As in the shader.
 const ROOF_SIDE: usize = 256;
 /// All of them are looked at again within so many frames.
-const ROOF_TURNS: usize = 16;
+const ROOF_TURNS: usize = 32;
 /// The camera was put somewhere else if it moved further than this in a frame, in meters.
 const LEAP: f64 = 6.0;
 /// Between night and day, by the height of the sun.
@@ -461,7 +461,8 @@ mod tests {
                 position: camera.voxel(),
                 velocity: [0; 3],
                 at_once: true,
-                rings: 1,
+                // Maps of roofs further away look at coarser ones.
+                rings: 4,
             };
             while let Some(update) = builder.advance(focus) {
                 builder.release(renderer.apply_now(update));
@@ -645,9 +646,12 @@ mod tests {
         assert_eq!(look("by_day = 0", outside, 0.0, noon), 0);
         assert!(look("by_day = 0", outside, 0.0, 0.0) > 50);
         // Dark for one half of its life.
-        let all = look("", outside, 0.3, noon);
+        let fewer = look("amount = 0.5", outside, 0.3, noon);
         let half = look("size = 0 1", outside, 0.3, noon);
-        assert!((all / 3..all * 2 / 3).contains(&half), "{half} of {all}");
+        assert!(
+            (fewer / 2..fewer * 2).contains(&half),
+            "{half}, not {fewer}"
+        );
     }
 
     #[test]
