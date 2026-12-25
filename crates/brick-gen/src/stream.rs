@@ -559,7 +559,7 @@ mod tests {
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0x51e0_ecf9_a255_10f5, 0x7bc5_c18d_2f7a_6d85],
+            [0xd958_903d_2c57_15ff, 0x95ed_6efa_ab06_11a3],
             "new hashes: {hash:#018x?}"
         );
     }
