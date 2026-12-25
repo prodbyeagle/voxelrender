@@ -1,6 +1,6 @@
 ---
 name: ui-check
-description: Capture the real screens of the game in several biomes and look at them. Use after a change to the interface, theme, icons, map or text.
+description: Capture the real screens of the game in several biomes and look at them. Always use after changing anything on screen (brick-ui, screens, menus, HUD, map, icons, theme, text), before saying the change is done.
 argument-hint: "[screen or biome]"
 ---
 

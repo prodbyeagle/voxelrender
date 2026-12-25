@@ -1,6 +1,6 @@
 ---
 name: benchmark
-description: Measure whether a change made the game slower, with brick-bench and the 3 % rule. Use before committing a change to rendering, shaders, rings or world generation, or when asked for frame times.
+description: Measure whether a change made the game slower, with brick-bench and the 3 % rule. Always use before committing a change to rendering, shaders, rings or world generation, and when asked for frame times.
 argument-hint: "[view] [base ref]"
 ---
 
