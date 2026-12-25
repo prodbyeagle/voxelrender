@@ -486,7 +486,15 @@ impl Renderer {
 
     /// Like [`Renderer::apply`], for when the GPU is idle. Returns brick slots no longer used.
     pub fn apply_now(&mut self, update: RingUpdate) -> Vec<u32> {
-        self.rings.apply(update);
+        let mut unused = self.finish_rings();
+        self.apply(update);
+        unused.extend(self.finish_rings());
+        unused
+    }
+
+    /// Finishes the ring that [`Renderer::apply`] started with, for when the GPU is idle. Returns
+    /// brick slots no longer used.
+    pub fn finish_rings(&mut self) -> Vec<u32> {
         self.rings.retire_all()
     }
 

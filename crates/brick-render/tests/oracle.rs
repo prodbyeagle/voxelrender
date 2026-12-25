@@ -956,3 +956,59 @@ fn flying_fast_shows_no_holes() {
     assert!(cracks < 20.0, "{cracks} ppm of the image are cracks");
     assert!(coarser < 1000.0, "rings are late: {coarser} ppm too coarse");
 }
+
+/// Traveling somewhere else replaces rings that no frame has shown yet, and one that is only copied
+/// in part. Every ring must still have its rectangles once, and nothing of the place before.
+#[test]
+fn loading_another_place_in_the_middle_leaves_nothing_behind() {
+    let _pool = AutoreleasePool::new();
+    let (terrain, camera) = narrow_forest();
+    let device = Device::system_default().expect("no Metal device");
+    let queue = device.new_queue();
+    let output = device.new_readable_texture(640, 360);
+    let here = Focus {
+        position: camera.voxel(),
+        velocity: [0; 3],
+        at_once: true,
+        rings: 5,
+    };
+    let [x, y, z] = here.position;
+    let elsewhere = Focus {
+        position: [x + 100_000, y, z],
+        ..here
+    };
+    let draw = |renderer: &mut Renderer| {
+        let mut commands = queue.new_commands();
+        let look = (&native(), &Mood::default());
+        let unused = renderer.draw(&mut commands, look, Lighting::Simple, &camera, &output);
+        commands.commit().wait().unwrap();
+        unused
+    };
+    let load = |renderer: &mut Renderer, builder: &mut Builder, focus| {
+        while let Some(update) = builder.advance(focus) {
+            builder.release(renderer.apply_now(update));
+        }
+    };
+
+    let mut fresh = Renderer::new(&device).unwrap();
+    load(&mut fresh, &mut Builder::new(terrain.clone(), 8), here);
+    draw(&mut fresh);
+
+    let mut renderer = Renderer::new(&device).unwrap();
+    let mut builder = Builder::new(terrain, 8);
+    load(&mut renderer, &mut builder, elsewhere);
+    let update = builder.advance(here).expect("everything is far away");
+    builder.release(renderer.finish_rings());
+    renderer.apply(update);
+    for _ in 0..12 {
+        builder.release(draw(&mut renderer));
+    }
+    assert!(!renderer.has_room(), "the ring is there already");
+    load(&mut renderer, &mut builder, here);
+    draw(&mut renderer);
+
+    let states = [&fresh, &renderer].map(|renderer| renderer.ring_states(here.position));
+    assert_eq!(states[0].len(), 5);
+    assert!(states[0].iter().all(|state| state.used_room > 0.0));
+    assert_eq!(states[0], states[1]);
+}

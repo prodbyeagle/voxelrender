@@ -66,6 +66,8 @@ const FULL_SCREEN_SECONDS: f32 = 4.0;
 const RADIANS_PER_POINT: f32 = 0.0025;
 /// Frames to wait after the world is loaded, so that its light can settle.
 const WARM_UP_FRAMES: u32 = 45;
+/// How long the loading screen may stand still to draw such frames, however slow the display is.
+const WARM_UP_STEP: Duration = Duration::from_millis(30);
 /// How long the world takes to appear after loading, in seconds.
 const COVER_FADE: f32 = 0.5;
 /// The highest setting for the frame rate means no limit.
@@ -319,7 +321,6 @@ fn render_to_file(
             renderer,
             streamer,
             Some((&camera, velocity)),
-            false,
             (config, scale),
         );
         let mut commands = if args.profile {
@@ -528,7 +529,6 @@ fn stream(
     renderer: &mut Renderer,
     streamer: &Streamer,
     follow: Option<(&Camera, Vec3)>,
-    at_once: bool,
     (config, scale): (&Config, Scale),
 ) {
     let _span = trace::span(Lane::Main, "Welt übernehmen");
@@ -536,12 +536,11 @@ fn stream(
         streamer.set_focus(Focus {
             position: camera.voxel(),
             velocity: velocity.to_array().map(|v| v as i32),
-            at_once,
+            at_once: false,
             rings: rings_for(config, scale),
         });
     }
-    // Behind the loading screen, nobody moves, so that nothing built ahead can go stale.
-    if at_once || renderer.wants_ring() {
+    if renderer.wants_ring() {
         streamer.request();
     }
     if renderer.has_room()
@@ -597,6 +596,8 @@ struct Session {
     biomes_on: Vec<bool>,
     /// While the world around the camera is loading: frames since it is complete.
     loading: Option<u32>,
+    /// When that began, for the log.
+    loading_since: Instant,
     /// How much the loading screen covers the world, from 0 to 1.
     cover: f32,
     /// How far the camera has turned behind the main menu.
@@ -656,6 +657,7 @@ impl Session {
             biomes_on: vec![true; all_biomes.len()],
             all_biomes,
             loading: Some(0),
+            loading_since: Instant::now(),
             cover: 1.0,
             title_turn: 0.0,
             walked: None,
@@ -822,12 +824,65 @@ impl Session {
             let warm = if complete { warm + 1 } else { 0 };
             self.loading = (warm < WARM_UP_FRAMES).then_some(warm);
             if self.loading.is_none() {
-                info!("world loaded");
+                let ms = self.loading_since.elapsed().as_millis();
+                info!("world loaded in {ms} ms");
             }
             self.cover = 1.0;
         } else {
             self.cover = (self.cover - seconds / COVER_FADE).max(0.0);
         }
+    }
+
+    /// Whether rings around the camera are missing, so that there is only the loading screen to see.
+    fn is_filling(&self) -> bool {
+        self.loading.is_some() && self.coverage() < 1.0
+    }
+
+    /// Takes the next ring as soon as it is built. Nobody sees the world yet, so it is copied in one
+    /// go. In parts, as in [`stream`], a ring takes about 30 frames, and none of them pass while the
+    /// window is hidden.
+    fn fill_world(&mut self) -> Result<(), String> {
+        // The GPU must not read what changes here.
+        for submission in &self.in_flight {
+            submission.wait()?;
+        }
+        self.streamer.release(self.renderer.finish_rings());
+        if let Some(update) = self.streamer.poll() {
+            self.streamer.release(self.renderer.apply_now(update));
+        }
+        self.streamer.set_focus(Focus {
+            position: self.camera.voxel(),
+            velocity: [0; 3],
+            at_once: true,
+            rings: rings_for(&self.config, self.terrain.settings().scale),
+        });
+        self.streamer.request();
+        Ok(())
+    }
+
+    /// Draws more of the frames that light needs to settle than the display can show. The loading
+    /// screen will cover them.
+    fn warm_up(
+        &mut self,
+        lighting: Lighting,
+        view: &Camera,
+        target: &Texture,
+    ) -> Result<(), String> {
+        let start = Instant::now();
+        while let Some(warm) = self.loading
+            && warm < WARM_UP_FRAMES
+            && start.elapsed() < WARM_UP_STEP
+        {
+            let mut commands = self.queue.new_commands();
+            let look = (&self.config, &self.mood);
+            let unused = self
+                .renderer
+                .draw(&mut commands, look, lighting, view, target);
+            self.streamer.release(unused);
+            commands.commit().wait()?;
+            self.loading = Some(warm + 1);
+        }
+        Ok(())
     }
 
     /// How much of the world around the camera is loaded, from 0 to 1.
@@ -1273,6 +1328,7 @@ impl Session {
         self.mood = mood_at(&self.terrain, &self.camera, &self.config);
         if self.coverage() < 1.0 {
             self.loading = Some(0);
+            self.loading_since = Instant::now();
             self.cover = 1.0;
         }
         if self.player.is_some() {
@@ -1504,6 +1560,9 @@ impl Session {
         let Some(drawable) = self.surface.next_drawable() else {
             return Ok(false);
         };
+        // Asked before the interface, which may start to load another place without covering this one
+        // until the next frame.
+        let is_filling = self.is_filling();
         self.build_interface((width, height), scale as f32, seconds)?;
         self.update_world(seconds)?;
         self.guide_player(seconds);
@@ -1514,15 +1573,15 @@ impl Session {
             self.renderer.blow(seconds, &self.config);
         }
 
-        // Nobody sees the world behind the map, so the GPU has all of its time for that.
-        let is_hidden = self.map.covers_all();
+        // Nobody sees the world behind the map, so the GPU has all of its time for that. Nor behind
+        // the loading screen.
+        let is_hidden = is_filling || self.map.covers_all();
         if !is_hidden {
             let follow = (!self.debug.frozen).then_some((&self.camera, self.velocity));
             stream(
                 &mut self.renderer,
                 &self.streamer,
                 follow,
-                self.loading.is_some(),
                 (&self.config, self.terrain.settings().scale),
             );
         }
@@ -1530,6 +1589,9 @@ impl Session {
             .follow(&self.camera, seconds, self.config.camera_lag);
         let view = self.view();
         let lighting = Lighting::from_config(&self.config);
+        if !is_hidden && !self.is_filling() {
+            self.warm_up(lighting, &view, &drawable.texture())?;
+        }
         let mut commands = match &mut self.timer {
             Some(timer) if trace::measures_gpu_steps() => self.queue.new_timed_commands(timer),
             _ => self.queue.new_commands(),
@@ -1657,7 +1719,11 @@ impl Running<'_> {
                 session.steer(seconds, args.fly);
             }
         }
-        // Also while the window is hidden, or the last sounds would go on forever.
+        // Also while the window is hidden.
+        if session.is_filling() {
+            session.fill_world()?;
+        }
+        // The same goes for sounds, or the last ones would go on forever.
         let seconds = elapsed.unwrap_or(HIDDEN_FRAME).as_secs_f32();
         session.update_sounds(seconds);
         if session.draw(elapsed.unwrap_or_default().as_secs_f32())? {

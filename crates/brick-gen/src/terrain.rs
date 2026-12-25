@@ -846,6 +846,30 @@ impl Terrain {
         level < self.sizes.tree_levels
     }
 
+    /// Gets the models of all trees ready that a level can show, on several threads.
+    pub(crate) fn grow_trees(&self, level: usize, threads: usize) {
+        if !self.has_trees(level) {
+            return;
+        }
+        let has_trees = self.settings.trees > 0.0;
+        let has_shrubs = has_trees && level < self.sizes.shrub_levels;
+        let mut kinds = Vec::new();
+        for biome in &self.biomes {
+            if self.settings.landmarks > 0.0 {
+                kinds.push(biome.giant);
+            }
+            if has_trees {
+                kinds.extend(biome.kinds.iter().map(|(kind, _)| *kind));
+            }
+            if has_shrubs {
+                kinds.extend(biome.shrubs.iter().map(|(kind, _)| *kind));
+            }
+        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        self.library.grow(&kinds, threads);
+    }
+
     /// All trees that may reach into the land between two corners, in voxels. Bushes are among them
     /// where voxels are fine enough, and so are giants.
     pub(crate) fn trees_around(
@@ -1348,6 +1372,10 @@ impl Terrain {
 
     /// Whether a cave opens to the surface here.
     fn carved(&self, x: i32, y: i32, z: i32, height: i32) -> bool {
+        // Asked for every tree, and the slow maps are most of the work.
+        if self.settings.caves <= 0.0 {
+            return false;
+        }
         let covered = self.slow(x, z).entrance <= 0.0 && height - y < self.sizes.cave_cover;
         !covered && self.cave_field(x, y, z) < CAVE_RADIUS
     }
@@ -1361,6 +1389,13 @@ impl Terrain {
             return Filling::Uniform(AIR);
         }
         let high = low + SIZE * voxel;
+        // Soil ends and caves start above this.
+        let deep = high < column.bottom - self.sizes.cave_cover;
+        let may_have_caves = self.settings.caves > 0.0 && column.level < self.sizes.cave_levels;
+        // About half of a ring. Nothing else reaches down here.
+        if deep && !may_have_caves {
+            return Filling::Uniform(STONE);
+        }
         let corner = [column.x, low, column.z].map(|c| c >> column.level);
         let width = SIZE * voxel;
         let has_landmarks = column.landmarks.iter().any(|mark| {
@@ -1392,14 +1427,12 @@ impl Terrain {
         };
         let things = (trees.as_slice(), landmarks);
 
-        // Soil ends and caves start above this.
-        let deep = high < column.bottom - self.sizes.cave_cover;
         let cave_top = column.top.min(column.ground_top);
         let cave_floor = self
             .sizes
             .cave_bottom
             .max(column.bottom - self.sizes.cave_depth);
-        let has_caves = column.level < self.sizes.cave_levels
+        let has_caves = may_have_caves
             && high > cave_floor
             && low
                 < cave_top
