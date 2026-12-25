@@ -349,9 +349,7 @@ mod tests {
     #[test]
     fn it_follows_the_view_through_all_levels() {
         let _pool = AutoreleasePool::new();
-        let Some(device) = Device::system_default() else {
-            return;
-        };
+        let device = Device::system_default().expect("no Metal device");
         let terrain = Arc::new(Terrain::with_seed(1));
         let mut store = Store::new(&device);
         store.set_terrain(terrain.clone());
@@ -379,9 +377,7 @@ mod tests {
     #[test]
     fn it_never_runs_out_of_room() {
         let _pool = AutoreleasePool::new();
-        let Some(device) = Device::system_default() else {
-            return;
-        };
+        let device = Device::system_default().expect("no Metal device");
         let mut store = Store::new(&device);
         store.set_terrain(Arc::new(Terrain::with_seed(1)));
         for i in 0..40 {

@@ -1757,7 +1757,14 @@ mod tests {
         let _pool = AutoreleasePool::new();
         let mut player = Player::new();
         let here = player.around.player();
-        let there = [here[0] + 250.0, here[1]];
+        // Far off, and with something to tell: its picture would not be the one of a plain flag.
+        let there = (0..400)
+            .map(|i| [here[0] + 250.0 + 20.0 * f64::from(i), here[1]])
+            .find(|at| {
+                let at = player.screen.snap(*at);
+                waypoints::suggest(&player.around.terrain, at, &[]).icon != waypoints::FLAG
+            })
+            .expect("only plain land");
         assert!(player.screen.is_known(there), "creative shows everything");
         player.around.is_creative = false;
         player.step(MIDDLE, 0.02);

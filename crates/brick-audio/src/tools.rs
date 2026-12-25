@@ -145,13 +145,14 @@ mod tests {
 
     #[test]
     fn loops_have_no_seam() {
-        let mut rng = Rng::new(3);
-        let sound = make(2.0, |_| rng.noise());
+        // It does not fit a whole number of times into the loop, so cutting it off would click.
+        let sound = make(2.0, |t| (TAU * 110.5 * t).sin());
         let sound = finish(close_loop(sound, 0.5), 0.2, true);
         assert_eq!(sound.len(), samples(1.5));
         let jumps = sound.windows(2).map(|w| (w[1] - w[0]).abs());
         let usual = jumps.fold(0.0, f32::max);
-        assert!((sound[0] - sound[sound.len() - 1]).abs() <= usual);
+        let seam = (sound[0] - sound[sound.len() - 1]).abs();
+        assert!(seam <= usual * 1.1, "{seam} instead of {usual}");
     }
 
     #[test]

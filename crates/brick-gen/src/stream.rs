@@ -540,7 +540,8 @@ mod tests {
     /// 64-bit FNV-1a.
     fn fingerprint(update: &RingUpdate) -> u64 {
         let bricks: Vec<Brick> = update.bricks.iter().map(|(_, brick)| *brick).collect();
-        let bytes = bytes_of(&update.cells).iter().chain(bytes_of(&bricks));
+        let cells = bytes_of(&update.cells).iter().chain(bytes_of(&bricks));
+        let bytes = cells.chain(bytes_of(&update.water));
         bytes.fold(0xCBF2_9CE4_8422_2325, |hash, byte| {
             (hash ^ u64::from(*byte)).wrapping_mul(0x100_0000_01B3)
         })
@@ -554,7 +555,7 @@ mod tests {
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0x8ebd_e9a9_1275_2d49, 0xb58a_e143_c48c_acd1],
+            [0xbddb_560d_2cff_b604, 0x5b75_47a3_4a44_629c],
             "new hashes: {hash:#018x?}"
         );
     }
@@ -701,9 +702,10 @@ mod tests {
 
     #[test]
     fn bricks_with_too_many_materials_keep_the_common_ones() {
-        let voxels: Voxels = std::array::from_fn(|i| if i < 400 { 1 } else { (i % 30) as u16 });
+        // The common one comes last, so that the first ones seen are not the ones to keep.
+        let voxels: Voxels = std::array::from_fn(|i| if i < 112 { (i % 30) as u16 } else { 100 });
         let brick = pack(&voxels);
-        assert_eq!(brick.get(0), 1);
+        assert!((112..512).all(|i| brick.get(i) == 100));
         // Air stays air, and everything solid stays solid.
         assert!((0..512).all(|i| (brick.get(i) == 0) == (voxels[i] == 0)));
     }

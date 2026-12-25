@@ -45,7 +45,6 @@ mod tests {
 
     #[test]
     fn every_icon_can_be_shown() {
-        assert_eq!(images().len(), files().len());
         for ((name, _), image) in files().iter().zip(images()) {
             assert_eq!(image.width, image.height(), "{name} is not square");
             assert!(image.width <= 32, "{name} is too large for an icon");

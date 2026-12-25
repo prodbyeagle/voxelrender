@@ -122,7 +122,7 @@ fn sliders_follow_the_mouse() {
 fn clicks_count_once() {
     let click = [at(380.0, 1), press(380.0, 1)];
     assert!(play(&click).sound);
-    assert!(play(&[click[0], click[1], click[1], click[1]]).sound);
+    assert!(play(&[click[0], click[1], click[1]]).sound);
     assert!(!play(&[click[0], click[1], click[0], click[1]]).sound);
     assert_eq!(play(&[at(370.0, 2), press(370.0, 2)]).quality, 2);
 }
@@ -492,9 +492,20 @@ fn large_pictures_stay_in_their_place() {
             ui.painter.picture(LARGE, area, 1.0);
         });
         let middle = 4 + width / 2;
-        let row = &pixels[middle * size.0..(middle + 1) * size.0];
-        let share = row.iter().filter(|p| **p > 0).count() as f32 / width as f32;
-        assert!((0.6..1.3).contains(&share), "{width}: {share}");
+        let row = pixels[middle * size.0..(middle + 1) * size.0].to_vec();
+        let column: Vec<u8> = (0..size.1).map(|y| pixels[y * size.0 + middle]).collect();
+        for (line, what) in [(row, "row"), (column, "column")] {
+            let share = line.iter().filter(|p| **p > 0).count() as f32 / width as f32;
+            assert!((0.6..1.3).contains(&share), "{width}, {what}: {share}");
+            let first = line.iter().position(|p| *p > 0).unwrap();
+            let last = line.iter().rposition(|p| *p > 0).unwrap();
+            let center = (first + last + 1) as f32 * 0.5;
+            let expected = 4.0 + width as f32 * 0.5;
+            assert!(
+                (center - expected).abs() <= 1.0,
+                "{width}, {what}: {center}"
+            );
+        }
     }
 }
 

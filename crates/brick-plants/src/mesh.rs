@@ -92,39 +92,48 @@ fn add_side(voxels: &[u16], width: usize, side: usize, data: &mut Vec<u32>) {
 
 #[cfg(test)]
 mod tests {
-    use crate::library;
+    use super::SIDES;
+    use crate::canvas::WIDTH;
+    use crate::{MIPS, library};
+    use std::collections::HashSet;
 
+    /// Rectangles of one side may overlap, so only holes and what lies outside of a model count.
     #[test]
-    fn rectangles_cover_every_open_side_once() {
-        let model = &library().models[0];
+    fn rectangles_cover_every_open_side() {
         let data = library().mesh_data();
-        let width = 32;
-        let solid = |x: i32, y: i32, z: i32| {
-            let inside = (0..width).contains(&x)
-                && (0..width).contains(&z)
-                && (0..model.height as i32).contains(&y);
-            inside && model.voxels[(x + width * (z + width * y)) as usize] != 0
-        };
-        // The tops of all voxels of the first model.
-        let mut open = 0;
-        for y in 0..model.height as i32 {
-            for z in 0..width {
-                for x in 0..width {
-                    open += usize::from(solid(x, y, z) && !solid(x, y + 1, z));
+        for (number, model) in library().models.iter().enumerate() {
+            let size = [WIDTH, model.height, WIDTH].map(|s| s as i32);
+            let solid = |[x, y, z]: [i32; 3]| {
+                let inside = [x, y, z].iter().zip(size).all(|(c, s)| (0..s).contains(c));
+                inside && model.voxels[(x + size[0] * (z + size[2] * y)) as usize] != 0
+            };
+            let header = number * MIPS * (SIDES + 2);
+            for side in 0..SIDES {
+                let axis = side / 2;
+                let [b, c] = [[1, 2], [0, 2], [0, 1]][axis];
+                let mut covered = HashSet::new();
+                for quad in &data[data[header + side] as usize..data[header + side + 1] as usize] {
+                    let [slice, i, j, wide, high] =
+                        [(0, 63), (6, 63), (12, 63), (18, 15), (22, 15)]
+                            .map(|(shift, mask)| (quad >> shift & mask) as i32);
+                    for (dj, di) in (0..=high).flat_map(|dj| (0..=wide).map(move |di| (dj, di))) {
+                        let mut at = [0; 3];
+                        (at[axis], at[b], at[c]) = (slice, i + di, j + dj);
+                        assert!(solid(at), "model {number}, side {side}: {at:?} is air");
+                        covered.insert(at);
+                    }
+                }
+                for n in 0..size.iter().product() {
+                    let at = [n % size[0], n / (size[0] * size[2]), n / size[0] % size[2]];
+                    let mut front = at;
+                    front[axis] += if side % 2 == 0 { 1 } else { -1 };
+                    let is_open = solid(at) && !solid(front);
+                    assert!(
+                        !is_open || covered.contains(&at),
+                        "model {number}, side {side}: {at:?} is not covered"
+                    );
                 }
             }
         }
-        let quads = &data[data[2] as usize..data[3] as usize];
-        let mut covered = 0;
-        for quad in quads {
-            let [y, x, z] = [0, 6, 12].map(|shift| (quad >> shift & 63) as i32);
-            for dz in 0..=(quad >> 22 & 15) as i32 {
-                for dx in 0..=(quad >> 18 & 15) as i32 {
-                    assert!(solid(x + dx, y, z + dz));
-                    covered += usize::from(!solid(x + dx, y + 1, z + dz));
-                }
-            }
-        }
-        assert_eq!(covered, open);
     }
 }
