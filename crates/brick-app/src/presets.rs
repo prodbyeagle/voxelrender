@@ -1,8 +1,10 @@
 //! Named sets of settings, to try things out quickly. They come from `assets/presets.cfg`, and from
 //! a file of the player's own that the menu adds to.
 
+use crate::icons;
 use crate::menu::SECTIONS;
 use brick_core::{Config, config::SETTINGS, error, warn};
+use brick_ui::Picture;
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -31,6 +33,7 @@ const SAVED_SECTIONS: [&str; 11] = [
 pub struct Preset {
     pub group: String,
     pub name: String,
+    pub icon: Option<Picture>,
     /// `key = value` each.
     values: Vec<String>,
 }
@@ -59,7 +62,8 @@ impl Preset {
     }
 }
 
-/// Reads `[Group / Name]` headers, each followed by `key = value` lines. `#` starts a comment.
+/// Reads `[Group / Name]` headers, each followed by `key = value` lines, of which one may be the
+/// name of an icon. `#` starts a comment.
 pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
     let mut presets: Vec<Preset> = Vec::new();
     for (index, line) in text.lines().enumerate() {
@@ -75,6 +79,7 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
             presets.push(Preset {
                 group: group.trim().into(),
                 name: name.trim().into(),
+                icon: None,
                 values: Vec::new(),
             });
             continue;
@@ -83,7 +88,18 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
             .last_mut()
             .ok_or_else(|| fail("expected `[Group / Name]` first"))?;
         // Settings come and go. Presets saved with older versions should still work.
-        let key = line.split('=').next().unwrap_or("").trim();
+        let (key, value) = line.split_once('=').unwrap_or((line, ""));
+        let (key, value) = (key.trim(), value.trim());
+        if key == "icon" {
+            preset.icon = icons::by_name(value);
+            if preset.icon.is_none() {
+                warn!(
+                    "presets, line {}: there is no icon `{value}` in this build",
+                    index + 1
+                );
+            }
+            continue;
+        }
         if line.contains('=') && !SETTINGS.iter().any(|s| s.key == key) {
             warn!("presets, line {}: skipped unknown key `{key}`", index + 1);
             continue;
@@ -159,6 +175,15 @@ mod tests {
         assert!(parse("time = 3").unwrap_err().contains("line 1"));
         assert!(parse("[A / B]\ntime = x").unwrap_err().contains("line 2"));
         assert!(parse("[A]").unwrap_err().contains("line 1"));
+    }
+
+    #[test]
+    fn icons_are_optional() {
+        let text = "[A / B]\nicon = moon\ntime = 3\n[A / C]\n[A / D]\nicon = mooon";
+        let presets = parse(text).unwrap();
+        let icons: Vec<_> = presets.iter().map(|preset| preset.icon).collect();
+        assert_eq!(icons, [Some(icons::MOON), None, None]);
+        assert_eq!(presets[0].values, ["time = 3"]);
     }
 
     #[test]

@@ -90,7 +90,9 @@ impl Args {
                 "--menu" => parsed.menu = true,
                 "--menu-page" => {
                     let name = value()?.to_lowercase();
-                    let page = PAGES.iter().position(|page| page.to_lowercase() == name);
+                    let page = PAGES
+                        .iter()
+                        .position(|(page, _)| page.to_lowercase() == name);
                     parsed.menu_page = page.ok_or(format!("there is no page `{name}`"))?;
                     parsed.menu = true;
                 }

@@ -1,8 +1,9 @@
 //! The screens around the game: main menu, pause, the player's settings, and loading.
 
+use crate::icons;
 use crate::menu::{control, find};
 use brick_core::Config;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
+use brick_ui::{Align, Color, Entry, Fill, Picture, Rect, Style, Ui, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Screen {
@@ -88,6 +89,14 @@ const PAGES: [(&str, &[&str]); 4] = [
     ),
 ];
 
+/// In the order of [`PAGES`].
+const PICTURES: [Picture; PAGES.len()] = [
+    icons::MONITOR,
+    icons::CAMERA,
+    icons::LOUDSPEAKER,
+    icons::GAMEPAD,
+];
+
 const KEYS: [(&str, &str); 11] = [
     ("W A S D", "Laufen"),
     ("Leertaste", "Springen"),
@@ -154,56 +163,57 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
     ),
 ];
 
-const MENU_WIDTH: f32 = 300.0;
-const SETTINGS_SIZE: (f32, f32) = (620.0, 600.0);
-const DARK: Color = [0.035, 0.04, 0.06, 1.0];
+const MENU_WIDTH: f32 = 270.0;
+const SETTINGS_SIZE: (f32, f32) = (620.0, 620.0);
+/// Size of the blocks that the game's name is made of.
+const LOGO_BLOCK: f32 = 10.5;
 
-/// Shows a screen in a window of the given size.
+/// Shows a screen in a window of the given size. `place` says where and when the player is.
 pub fn show(
     ui: &mut Ui,
     screen: &mut Screen,
     config: &mut Config,
     size: (f32, f32),
+    place: &str,
 ) -> Option<Choice> {
     match screen {
         Screen::Game | Screen::Map => None,
         Screen::Title => {
-            shade(ui, size, 0.28);
-            logo(ui, size.0 * 0.5, size.1 * 0.26);
-            buttons(
+            let bottom = logo(ui, size.0 * 0.5, size.1 * 0.17);
+            signpost(
                 ui,
                 size,
-                size.1 * 0.42,
+                bottom + 42.0,
                 &[
-                    ("Spielen", Choice::Play),
-                    ("Neue Welt", Choice::NewWorld),
-                    ("Einstellungen", Choice::OpenSettings),
-                    ("Beenden", Choice::Quit),
+                    ("Spielen", icons::PLAY, Choice::Play),
+                    ("Neue Welt", icons::GLOBE, Choice::NewWorld),
+                    ("Einstellungen", icons::GEAR, Choice::OpenSettings),
+                    ("Beenden", icons::CROSS, Choice::Quit),
                 ],
             )
         }
         Screen::Pause => {
-            shade(ui, size, 0.5);
-            let middle = [size.0 * 0.5, size.1 * 0.30];
+            shade(ui, size, 0.35);
+            let (middle, top) = (size.0 * 0.5, size.1 * 0.22);
             let painter = &mut ui.painter;
-            painter.text("Pause", middle, Style::Huge, Align::Center, theme::TEXT);
-            buttons(
+            let at = [middle, top];
+            painter.text("Pause", at, Style::Huge, Align::Center, theme::TEXT);
+            let below = [middle, top + 30.0];
+            painter.text(place, below, Style::Body, Align::Center, theme::TEXT);
+            signpost(
                 ui,
                 size,
-                size.1 * 0.36,
+                top + 60.0,
                 &[
-                    ("Weiterspielen", Choice::Play),
-                    ("Einstellungen", Choice::OpenSettings),
-                    ("Zum Hauptmenü", Choice::GoToTitle),
-                    ("Beenden", Choice::Quit),
+                    ("Weiterspielen", icons::PLAY, Choice::Play),
+                    ("Einstellungen", icons::GEAR, Choice::OpenSettings),
+                    ("Zum Hauptmenü", icons::HOUSE, Choice::GoToTitle),
+                    ("Beenden", icons::CROSS, Choice::Quit),
                 ],
             )
         }
-        // Barely darkens, so that one sees what a setting does.
-        Screen::Settings { page, .. } => {
-            shade(ui, size, 0.12);
-            settings(ui, page, config, size)
-        }
+        // Does not darken the world, so that one sees what a setting does.
+        Screen::Settings { page, .. } => settings(ui, page, config, size),
     }
 }
 
@@ -215,24 +225,23 @@ fn settings(
 ) -> Option<Choice> {
     let panel = (
         SETTINGS_SIZE.0.min(width - 28.0),
-        SETTINGS_SIZE.1.min(height - 28.0),
+        SETTINGS_SIZE.1.min(height - 60.0),
     );
     let area = Rect::new(
         (width - panel.0) * 0.5,
-        (height - panel.1) * 0.5,
+        (height - panel.1) * 0.5 + 10.0,
         panel.0,
         panel.1,
     );
     let defaults = Config::default();
-    let mut choice = None;
-    ui.panel("Einstellungen", "Rechtsklick: Standardwert", area, |ui| {
-        ui.tabs(&PAGES.map(|(name, _)| name), page);
+    let (mut choice, mut is_done) = (None, false);
+    let contents = |ui: &mut Ui| {
+        let names: [_; 4] = std::array::from_fn(|i| (PAGES[i].0, PICTURES[i]));
+        ui.tabs(&names, page);
         ui.space(6.0);
         if *page == 0 {
             ui.heading("Qualität");
-            if let Some(i) = ui.buttons(&QUALITY.map(|(name, _)| name)) {
-                set_quality(config, i);
-            }
+            choose_quality(ui, config);
             ui.heading("Im Einzelnen");
         }
         for setting in PAGES[*page].1.iter().filter_map(|key| find(key)) {
@@ -240,24 +249,48 @@ fn settings(
         }
         match page {
             0 => {
-                if ui.buttons(&["Vollbild an oder aus"]).is_some() {
+                ui.space(4.0);
+                if ui
+                    .buttons(&[("Vollbild an oder aus", icons::CORNERS)])
+                    .is_some()
+                {
                     choice = Some(Choice::ToggleFullScreen);
                 }
             }
             3 => {
                 ui.heading("Tasten");
                 for (key, action) in KEYS {
-                    ui.line(action, key);
+                    ui.key_line(action, key);
                 }
             }
             _ => {}
         }
-        ui.space(8.0);
-        if ui.button("Fertig") {
-            choice = Some(Choice::CloseSettings);
-        }
+    };
+    let hint = "Rechtsklick: Standardwert";
+    ui.panel_with_foot("Einstellungen", hint, area, contents, 58.0, |ui| {
+        ui.space(6.0);
+        is_done = ui.button(("Fertig", icons::CHECK));
     });
+    if is_done {
+        choice = Some(Choice::CloseSettings);
+    }
     choice
+}
+
+/// Which level of quality the settings are at. There is one more for all that are none of these.
+fn choose_quality(ui: &mut Ui, config: &mut Config) {
+    let is_at = |(_, values): &(_, &[(&str, f32)])| {
+        let is_set =
+            |(key, value): &(&str, f32)| find(key).is_some_and(|s| s.get(config) == *value);
+        values.iter().all(is_set)
+    };
+    let before = QUALITY.iter().position(is_at).unwrap_or(QUALITY.len());
+    let mut level = before;
+    let names = ["Niedrig", "Mittel", "Hoch", "Ultra", "Eigene"];
+    ui.options(&names, &mut level);
+    if level != before && level < QUALITY.len() {
+        set_quality(config, level);
+    }
 }
 
 fn set_quality(config: &mut Config, level: usize) {
@@ -268,24 +301,24 @@ fn set_quality(config: &mut Config, level: usize) {
     }
 }
 
-/// A column of large buttons in the middle, starting at some height.
-fn buttons(
+/// A signpost in the middle, starting at some height.
+fn signpost(
     ui: &mut Ui,
     (width, height): (f32, f32),
     top: f32,
-    entries: &[(&str, Choice)],
+    entries: &[(&str, Picture, Choice)],
 ) -> Option<Choice> {
-    let width = (width - MENU_WIDTH) * 0.5;
-    let area = Rect::new(width, top, MENU_WIDTH, (height - top).max(0.0));
-    let mut choice = None;
-    ui.column(area, |ui| {
-        for (label, action) in entries {
-            if ui.button(label) {
-                choice = Some(*action);
-            }
-        }
-    });
-    choice
+    let area = Rect::new((width - MENU_WIDTH) * 0.5, top, MENU_WIDTH, height - top);
+    let boards: Vec<Entry> = entries
+        .iter()
+        .map(|(label, picture, choice)| Entry {
+            label,
+            picture: *picture,
+            is_back: matches!(choice, Choice::Quit | Choice::GoToTitle),
+        })
+        .collect();
+    let chosen = ui.signpost(area, height, &boards);
+    chosen.map(|i| entries[i].2)
 }
 
 /// What covers the world until it is there. `progress` and `opacity` go from 0 to 1.
@@ -293,45 +326,32 @@ pub fn show_loading(ui: &mut Ui, size: (f32, f32), progress: Option<f32>, opacit
     if opacity <= 0.0 {
         return;
     }
-    shade_with(ui, size, DARK, opacity);
+    let ground = ui.theme.sunk.color.map(|c| c * 0.6);
+    shade_with(ui, size, ground, opacity);
     let Some(progress) = progress else { return };
     let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
-    let (middle, y) = (size.0 * 0.5, size.1 * 0.5);
+    // The land grows from one side of the window to the other, voxel by voxel.
+    let share = progress.clamp(0.0, 1.0);
+    let beyond = 4.0 * theme::VOXEL;
+    let whole = size.0 + 2.0 * beyond;
+    let width = (whole * share / theme::VOXEL).round() * theme::VOXEL;
+    let y = size.1 * 0.56;
+    if width > 0.0 {
+        ui.land(Rect::new(-beyond, y, width, 108.0), opacity);
+    }
     let painter = &mut ui.painter;
-    let title = "Welt wird geladen";
-    let color = faded(theme::TEXT);
-    painter.text(
-        title,
-        [middle, y - 34.0],
-        Style::Title,
-        Align::Center,
-        color,
-    );
-    let track = Rect::new(middle - 150.0, y, 300.0, 6.0);
-    let bar = |color| Fill {
-        color: faded(color),
-        radius: 3.0,
-        ..Fill::default()
+    let mut line = |text: &str, y: f32, style: Style, color: Color| {
+        let at = [size.0 * 0.5, y];
+        painter.text(text, at, style, Align::Center, faded(color));
     };
-    painter.rect(track, bar([1.0, 1.0, 1.0, 0.14]));
-    let filled = Rect {
-        width: track.width * progress.clamp(0.0, 1.0),
-        ..track
-    };
-    painter.rect(filled, bar(theme::ACCENT));
-    let percent = format!("{:.0} %", progress * 100.0);
-    let color = faded(theme::TEXT_DIM);
-    painter.text(
-        &percent,
-        [middle, y + 28.0],
-        Style::Small,
-        Align::Center,
-        color,
-    );
+    line("Welt wird geladen", y - 108.0, Style::Title, theme::TEXT);
+    let percent = format!("{:.0} %", share * 100.0);
+    line(&percent, y - 82.0, Style::Body, theme::TEXT_DIM);
 }
 
 fn shade(ui: &mut Ui, size: (f32, f32), opacity: f32) {
-    shade_with(ui, size, DARK, opacity);
+    let ground = ui.theme.sunk.color.map(|c| c * 0.5);
+    shade_with(ui, size, ground, opacity);
 }
 
 fn shade_with(ui: &mut Ui, (width, height): (f32, f32), color: Color, opacity: f32) {
@@ -342,21 +362,19 @@ fn shade_with(ui: &mut Ui, (width, height): (f32, f32), color: Color, opacity: f
     ui.painter.rect(Rect::new(0.0, 0.0, width, height), fill);
 }
 
-/// The game's name, with one word in the accent color.
-fn logo(ui: &mut Ui, x: f32, y: f32) {
-    let painter = &mut ui.painter;
-    let (first, second) = ("BRICK", "STORM");
-    let widths = [first, second].map(|word| painter.measure(word, Style::Logo));
-    let left = x - (widths[0] + widths[1]) * 0.5;
-    for (offset, colors) in [
-        (4.0, [[0.0, 0.0, 0.0, 0.45]; 2]),
-        (0.0, [theme::TEXT, theme::ACCENT]),
-    ] {
-        let at = [left, y + offset];
-        painter.text(first, at, Style::Logo, Align::Left, colors[0]);
-        let at = [left + widths[0], y + offset];
-        painter.text(second, at, Style::Logo, Align::Left, colors[1]);
+/// The game's name, with one word that glows. `x` is its middle. Returns where it ends.
+fn logo(ui: &mut Ui, x: f32, y: f32) -> f32 {
+    // Not wider than the window.
+    let block = LOGO_BLOCK.min(x * 2.0 / 90.0);
+    let stone = ui.theme.stone;
+    let words = [("BRICK", stone), ("STORM", ui.theme.accent)];
+    let widths = words.map(|(word, _)| ui.width_of_blocks(word, block));
+    let mut left = x - (widths[0] + widths[1] + block) * 0.5;
+    for ((word, color), width) in words.into_iter().zip(widths) {
+        ui.blocks_of_text(word, [left, y], block, color);
+        left += width + block;
     }
+    y + 8.0 * block
 }
 
 #[cfg(test)]

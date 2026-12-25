@@ -251,7 +251,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-gen` | Terrain, biomes, which tree stands where, and loading it all around the viewer |
 | `brick-render` | Ray tracing, light, sky, final image |
 | `brick-map` | The map: land as a model made of blocks, at any scale |
-| `brick-ui` | Interface toolkit, independent of the game |
+| `brick-ui` | Interface toolkit, independent of the game. Its look is in `theme.rs`, its pixel font in `font.txt`. Everything is built from what the world is made of: panels are pieces of land with turf, soil and rock, buttons are boards. The game says which materials and plants those are, from the biome where the player is (`place.rs`). A pixel of an icon is as large as one of the text next to it. Letters and icons share one texture, so an icon is one rectangle for the GPU. Icons are files in `assets/icons`: put a PNG there and build, and it is `icons::NAME` in the code and `icon = name` in `biomes.cfg` and `presets.cfg` |
 | `brick-app` | The game: window, input, camera, menu |
 | `brick-bench` | Compares the speed of the working tree with a commit |
 

@@ -2,10 +2,12 @@ mod args;
 mod assets;
 mod flight;
 mod guide;
+mod icons;
 mod input;
 mod look;
 mod map;
 mod menu;
+mod place;
 mod player;
 mod presets;
 mod relief;
@@ -26,13 +28,14 @@ use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction};
 use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
-use brick_world::Scale;
+use brick_world::{Material, Scale};
 use flight::{Pace, Report};
 use guide::Guide;
 use input::{Input, key};
 use look::Look;
 use map::{MapScreen, Request};
 use menu::{Action, Menu};
+use place::Places;
 use player::{Body, Controls, Player};
 use presets::Preset;
 use screens::{Choice, Screen};
@@ -141,6 +144,7 @@ fn run(args: &Args) -> Result<(), String> {
             &device,
             &config,
             (map, &terrain, &camera, width),
+            &materials,
             path,
         );
     }
@@ -154,12 +158,11 @@ fn run(args: &Args) -> Result<(), String> {
     match &args.screenshot {
         Some(path) => {
             let scene = (&mut renderer, &streamer, &terrain, camera);
-            render_to_file(args, &device, &config, scene, path)
+            render_to_file(args, &device, &config, (scene, &materials), path)
         }
         None => {
             let world = (assets, terrain, streamer);
-            let mut session = Session::new(&device, config, renderer, world, camera)?;
-            session.map.set_materials(&materials);
+            let session = Session::new(&device, config, (renderer, materials), world, camera)?;
             session.run(args)
         }
     }
@@ -252,12 +255,15 @@ fn starting_camera(terrain: &Terrain, from: [i32; 2], biome: Option<usize>) -> C
     }
 }
 
+/// What there is to render without a window.
+type Scene<'a> = (&'a mut Renderer, &'a Streamer, &'a Arc<Terrain>, Camera);
+
 /// Renders without a window.
 fn render_to_file(
     args: &Args,
     device: &Device,
     config: &Config,
-    (renderer, streamer, terrain, mut camera): (&mut Renderer, &Streamer, &Arc<Terrain>, Camera),
+    ((renderer, streamer, terrain, mut camera), materials): (Scene, &[Material]),
     path: &Path,
 ) -> Result<(), String> {
     let start = Instant::now();
@@ -274,7 +280,9 @@ fn render_to_file(
     let queue = device.new_queue();
     let output = device.new_readable_texture(args.size.0, args.size.1);
     let mut ui = if args.menu || args.screen.is_some() {
-        Some(Ui::new(device)?)
+        let mut ui = Ui::new(device, icons::images())?;
+        Places::new(&mut ui, terrain, materials).show(&mut ui, terrain, &camera);
+        Some(ui)
     } else {
         None
     };
@@ -362,7 +370,10 @@ fn render_to_file(
                         guide.show(ui, terrain, &camera, &points, size);
                     }
                 }
-                Some(name) => show_screen(ui, name, config, size)?,
+                Some(name) => {
+                    let place = place::describe(terrain, &camera, config.time);
+                    show_screen(ui, name, config, size, &place)?;
+                }
                 None => {
                     let (width, height) = (args.size.0 as u32, args.size.1 as u32);
                     let resolution = describe_resolution(width, height, config);
@@ -448,6 +459,7 @@ fn map_to_file(
     device: &Device,
     config: &Config,
     (mut map, terrain, camera, width): (MapScreen, &Arc<Terrain>, &Camera, f64),
+    materials: &[Material],
     path: &Path,
 ) -> Result<(), String> {
     let points = &mut Waypoints::load(terrain.settings().seed);
@@ -464,7 +476,8 @@ fn map_to_file(
     map.open(&around);
     map.settle(width, points_size, points);
     let output = device.new_readable_texture(args.size.0, args.size.1);
-    let mut ui = Ui::new(device)?;
+    let mut ui = Ui::new(device, icons::images())?;
+    Places::new(&mut ui, terrain, materials).show(&mut ui, terrain, camera);
     ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
     map.show(&mut ui, &around, points, 18.0);
     let queue = device.new_queue();
@@ -494,7 +507,13 @@ fn walk(camera: &mut Camera, terrain: &Terrain, start_yaw: f32, seconds: f32, st
 }
 
 /// Draws one of the screens around the game by its name.
-fn show_screen(ui: &mut Ui, name: &str, config: &Config, size: (f32, f32)) -> Result<(), String> {
+fn show_screen(
+    ui: &mut Ui,
+    name: &str,
+    config: &Config,
+    size: (f32, f32),
+    place: &str,
+) -> Result<(), String> {
     let settings = |page| Screen::Settings {
         page,
         from_title: false,
@@ -512,7 +531,7 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, size: (f32, f32)) -> Re
         }
         _ => return Err(format!("there is no screen `{name}`")),
     };
-    screens::show(ui, &mut screen, &mut config.clone(), size);
+    screens::show(ui, &mut screen, &mut config.clone(), size, place);
     Ok(())
 }
 
@@ -583,6 +602,9 @@ struct Session {
     due: Option<Instant>,
     config: Config,
     ui: Ui,
+    /// What the interface looks like in which biome, and the colors it takes that from.
+    places: Places,
+    materials: Vec<Material>,
     /// Size of the interface. Follows the setting, but not while the mouse is dragging it.
     ui_scale: f32,
     screen: Screen,
@@ -621,13 +643,17 @@ impl Session {
     fn new(
         device: &Device,
         config: Config,
-        renderer: Renderer,
+        (renderer, materials): (Renderer, Vec<Material>),
         (mut assets, terrain, streamer): (Assets, Arc<Terrain>, Streamer),
         camera: Camera,
     ) -> Result<Self, String> {
         let surface = Surface::new(device, config.vsync > 0.0);
         let (width, height) = (config.width as u32, config.height as u32);
         let all_biomes = terrain.biomes().to_vec();
+        let mut ui = Ui::new(device, icons::images())?;
+        let places = Places::new(&mut ui, &terrain, &materials);
+        let mut map = MapScreen::new(device)?;
+        map.set_materials(&materials);
         Ok(Self {
             queue: device.new_queue(),
             window: Window::open("Brickstorm", width, height, surface.layer()),
@@ -648,7 +674,9 @@ impl Session {
             in_flight: VecDeque::new(),
             timer: Timer::new(device),
             due: None,
-            ui: Ui::new(device)?,
+            ui,
+            places,
+            materials,
             ui_scale: config.ui_scale,
             screen: Screen::Title,
             menu_open: false,
@@ -664,7 +692,7 @@ impl Session {
             was_captured: false,
             arrow_repeat: Repeat::default(),
             stats: Stats::default(),
-            map: MapScreen::new(device)?,
+            map,
             waypoints: Waypoints::load(config.seed as u32),
             guide: Guide::default(),
             sounds: None,
@@ -1124,6 +1152,7 @@ impl Session {
             height as f32 / pixels_per_point,
         );
         let cursor = events.cursor;
+        self.places.show(&mut self.ui, &self.terrain, &self.camera);
         self.ui.begin(events, pixels_per_point, seconds);
 
         let around = self.around();
@@ -1155,8 +1184,14 @@ impl Session {
             None => 1.0,
         });
         screens::show_loading(&mut self.ui, size, progress, self.cover);
-        if let Some(choice) = screens::show(&mut self.ui, &mut self.screen, &mut self.config, size)
-        {
+        let place = place::describe(&self.terrain, &self.camera, self.config.time);
+        if let Some(choice) = screens::show(
+            &mut self.ui,
+            &mut self.screen,
+            &mut self.config,
+            size,
+            &place,
+        ) {
             self.choose(choice)?;
         }
         self.surface.set_vsync(self.config.vsync > 0.0);
@@ -1356,6 +1391,7 @@ impl Session {
         let biomes = self.enabled_biomes();
         let settings = world_settings(&self.config);
         self.terrain = Arc::new(Terrain::new(settings, biomes, &trees));
+        self.places = Places::new(&mut self.ui, &self.terrain, &self.materials);
         self.debug.forget_map();
         self.debug.frozen = false;
         self.guide.forget_land();
@@ -1416,6 +1452,8 @@ impl Session {
         if let Some(materials) = changes.materials {
             self.renderer.set_materials(&materials);
             self.map.set_materials(&materials);
+            self.places = Places::new(&mut self.ui, &self.terrain, &materials);
+            self.materials = materials;
         }
         if let Some(presets) = changes.presets {
             self.presets = presets;

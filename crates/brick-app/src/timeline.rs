@@ -2,7 +2,7 @@
 //! waterfall in a browser's network tools. Below it, what each step of a frame costs on the GPU
 //! while that is measured, and the most recent work with its duration.
 
-use crate::menu;
+use crate::{icons, menu};
 use brick_core::Config;
 use brick_core::trace::{self, Lane, Span};
 use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
@@ -33,7 +33,7 @@ static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
 fn color(span: &Span) -> Color {
     match span.lane {
-        Lane::Main => theme::ACCENT,
+        Lane::Main => [0.98, 0.47, 0.63, 1.0],
         Lane::Generation => theme::WARNING,
         Lane::Gpu => GPU,
         Lane::GpuSteps => {
@@ -118,7 +118,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     let earliest = now.checked_sub(WINDOW).unwrap_or(now);
     let spans = trace::spans_since(earliest);
 
-    if ui.button("Bericht als CSV speichern") {
+    if ui.button(("Bericht als CSV speichern", icons::DISK)) {
         let result = match export(now) {
             Ok(path) => format!("{}", path.display()),
             Err(error) => format!("Fehler: {error}"),
@@ -138,10 +138,11 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     } else {
         "GPU-Schritte messen: aus"
     };
-    if ui.button(label) {
+    if ui.button((label, icons::CLOCK)) {
         trace::measure_gpu_steps(!measures);
     }
 
+    ui.space(theme::GAP);
     let area = ui.reserve(LANE_HEIGHT * Lane::ALL.len() as f32 + 6.0);
     let bars = Rect::new(area.x + LABEL, area.y, area.width - LABEL, area.height);
     let per_second = bars.width / WINDOW.as_secs_f32();

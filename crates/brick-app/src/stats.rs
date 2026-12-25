@@ -65,6 +65,7 @@ impl Stats {
         }
 
         ui.backdrop(AREA);
+        let accent = ui.theme.accent;
         let painter = &mut ui.painter;
         let (left, right) = (
             AREA.x + theme::PADDING,
@@ -80,7 +81,7 @@ impl Stats {
         painter.text(
             "FPS",
             [after, y + 5.0],
-            Style::Strong,
+            Style::Body,
             Align::Left,
             theme::TEXT_DIM,
         );
@@ -102,7 +103,7 @@ impl Stats {
             let color = if *ms > SLOW_MS {
                 theme::WARNING
             } else {
-                theme::ACCENT
+                accent
             };
             let bar = Rect::new(start + i as f32, bottom - height, 1.0, height);
             let fill = Fill {
@@ -133,45 +134,30 @@ pub fn show_hints(ui: &mut Ui, size: (f32, f32), opacity: f32) {
     show_keys(ui, &HINTS, size, opacity);
 }
 
+/// Between a key and what it does, and between that and the next key.
+const KEY_GAPS: (f32, f32) = (7.5, 18.0);
+
+/// How wide [`show_keys`] is.
+pub fn keys_width(ui: &Ui, keys: &[(&str, &str)]) -> f32 {
+    let widths = keys.iter().map(|(key, action)| {
+        let action = ui.painter.measure(action, Style::Body);
+        ui.key_width(key) + KEY_GAPS.0 + action + KEY_GAPS.1
+    });
+    widths.sum::<f32>() - KEY_GAPS.1 + 24.0
+}
+
 /// Shows keys and what they do at the bottom of the window. `opacity` goes from 0 to 1.
 pub fn show_keys(ui: &mut Ui, keys: &[(&str, &str)], (width, height): (f32, f32), opacity: f32) {
-    const GAP: f32 = 18.0;
-    let faded = |color: [f32; 4]| [color[0], color[1], color[2], color[3] * opacity];
-    let painter = &mut ui.painter;
-    let widths: Vec<[f32; 2]> = keys
-        .iter()
-        .map(|(key, action)| {
-            [
-                painter.measure(key, Style::Strong) + 6.0,
-                painter.measure(action, Style::Body) + GAP,
-            ]
-        })
-        .collect();
-    let total = widths.as_flattened().iter().sum::<f32>() - GAP;
-    let area = Rect::new(
-        (width - total) * 0.5 - theme::PADDING,
-        height - 54.0,
-        total + 2.0 * theme::PADDING,
-        36.0,
-    );
-    let fill = Fill {
-        color: faded(theme::PANEL.color),
-        border: faded(theme::PANEL.border),
-        radius: 18.0,
-        ..theme::PANEL
-    };
-    painter.rect(area, fill);
-    let (mut x, y) = (area.x + theme::PADDING, area.y + area.height * 0.5);
-    for ((key, action), [key_width, action_width]) in keys.iter().zip(widths) {
-        painter.text(key, [x, y], Style::Strong, Align::Left, faded(theme::TEXT));
-        x += key_width;
-        painter.text(
-            action,
-            [x, y],
-            Style::Body,
-            Align::Left,
-            faded(theme::TEXT_DIM),
-        );
-        x += action_width;
+    let wide = keys_width(ui, keys);
+    let area = Rect::new((width - wide) * 0.5, height - 54.0, wide, 36.0);
+    ui.painter.rect(area, ui.theme.sign.faded(opacity));
+    let (mut x, y) = (area.x + 12.0, area.y + area.height * 0.5);
+    for (key, action) in keys {
+        x += ui.key(key, [x, y], opacity) + KEY_GAPS.0;
+        let [r, g, b, a] = theme::TEXT;
+        let color = [r, g, b, a * opacity];
+        ui.painter
+            .text(action, [x, y], Style::Body, Align::Left, color);
+        x += ui.painter.measure(action, Style::Body) + KEY_GAPS.1;
     }
 }

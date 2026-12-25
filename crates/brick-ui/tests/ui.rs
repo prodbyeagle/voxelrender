@@ -1,10 +1,54 @@
+use brick_core::png::Image;
 use brick_gpu::{Commands, Device};
 use brick_sys::AutoreleasePool;
-use brick_ui::{Align, Fill, Input, Rect, Slider, Style, Ui, theme};
+use brick_ui::{
+    Align, Entry, Fill, Input, Materials, Picture, Plant, Rect, Slider, Style, Ui, theme,
+};
+
+/// A white square, stripes side by side, and a large picture whose left half is see-through red.
+const WHITE: Picture = Picture(0);
+const STRIPES: Picture = Picture(1);
+const LARGE: Picture = Picture(2);
+
+fn pictures() -> [Image; 3] {
+    let stripe = |i: usize| {
+        if (i % 9).is_multiple_of(2) {
+            [250, 250, 250, 255]
+        } else {
+            [40, 40, 40, 255]
+        }
+    };
+    let half = |i: usize| {
+        if i % 32 < 16 {
+            [255, 0, 0, 128]
+        } else {
+            [255; 4]
+        }
+    };
+    [
+        Image {
+            width: 9,
+            pixels: vec![[255; 4]; 81],
+        },
+        Image {
+            width: 9,
+            pixels: (0..81).map(stripe).collect(),
+        },
+        Image {
+            width: 32,
+            pixels: (0..32 * 32).map(half).collect(),
+        },
+    ]
+}
+
+fn new_ui() -> Ui {
+    let device = Device::system_default().expect("no Metal device");
+    Ui::new(&device, &pictures()).unwrap()
+}
 
 const AREA: Rect = Rect::new(0.0, 0.0, 400.0, 400.0);
 /// The first control lies below the title, the second one row further down.
-const FIRST_ROW: f32 = 48.0 + 16.0;
+const FIRST_ROW: f32 = 58.0 + 16.0;
 const ROW: f32 = 32.0;
 
 /// Values that the controls of the test panel change.
@@ -38,7 +82,7 @@ fn press(x: f32, row: usize) -> Input {
 /// Shows the test panel once for every input.
 fn play(inputs: &[Input]) -> Values {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut values = START;
     for input in inputs {
         ui.begin(*input, 1.0, 0.01);
@@ -61,8 +105,8 @@ fn play(inputs: &[Input]) -> Values {
 
 #[test]
 fn sliders_follow_the_mouse() {
-    // The track starts at 16 + 42 % of the 368 points between the paddings, and is 37 % long.
-    let (start, length) = (170.56, 136.16);
+    // The track starts at 18 + 42 % of the 364 points between the paddings, and is 37 % long.
+    let (start, length) = (170.88, 134.68);
     assert_eq!(play(&[at(start, 0)]), START, "hovering changes nothing");
     let middle = press(start + length * 0.5, 0);
     assert_eq!(play(&[at(0.0, 0), middle]).volume, 5.0);
@@ -117,7 +161,7 @@ fn the_keyboard_reaches_everything() {
 fn draw(size: (usize, usize), scale: f32, paint: impl FnOnce(&mut Ui)) -> Vec<u8> {
     let _pool = AutoreleasePool::new();
     let device = Device::system_default().expect("no Metal device");
-    let mut ui = Ui::new(&device).unwrap();
+    let mut ui = Ui::new(&device, &pictures()).unwrap();
     ui.begin(Input::default(), scale, 0.0);
     paint(&mut ui);
     let image = device.new_readable_texture(size.0, size.1);
@@ -169,7 +213,7 @@ fn digits_are_equally_wide_and_unknown_characters_visible() {
 fn clipping_cuts_shapes_off() {
     let pixels = draw((20, 10), 1.0, |ui| {
         let fill = Fill {
-            color: theme::ACCENT,
+            color: [1.0; 4],
             ..Fill::default()
         };
         ui.painter.set_clip(Some(Rect::new(0.0, 0.0, 10.0, 10.0)));
@@ -182,7 +226,7 @@ fn clipping_cuts_shapes_off() {
 
 #[test]
 fn knobs_stay_put_when_grabbed_and_at_the_ends() {
-    let (start, length) = (170.56, 136.16);
+    let (start, length) = (170.88, 134.68);
     // The knob sits in the middle. Grab it five points off.
     let grabbed = press(start + length * 0.5 + 5.0, 0);
     assert_eq!(play(&[at(0.0, 0), grabbed]), START);
@@ -201,7 +245,7 @@ fn knobs_stay_put_when_grabbed_and_at_the_ends() {
 #[test]
 fn scrolling_stops_at_the_ends_without_jumping() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut switches = [false; 30];
     let mut frame = |scroll: f32, pressed: bool| {
         let input = Input {
@@ -229,17 +273,17 @@ fn scrolling_stops_at_the_ends_without_jumping() {
     assert_eq!(click(0.0), Some(0));
     assert_eq!(click(50.0), Some(0), "nothing is above the start");
     assert_eq!(click(-ROW * 3.0), Some(3));
-    // 30 rows of 32 points, of which 344 are visible.
+    // 30 rows of 32 points, of which 328.5 are visible.
     let last = click(-1e5);
-    assert_eq!(last, Some(19));
+    assert_eq!(last, Some(20));
     assert_eq!(click(-500.0), last, "nothing is below the end");
-    assert_eq!(click(ROW), Some(18), "going back works at once");
+    assert_eq!(click(ROW), Some(19), "going back works at once");
 }
 
 #[test]
 fn buttons_report_which_one_was_clicked() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut show = |input| {
         let mut clicked = None;
         ui.begin(input, 1.0, 0.1);
@@ -256,7 +300,7 @@ fn buttons_report_which_one_was_clicked() {
 #[test]
 fn lists_and_pictures_report_what_was_clicked() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut chosen = 0;
     let mut show = |input| {
         let mut clicked = None;
@@ -264,14 +308,12 @@ fn lists_and_pictures_report_what_was_clicked() {
         ui.panel("", "", AREA, |ui| {
             for i in 0..2 {
                 let (picture, is_clicked) = ui.item("Name", "5 m", false);
-                assert_eq!((picture.x, picture.width), (16.0, 22.0));
+                assert_eq!((picture.x, picture.width), (18.0, 13.5));
                 if is_clicked {
                     clicked = Some(i);
                 }
             }
-            ui.pictures((5, 4), &mut chosen, |_, _, place| {
-                assert!(place.width > 10.0);
-            });
+            ui.pictures(&[WHITE; 5], 4, &mut chosen);
         });
         (clicked, chosen)
     };
@@ -281,7 +323,7 @@ fn lists_and_pictures_report_what_was_clicked() {
         ..Input::default()
     };
     // Two entries of 38 points below the title, and then pictures of about 93 points.
-    let start = 48.0;
+    let start = 58.0;
     for (y, expected) in [(20.0, 0), (57.0, 1)] {
         show(at(0.0, 0));
         assert_eq!(show(press_at(100.0, start + y)).0, Some(expected));
@@ -296,7 +338,7 @@ fn lists_and_pictures_report_what_was_clicked() {
 #[test]
 fn fields_are_clicked_but_keep_their_text() {
     let _pool = AutoreleasePool::new();
-    let mut ui = Ui::new(&Device::system_default().expect("no Metal device")).unwrap();
+    let mut ui = new_ui();
     let mut show = |input| {
         let mut clicked = false;
         ui.begin(input, 1.0, 0.1);
@@ -306,4 +348,304 @@ fn fields_are_clicked_but_keep_their_text() {
     assert!(!show(at(50.0, 0)));
     assert!(show(press(50.0, 0)));
     assert!(!show(press(50.0, 0)));
+}
+
+#[test]
+fn outlines_follow_the_steps_of_corners() {
+    let size = (40, 40);
+    let pixels = draw(size, 2.0, |ui| {
+        let fill = Fill {
+            color: [0.4, 0.0, 0.0, 1.0],
+            radius: 6.0,
+            border: [1.0; 4],
+            border_width: theme::BLOCK,
+            ..Fill::default()
+        };
+        ui.painter.rect(Rect::new(0.0, 0.0, 20.0, 20.0), fill);
+    });
+    // From every side, the first thing that is there is the outline.
+    for line in 0..size.0 {
+        let row = (0..size.0).map(|x| pixels[line * size.0 + x]);
+        let column = (0..size.1).map(|y| pixels[y * size.0 + line]);
+        assert_eq!(row.clone().find(|p| *p > 0), Some(255), "row {line}");
+        assert_eq!(row.rev().find(|p| *p > 0), Some(255), "row {line}");
+        assert_eq!(column.clone().find(|p| *p > 0), Some(255), "column {line}");
+        assert_eq!(column.rev().find(|p| *p > 0), Some(255), "column {line}");
+    }
+    assert_eq!(pixels[0], 0, "the corner is not cut");
+}
+
+#[test]
+fn letters_do_not_bleed_into_each_other() {
+    // At this scale, pixels of the font end within pixels on screen.
+    let size = (60, 40);
+    let pixels = draw(size, 2.2, |ui| {
+        ui.painter
+            .text("l", [5.0, 9.0], Style::Body, Align::Left, [1.0; 4]);
+    });
+    let right = (0..size.0).rfind(|x| (0..size.1).any(|y| pixels[y * size.0 + x] > 0));
+    // It is two pixels of the font wide.
+    let end = (5.0 + 2.0 * Style::Body.pixel()) * 2.2;
+    assert!(right.is_some_and(|x| x as f32 <= end), "{right:?} {end}");
+}
+
+#[test]
+fn text_is_shortened_to_the_room_there_is() {
+    draw((1, 1), 1.0, |ui| {
+        let long = "Bewegungsunschärfe";
+        let width = ui.painter.measure(long, Style::Body);
+        assert_eq!(ui.painter.shorten(long, Style::Body, width), long);
+        let short = ui.painter.shorten(long, Style::Body, width * 0.5);
+        assert!(short.ends_with('…') && long.starts_with(short.trim_end_matches('…')));
+        assert!(ui.painter.measure(&short, Style::Body) <= width * 0.5);
+    });
+}
+
+#[test]
+fn tabs_with_pictures_are_chosen_with_the_mouse_and_the_keyboard() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut chosen = 0;
+    let mut show = |ui: &mut Ui, input: Input| {
+        ui.begin(input, 1.0, 0.01);
+        ui.panel("Title", "", AREA, |ui| {
+            let pages = ["A", "B", "C", "D"].map(|name| (name, WHITE));
+            ui.picture_tabs(&pages, &mut chosen);
+        });
+        chosen
+    };
+    // Each one takes a quarter of the width between the paddings.
+    assert_eq!(show(&mut ui, at(250.0, 0)), 0);
+    assert_eq!(show(&mut ui, press(250.0, 0)), 2);
+    let key = |move_focus, change| Input {
+        move_focus,
+        change,
+        ..at(-9.0, 0)
+    };
+    show(&mut ui, key(0, 0));
+    show(&mut ui, key(1, 0));
+    assert_eq!(show(&mut ui, key(0, 1)), 3);
+    assert_eq!(show(&mut ui, key(0, 1)), 3);
+    assert_eq!(show(&mut ui, key(0, -1)), 2);
+}
+
+#[test]
+fn pixels_of_pictures_are_equal_without_gaps_at_any_size_and_place() {
+    let size = (160, 160);
+    for tenths in 8..=40 {
+        let scale = tenths as f32 / 10.0;
+        // Starts that are on half a pixel are the hard ones.
+        for start in [3.3, 4.5 / scale, 5.0, 7.25, 8.5 / scale] {
+            for width in [18.0, 22.5, 27.0] {
+                let pixels = draw(size, scale, |ui| {
+                    let area = Rect::new(start, start, width, width);
+                    ui.painter.picture(STRIPES, area, 1.0);
+                });
+                let what = format!("scale {scale}, start {start}, width {width}");
+                let middle = ((start + width * 0.5) * scale) as usize;
+                let row = &pixels[middle * size.0..(middle + 1) * size.0];
+                let runs: Vec<&[u8]> = row.chunk_by(|a, b| a == b).collect();
+                let runs: Vec<_> = runs.into_iter().filter(|run| run[0] > 0).collect();
+                assert_eq!(runs.len(), 9, "{what}");
+                assert!(runs.iter().all(|r| r.len() == runs[0].len()), "{what}");
+                let column: Vec<u8> = (0..size.1).map(|y| pixels[y * size.0 + middle]).collect();
+                let lit = column.iter().filter(|p| **p > 0).count();
+                assert_eq!(lit, 9 * runs[0].len(), "{what}");
+                let first = column.iter().position(|p| *p > 0).unwrap();
+                assert!(column[first..first + lit].iter().all(|p| *p > 0), "{what}");
+                // Never much smaller or larger than what was asked for.
+                let share = lit as f32 / (width * scale);
+                assert!((0.7..1.3).contains(&share), "{what}: {share}");
+            }
+        }
+    }
+}
+
+#[test]
+fn pictures_can_be_large_and_see_through() {
+    // Half as many pixels on screen as in the picture, and as many.
+    for side in [16, 32] {
+        let size = (48, 48);
+        let pixels = draw(size, 1.0, |ui| {
+            let area = Rect::new(4.0, 4.0, side as f32, side as f32);
+            ui.painter.picture(LARGE, area, 1.0);
+        });
+        for (i, pixel) in pixels.iter().enumerate() {
+            let (x, y) = (i % size.0, i / size.0);
+            let is_inside = [x, y].iter().all(|c| (4..4 + side).contains(c));
+            let expected = match () {
+                () if !is_inside => 0,
+                () if x < 4 + side / 2 => 128,
+                () => 255,
+            };
+            assert_eq!(*pixel, expected, "{x}, {y} at {side}");
+        }
+    }
+}
+
+#[test]
+fn large_pictures_stay_in_their_place() {
+    for width in 12..=64 {
+        let size = (80, 80);
+        let pixels = draw(size, 1.0, |ui| {
+            let area = Rect::new(4.0, 4.0, width as f32, width as f32);
+            ui.painter.picture(LARGE, area, 1.0);
+        });
+        let middle = 4 + width / 2;
+        let row = &pixels[middle * size.0..(middle + 1) * size.0];
+        let share = row.iter().filter(|p| **p > 0).count() as f32 / width as f32;
+        assert!((0.6..1.3).contains(&share), "{width}: {share}");
+    }
+}
+
+#[test]
+fn choices_with_pictures_are_changed_by_clicks_on_them_and_reset() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut chosen = 0;
+    let mut show = |input: Input| {
+        ui.begin(input, 1.0, 0.01);
+        ui.panel("Title", "", AREA, |ui| {
+            let options = ["A", "B", "C", "D"].map(|name| (name, WHITE));
+            ui.picture_choice("View", &options, &mut chosen, 1);
+        });
+        chosen
+    };
+    show(at(250.0, 1));
+    assert_eq!(show(press(250.0, 1)), 2);
+    show(at(250.0, 0));
+    // The label is not one of them.
+    assert_eq!(show(press(20.0, 0)), 2);
+    show(at(250.0, 0));
+    let reset = Input {
+        reset_pressed: true,
+        ..at(250.0, 0)
+    };
+    assert_eq!(show(reset), 1);
+}
+
+#[test]
+fn tiny_text_keeps_all_of_its_strokes() {
+    // Pixels of the font are smaller than those on screen here. What is drawn has to be as much as
+    // the area that the letters cover.
+    let covered = |scale: f32| {
+        let size = (120, 30);
+        let pixels = draw(size, scale, |ui| {
+            let at = [4.0, 12.0];
+            ui.painter
+                .text("Wolkig 100 m", at, Style::Small, Align::Left, [1.0; 4]);
+        });
+        let sum: f32 = pixels.iter().map(|p| f32::from(*p) / 255.0).sum();
+        sum / (scale * scale)
+    };
+    let whole = covered(1.0);
+    for scale in [0.8, 0.9, 1.3] {
+        let share = covered(scale) / whole;
+        assert!((0.97..1.03).contains(&share), "{scale}: {share}");
+    }
+}
+
+#[test]
+fn boards_of_a_signpost_are_clicked_even_with_little_room() {
+    let _pool = AutoreleasePool::new();
+    let entry = |label, is_back| Entry {
+        label,
+        picture: WHITE,
+        is_back,
+    };
+    for height in [400.0, 200.0] {
+        let mut ui = new_ui();
+        let mut show = |y: f32, pressed| {
+            let input = Input {
+                cursor: [200.0, y],
+                pressed,
+                ..Input::default()
+            };
+            ui.begin(input, 1.0, 0.1);
+            let entries = [
+                entry("Play", false),
+                entry("Map", false),
+                entry("Quit", true),
+            ];
+            ui.signpost(Rect::new(50.0, 0.0, 300.0, height), height, &entries)
+        };
+        let mut hits: Vec<usize> = Vec::new();
+        for y in (0..height as i32).step_by(4) {
+            assert_eq!(show(y as f32, false), None);
+            hits.extend(show(y as f32, true));
+        }
+        hits.dedup();
+        assert_eq!(hits, [0, 1, 2], "{height}");
+    }
+}
+
+#[test]
+fn the_foot_of_a_panel_stays_in_place_and_can_be_clicked() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut switches = [false; 30];
+    let mut show = |y: f32, pressed| {
+        let input = Input {
+            cursor: [380.0, y],
+            pressed,
+            ..Input::default()
+        };
+        ui.begin(input, 1.0, 0.1);
+        let mut is_done = false;
+        let contents = |ui: &mut Ui| {
+            for on in &mut switches {
+                ui.switch("", on, false);
+            }
+        };
+        ui.panel_with_foot("", "", AREA, contents, 50.0, |ui| {
+            is_done = ui.button("Done");
+        });
+        (is_done, switches.contains(&true))
+    };
+    let y = 400.0 - 13.5 - 25.0;
+    assert_eq!(show(y, false), (false, false));
+    // Switches that are scrolled out of sight lie below, and must not notice.
+    assert_eq!(show(y, true), (true, false));
+}
+
+#[test]
+fn the_look_follows_the_place_slowly() {
+    draw((1, 1), 1.0, |ui| {
+        let snow = Materials {
+            turf: [1.0; 3],
+            ..Materials::default()
+        };
+        let lava = Materials {
+            turf: [1.0, 0.0, 0.0],
+            ..Materials::default()
+        };
+        let green = |ui: &Ui| ui.theme.turf.color[1];
+        ui.build_from(snow, &[]);
+        assert_eq!(green(ui), 1.0, "the first one is there at once");
+        ui.build_from(lava, &[]);
+        ui.begin(Input::default(), 1.0, 0.1);
+        assert!((0.5..0.99).contains(&green(ui)));
+        for _ in 0..100 {
+            ui.begin(Input::default(), 1.0, 0.1);
+        }
+        assert!(green(ui) < 0.01);
+    });
+}
+
+#[test]
+fn plants_stand_on_panels() {
+    let lit_above = |plants: &[Plant]| {
+        let pixels = draw((200, 100), 1.0, |ui| {
+            ui.build_from(Materials::default(), plants);
+            ui.land(Rect::new(10.0, 50.0, 180.0, 40.0), 1.0);
+        });
+        // Turf begins a little above the panel.
+        pixels[..200 * 46].iter().filter(|p| **p > 0).count()
+    };
+    assert_eq!(lit_above(&[]), 0);
+    let plant = Plant {
+        picture: WHITE,
+        share: 0.1,
+    };
+    assert!(lit_above(&[plant]) > 50);
 }

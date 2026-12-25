@@ -1,6 +1,7 @@
-//! Platform-independent foundations: math, logging, configuration, timing and PNG output.
+//! Platform-independent foundations: math, logging, configuration, timing and PNG files.
 
 pub mod config;
+mod inflate;
 pub mod log;
 pub mod math;
 pub mod mood;

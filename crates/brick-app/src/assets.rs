@@ -1,6 +1,7 @@
 //! Files that can be changed while the game runs: the colors of materials, the biomes, the trees,
 //! and presets.
 
+use crate::icons;
 use crate::presets::{self, Preset};
 use brick_core::{error, info};
 use brick_gen::{Biome, DEFAULT_BIOMES, parse_biomes};
@@ -75,6 +76,19 @@ impl File {
     }
 }
 
+/// Also reports icons that do not exist, of which `brick-gen` knows nothing.
+fn read_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
+    let biomes = parse_biomes(text, trees)?;
+    for biome in &biomes {
+        if let Some(icon) = &biome.icon
+            && icons::by_name(icon).is_none()
+        {
+            error!("{}: there is no icon `{icon}` in this build", biome.name);
+        }
+    }
+    Ok(biomes)
+}
+
 impl Assets {
     /// Reads all files. Those that are missing or have mistakes are replaced by the included ones.
     pub fn load() -> (Self, Vec<Material>, Nature) {
@@ -88,7 +102,7 @@ impl Assets {
         };
         let materials = assets.materials.load(parse_materials);
         let mut kinds = assets.trees.load(parse_trees);
-        let biomes = assets.biomes.poll(|text| parse_biomes(text, &kinds));
+        let biomes = assets.biomes.poll(|text| read_biomes(text, &kinds));
         // The included biomes only know the included trees.
         let biomes = biomes.unwrap_or_else(|| {
             let (biomes, trees) = brick_gen::included();
@@ -115,7 +129,7 @@ impl Assets {
             // Biomes know trees by their place in the list, so they have to be read again.
             self.biomes.seen = None;
         }
-        let biomes = self.biomes.poll(|text| parse_biomes(text, &self.kinds));
+        let biomes = self.biomes.poll(|text| read_biomes(text, &self.kinds));
         let changes = Changes {
             materials: self.materials.poll(parse_materials),
             nature: biomes.map(|biomes| (biomes, self.kinds.clone())),

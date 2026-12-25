@@ -34,12 +34,12 @@ pub fn show_controls(ui: &mut Ui, debug: &mut Debug) {
     let buses = ["Alle", "Welt", "Wasser", "Körper", "Menü"];
     ui.choice("Solo", &buses, &mut debug.solo, 0);
     for (name, muted) in buses[1..].iter().zip(&mut debug.muted) {
-        ui.switch(&format!("Stumm: {name}"), muted, false);
+        ui.switch(format!("Stumm: {name}").as_str(), muted, false);
     }
     ui.heading("Klänge abspielen");
     for row in Sound::ALL.chunks(SOUNDS_PER_ROW) {
         let labels: Vec<&str> = row.iter().map(|sound| sound.recipe().label).collect();
-        if let Some(i) = ui.buttons(&labels) {
+        if let Some(i) = ui.button_row(&labels, SOUNDS_PER_ROW) {
             debug.play = Some(row[i]);
         }
     }
@@ -99,14 +99,13 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         };
         let bar = |color| Fill {
             color,
-            radius: 2.5,
             ..Fill::default()
         };
-        ui.painter.rect(track, bar([1.0, 1.0, 1.0, 0.14]));
+        ui.painter.rect(track, bar(ui.theme.sunk.color));
         let color = if peak > 0.9 {
             theme::WARNING
         } else {
-            theme::ACCENT
+            ui.theme.accent
         };
         ui.painter.rect(filled, bar(color));
         top += 9.0;
@@ -198,13 +197,11 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
     ui.painter.rect(
         area,
         Fill {
-            color: [1.0, 1.0, 1.0, 0.05],
             radius: RADAR * 0.5,
-            border: [1.0, 1.0, 1.0, 0.16],
-            border_width: 1.0,
-            softness: 0.0,
+            ..ui.theme.sunk
         },
     );
+    let accent = ui.theme.accent;
     let mut mark = |at: [f32; 2], size: f32, color| {
         let mark = Rect::new(at[0] - size * 0.5, at[1] - size * 0.5, size, size);
         ui.painter.rect(mark, dot(color, size * 0.5));
@@ -225,7 +222,7 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
         let color = match note.sound.bus() {
             Bus::Water => [0.45, 0.75, 1.0, 1.0],
             Bus::World => [0.6, 0.95, 0.6, 1.0],
-            _ => theme::ACCENT,
+            _ => accent,
         };
         mark(at, 4.0 + 8.0 * note.gain.sqrt().min(1.0), color);
     }

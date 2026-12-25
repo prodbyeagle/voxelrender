@@ -5,8 +5,8 @@ cd "$(dirname "$0")/.."
 
 scripts/format.sh --check
 
-# Clippy never links, so other systems can check the code for a Mac, too. They need the target
-# first: rustup target add aarch64-apple-darwin
+# Clippy never links the game, so other systems can check the code for a Mac, too. They need a C
+# compiler, for the build script of brick-app, and the target: rustup target add aarch64-apple-darwin
 if [ "$(uname)" = Darwin ]; then
     cargo clippy --workspace --all-targets -- -D warnings
 else

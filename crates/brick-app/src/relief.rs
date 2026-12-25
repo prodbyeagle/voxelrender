@@ -155,18 +155,19 @@ impl Relief {
         };
         let title = 34.0;
         let legend = 52.0;
-        let area = Rect::new(left, next_to.y, SIDE, title + SIDE + legend);
-        ui.backdrop(area);
-        let painter = &mut ui.painter;
         let inner = SIDE - 2.0 * theme::PADDING;
+        let area = Rect::new(left, next_to.y, SIDE, title + inner + legend);
+        ui.backdrop(area);
+        let accent = ui.theme.accent;
+        let painter = &mut ui.painter;
         let top = area.y + title;
         let x0 = area.x + theme::PADDING;
         painter.text(
             &format!("Karte, {}", ZOOMS[self.zoom.min(ZOOMS.len() - 1)].0),
             [x0, area.y + 20.0],
-            Style::Strong,
+            Style::Body,
             Align::Left,
-            theme::ACCENT,
+            accent,
         );
 
         let size = inner / CELLS as f32;
@@ -230,7 +231,7 @@ impl Relief {
         }
         painter.rect(
             Rect::new(at[0] - 4.0, at[1] - 4.0, 8.0, 8.0),
-            solid(theme::ACCENT, 4.0),
+            solid(accent, 4.0),
         );
 
         let [lowest, highest] = grid.range();

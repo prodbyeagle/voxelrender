@@ -1,8 +1,9 @@
 //! The map that M opens: how it is moved and turned, the waypoints on it, and what is written
 //! around it. `brick-map` draws the land.
 
+use crate::icons;
 use crate::input::{BACKSPACE, Input, key};
-use crate::waypoints::{self, ICON_SIZE, ICONS, LONGEST_NAME, Waypoint, Waypoints};
+use crate::waypoints::{self, ICONS, LONGEST_NAME, Waypoint, Waypoints};
 use brick_core::{Vec3, error, math::vec3};
 use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
@@ -57,7 +58,7 @@ const DIVE: f32 = 0.85;
 const FALL: f32 = 0.45;
 
 /// Sizes on the map as a share of the width of the land, so that they stay the same on screen.
-const ICON_PIXEL: f64 = 0.0041;
+const ICON_SIDE: f64 = 0.0369;
 const ICON_HEIGHT: f64 = 0.058;
 const ARROW_PIXEL: f64 = 0.0062;
 const TRAIL_GAP: f64 = 0.011;
@@ -66,6 +67,8 @@ const ROUTE_GAP: f64 = 0.021;
 const TRAIL_STEP: f64 = 3.0;
 const TRAIL_MARKS: usize = 3000;
 
+/// Above the panel, for what grows on it.
+const GROWING: f32 = 14.0;
 const PANEL_WIDTH: f32 = 268.0;
 const MARGIN: f32 = 18.0;
 const COMPASS: f32 = 30.0;
@@ -949,7 +952,9 @@ impl MapScreen {
                 () if is_target => 1.12,
                 () => 1.0,
             };
-            let size = width * ICON_PIXEL * grow * f64::from(self.grown());
+            let image = icons::image(icon.picture);
+            let side = image.width as f64;
+            let size = width * ICON_SIDE / side * grow * f64::from(self.grown());
             let y = ground + width * (ICON_HEIGHT + f64::from(fall) + float);
             // Faces the eye, and sways a little. The chosen one does so more.
             let sway = if is_marked {
@@ -959,9 +964,14 @@ impl MapScreen {
             };
             let yaw = self.view.yaw + sway;
             let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
-            let middle = (ICON_SIZE as f64 - 1.0) * 0.5;
+            let middle = (side - 1.0) * 0.5;
             let half = size as f32 * 0.5;
-            for ([column, row], color) in icon.pixels() {
+            for (i, [r, g, b, alpha]) in image.pixels.iter().enumerate() {
+                if *alpha < 128 {
+                    continue;
+                }
+                let (column, row) = (i % image.width, i / image.width);
+                let color = [*r, *g, *b].map(|c| f32::from(c) / 255.0);
                 let aside = (column as f64 - middle) * size;
                 models.blocks.push(Block {
                     at: [
@@ -1136,14 +1146,14 @@ impl MapScreen {
         };
         let left = MARGIN + 6.0;
         let bottom = self.size.1 - MARGIN;
-        shadowed(
+        bright(
             ui,
             name,
             [left, bottom - 34.0],
             (Style::Huge, Align::Left),
             opacity,
         );
-        shadowed(
+        bright(
             ui,
             &text,
             [left, bottom - 8.0],
@@ -1158,16 +1168,11 @@ impl MapScreen {
         let middle = [area.x + COMPASS, area.y + COMPASS];
         self.covered.push(area);
         let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
-        ui.painter.rect(
-            area,
-            Fill {
-                color: faded(theme::PANEL.color),
-                border: faded(theme::PANEL.border),
-                border_width: 1.0,
-                radius: COMPASS,
-                softness: 0.0,
-            },
-        );
+        let dial = Fill {
+            radius: COMPASS,
+            ..ui.theme.sign
+        };
+        ui.painter.rect(area, dial.faded(opacity));
         for (i, name) in ["N", "", "O", "", "S", "", "W", ""].iter().enumerate() {
             let angle = i as f32 * TAU / 8.0 - self.view.yaw;
             let (sin, cos) = angle.sin_cos();
@@ -1179,18 +1184,17 @@ impl MapScreen {
                 let dot = Rect::new(at[0] - 1.0, at[1] - 1.0, 2.0, 2.0);
                 let fill = Fill {
                     color: faded([1.0, 1.0, 1.0, 0.4]),
-                    radius: 1.0,
                     ..Fill::default()
                 };
                 ui.painter.rect(dot, fill);
                 continue;
             }
             let color = if i == 0 {
-                theme::ACCENT
+                ui.theme.accent
             } else {
                 theme::TEXT_DIM
             };
-            let style = if i == 0 { Style::Strong } else { Style::Small };
+            let style = if i == 0 { Style::Body } else { Style::Small };
             ui.painter
                 .text(name, at, style, Align::Center, faded(color));
         }
@@ -1208,26 +1212,13 @@ impl MapScreen {
         let area = self.modes();
         self.covered.push(area);
         let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
-        let radius = area.height * 0.5;
-        let backing = Fill {
-            color: faded(theme::PANEL.color),
-            border: faded(theme::PANEL.border),
-            border_width: 1.0,
-            radius,
-            softness: 0.0,
-        };
-        ui.painter.rect(area, backing);
+        ui.painter.rect(area, ui.theme.sunk.faded(opacity));
         let half = area.width * 0.5;
         for (i, name) in MODES.iter().enumerate() {
             let part = Rect::new(area.x + half * i as f32, area.y, half, area.height);
             let is_chosen = (i == 1) == around.is_creative;
             if is_chosen {
-                let fill = Fill {
-                    color: faded(theme::ACCENT),
-                    radius,
-                    ..Fill::default()
-                };
-                ui.painter.rect(part.inset(3.0), fill);
+                ui.mark(part, opacity);
             }
             let color = if is_chosen {
                 theme::TEXT
@@ -1294,7 +1285,6 @@ impl MapScreen {
         let y = self.size.1 - MARGIN - 6.0;
         let fill = Fill {
             color: [1.0, 1.0, 1.0, 0.8 * opacity],
-            radius: 1.0,
             ..Fill::default()
         };
         ui.painter
@@ -1304,7 +1294,7 @@ impl MapScreen {
         }
         let at = [right - width * 0.5, y - 14.0];
         let text = describe_distance(length);
-        shadowed(ui, &text, at, (Style::Small, Align::Center), opacity);
+        bright(ui, &text, at, (Style::Small, Align::Center), opacity);
     }
 
     fn show_keys(&self, ui: &mut Ui, opacity: f32) {
@@ -1315,8 +1305,16 @@ impl MapScreen {
             ("Doppelklick", "Wegpunkt"),
             ("Leertaste", "Zu dir"),
         ];
-        // Not over the name of the place.
-        if self.size.0 > 940.0 {
+        // Not over the name of the place and what is below it. Those change with the mouse, so
+        // this is about long ones, or the keys would come and go.
+        let longest = [
+            ("Unerforscht", Style::Huge),
+            ("100 m hoch  ·  10,0 km entfernt", Style::Body),
+        ];
+        let widths = longest.map(|(text, style)| ui.painter.measure(text, style));
+        let taken = MARGIN + 6.0 + widths[0].max(widths[1]) + 2.0 * theme::GAP;
+        let left = (self.size.0 - crate::stats::keys_width(ui, &KEYS)) * 0.5;
+        if left > taken {
             crate::stats::show_keys(ui, &KEYS, self.size, opacity * 0.9);
         }
     }
@@ -1332,8 +1330,14 @@ impl MapScreen {
         let player = around.player();
         self.selected = self.selected.filter(|i| *i < points.all().len());
         let area = |height: f32| {
-            let most = self.size.1 - top - MARGIN - 90.0;
-            Rect::new(MARGIN, top, PANEL_WIDTH, height.min(most.max(120.0)))
+            let most = self.size.1 - top - GROWING - MARGIN - 90.0;
+            let height = Ui::panel_height(height);
+            Rect::new(
+                MARGIN,
+                top + GROWING,
+                PANEL_WIDTH,
+                height.min(most.max(120.0)),
+            )
         };
         let Some(i) = self.selected else {
             let mut order: Vec<(usize, f64)> = points
@@ -1343,7 +1347,7 @@ impl MapScreen {
                 .map(|(i, point)| (i, distance(point.at, player)))
                 .collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let area = area(64.0 + 38.0 * order.len() as f32);
+            let area = area(38.0 * order.len() as f32);
             self.covered.push(area);
             let mut chosen = None;
             ui.panel("Wegpunkte", "", area, |ui| {
@@ -1352,7 +1356,7 @@ impl MapScreen {
                     let detail = describe_distance(away);
                     let is_target = points.target_index() == Some(i);
                     let (picture, clicked) = ui.item(&point.name, &detail, is_target);
-                    ICONS[point.icon].draw(&mut ui.painter, picture, 1.0);
+                    ui.painter.picture(ICONS[point.icon].picture, picture, 1.0);
                     if clicked {
                         chosen = Some(i);
                     }
@@ -1367,7 +1371,7 @@ impl MapScreen {
 
         let point = points.all()[i].clone();
         let is_target = points.target_index() == Some(i);
-        let area = area(284.0);
+        let area = area(216.0);
         self.covered.push(area);
         let away = describe_distance(distance(point.at, player));
         let mut icon = point.icon;
@@ -1379,9 +1383,7 @@ impl MapScreen {
         ui.panel("Wegpunkt", &away, area, |ui| {
             clicked_name = ui.field(&point.name, is_naming);
             ui.space(4.0);
-            ui.pictures((ICONS.len(), 6), &mut icon, |painter, i, place| {
-                ICONS[i].draw(painter, place, 1.0);
-            });
+            ui.pictures(&ICONS.map(|icon| icon.picture), 6, &mut icon);
             ui.space(6.0);
             wants_walk = ui.button(if is_target {
                 "Ziel aufheben"
@@ -1489,11 +1491,7 @@ pub fn describe_distance(meters: f64) -> String {
     }
 }
 
-/// Text that can be read on anything.
-fn shadowed(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
-    let below = [at[0], at[1] + 1.0];
-    let shadow = [0.0, 0.0, 0.0, 0.55 * opacity];
-    ui.painter.text(text, below, style, align, shadow);
+fn bright(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
     let color = [1.0, 1.0, 1.0, 0.95 * opacity];
     ui.painter.text(text, at, style, align, color);
 }
@@ -1502,13 +1500,12 @@ fn shadowed(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align
 pub fn label(ui: &mut Ui, text: &str, [x, y]: [f32; 2], opacity: f32) {
     let width = ui.painter.measure(text, Style::Small) + 16.0;
     let area = Rect::new(x - width * 0.5, y - 10.0, width, 20.0);
-    let [r, g, b, a] = theme::PANEL.color;
     let fill = Fill {
-        color: [r, g, b, a * opacity * 0.9],
-        radius: 10.0,
-        ..Fill::default()
+        bevel: 0.0,
+        grain: 0.0,
+        ..ui.theme.sign
     };
-    ui.painter.rect(area, fill);
+    ui.painter.rect(area, fill.faded(opacity * 0.9));
     let color = [1.0, 1.0, 1.0, 0.95 * opacity];
     ui.painter
         .text(text, [x, y], Style::Small, Align::Center, color);
