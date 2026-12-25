@@ -17,7 +17,7 @@ cargo run --release
 | M | Map, see below |
 | N | Mark the place where you stand |
 | Esc | Pause, with settings and the way out |
-| Tab | Debug menu on seven pages: shape of the world and presets, biomes on and off and travel to them, quick time of day and weather, debug views, player tools, sound, and an info page with a biome map. Presets saved there go to `presets.cfg` |
+| Tab | Debug menu on nine pages: the world and presets, the shape of the land, biomes on and off and travel to them, quick time of day and weather, the image and debug views, player tools, sound, an info page with a biome map, and a timeline of the work in each frame. Presets saved there go to `presets.cfg` |
 | F | Full screen |
 | H | Toggle the statistics |
 | P | Save a screenshot |
@@ -32,7 +32,8 @@ A switch on the map chooses between two kinds. In **Survival**, land that you ha
 |---|---|
 | Drag, or W A S D | Move, faster with Shift |
 | Wheel | Zoom towards the mouse |
-| Drag with the right button, or Q and E | Turn and tilt |
+| Drag with the right button | Turn and tilt |
+| Q and E | Turn |
 | Double click, or N | Set a waypoint. Its picture and name fit the place, and both can be changed |
 | Click on a waypoint | Walk there, travel there at once if you know the place, or remove it |
 | Space | Back to where you are |

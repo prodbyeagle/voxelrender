@@ -47,11 +47,6 @@ pub struct Drift {
 }
 
 impl Drift {
-    /// Changes its mind `hz` times per second, if `sample` is called for every sample.
-    pub fn new(seed: u64, hz: f32) -> Self {
-        Self::with_rate(seed, hz / RATE)
-    }
-
     /// Changes its mind every `1 / step` calls.
     pub fn with_rate(seed: u64, step: f32) -> Self {
         let mut rng = Rng::new(seed);
@@ -63,10 +58,6 @@ impl Drift {
             t: 0.0,
             step,
         }
-    }
-
-    pub fn sample(&mut self) -> f32 {
-        self.advance(1.0)
     }
 
     /// Goes ahead by some calls at once.
@@ -172,7 +163,7 @@ mod tests {
 
     #[test]
     fn drifting_stays_between_zero_and_one() {
-        let mut drift = Drift::new(1, 300.0);
-        assert!((0..50_000).all(|_| (0.0..=1.0).contains(&drift.sample())));
+        let mut drift = Drift::with_rate(1, 300.0 / RATE);
+        assert!((0..50_000).all(|_| (0.0..=1.0).contains(&drift.advance(1.0))));
     }
 }

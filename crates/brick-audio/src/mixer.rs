@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use std::time::Instant;
 
-/// Sounds at the same time. More push out the quietest.
+/// Sounds at the same time. More push out the quietest one that does not loop. If all of them do, the
+/// new one is not played.
 const VOICES: usize = 96;
 /// Samples between updates of everything that changes slowly.
 const CHUNK: usize = 128;
@@ -33,7 +34,7 @@ pub struct Clip {
     pub looped: bool,
 }
 
-/// How a clip is played. Everything but `bus` may change while it does.
+/// How a clip is played. All of it may change while it does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Params {
     pub place: Place,
@@ -110,7 +111,7 @@ struct Voice {
 impl Voice {
     /// What the smoothed values should be.
     fn goal(&self, scene: &Scene) -> ([[f32; 3]; 2], f32) {
-        let (ears, _) = self.params.place.ears(&scene.listener);
+        let ears = self.params.place.ears(&scene.listener);
         let gain = self.params.gain * scene.buses[self.params.bus] * self.fade;
         let ears = ears.map(|ear| [ear.gain * gain, ear.delay * RATE, one_pole(ear.shade)]);
         (ears, one_pole(self.params.cutoff))
@@ -203,18 +204,19 @@ pub struct Mixer {
 
 impl Mixer {
     pub(crate) fn new(commands: Receiver<Command>, meter: Arc<Meter>) -> Self {
+        let scene = Scene::default();
         let mut reverb = Reverb::new();
-        reverb.set_seconds(1.0);
+        reverb.set_seconds(scene.echo_seconds);
         Self {
             commands,
             meter,
             voices: Vec::with_capacity(VOICES),
-            scene: Scene::default(),
+            scene,
             reverb,
             filters: Default::default(),
-            cutoff: 20_000.0,
-            echo: 0.0,
-            volume: 1.0,
+            cutoff: scene.cutoff,
+            echo: scene.echo,
+            volume: scene.volume,
             limit: 1.0,
         }
     }
@@ -347,7 +349,9 @@ impl Mixer {
             self.filters = Default::default();
             self.reverb.clear();
             self.voices.clear();
-            (self.cutoff, self.echo, self.volume, self.limit) = (20_000.0, 0.0, 1.0, 1.0);
+            let start = Scene::default();
+            (self.cutoff, self.echo, self.volume) = (start.cutoff, start.echo, start.volume);
+            self.limit = 1.0;
         }
     }
 }

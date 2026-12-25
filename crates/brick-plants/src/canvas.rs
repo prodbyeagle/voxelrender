@@ -2,7 +2,8 @@
 
 use brick_world::Voxel;
 
-/// Tiny voxels along the width of a model. Eight of them are as wide as a voxel of the world.
+/// Tiny voxels along the width of a model. A voxel of the world that can hold plants is 4 to 16 of
+/// them wide, see [`brick_world::Scale::parts`].
 pub const WIDTH: usize = 32;
 
 /// A material with a shade. 128 leaves the color as it is.

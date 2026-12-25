@@ -23,7 +23,7 @@ use args::{Args, USAGE};
 use assets::{Assets, Nature};
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
-use brick_gen::{Biome, Focus, Landform, Streamer, Terrain, WorldSettings};
+use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction};
 use brick_sys::AutoreleasePool;
@@ -32,7 +32,7 @@ use brick_world::{Material, Scale};
 use flight::{Pace, Report};
 use guide::Guide;
 use input::{Input, key};
-use look::Look;
+use look::{Look, walk_direction};
 use map::{MapScreen, Request};
 use menu::{Action, Menu};
 use place::Places;
@@ -62,8 +62,6 @@ const MOOD_SPEED: f32 = 1.0;
 const REBUILD_DELAY: f32 = 0.4;
 /// Frames the GPU may still be working on when the next one starts.
 const MAX_IN_FLIGHT: usize = 2;
-/// Frames per second that `--walk` moves at.
-const WALK_RATE: f32 = 120.0;
 /// Seconds that macOS takes to bring a window to full screen, with room to spare.
 const FULL_SCREEN_SECONDS: f32 = 4.0;
 const RADIANS_PER_POINT: f32 = 0.0025;
@@ -111,13 +109,12 @@ fn run(args: &Args) -> Result<(), String> {
         config.assign(setting)?;
     }
     let device = Device::system_default().ok_or("no Metal device")?;
-    let raytracing = device.supports_raytracing();
-    info!("GPU: {} (ray tracing: {raytracing})", device.name());
+    info!("GPU: {}", device.name());
 
     let mut renderer = Renderer::new(&device)?;
     let (assets, materials, (biomes, trees)) = Assets::load();
     renderer.set_materials(&materials);
-    let terrain = Arc::new(Terrain::new(world_settings(&config), biomes, &trees));
+    let terrain = Arc::new(Terrain::new((&config).into(), biomes, &trees));
     renderer.forget_world(terrain.settings().scale);
     let biome = match &args.biome {
         Some(name) => Some(find_biome(&terrain, name)?),
@@ -128,8 +125,7 @@ fn run(args: &Args) -> Result<(), String> {
         .unwrap_or_else(|| starting_camera(&terrain, [0, 0], biome));
     camera.move_by(vec3(0.0, args.above, 0.0));
     camera.fov = config.fov.to_radians();
-    // `--fly` is a straight flight. The standing view looks a little down, and
-    // following that look would drive the camera into the ground and then caves.
+    // `--fly` looks straight ahead, while the standing view looks a little down.
     if args.fly > 0.0 {
         camera.pitch = 0.0;
         if args.camera.is_none() {
@@ -148,12 +144,7 @@ fn run(args: &Args) -> Result<(), String> {
             path,
         );
     }
-    let focus = Focus {
-        position: camera.voxel(),
-        velocity: [0; 3],
-        at_once: true,
-        rings: rings_for(&config, terrain.settings().scale),
-    };
+    let focus = whole_world(&camera, &config, &terrain);
     let streamer = Streamer::new(terrain.clone(), focus);
     match &args.screenshot {
         Some(path) => {
@@ -168,51 +159,13 @@ fn run(args: &Args) -> Result<(), String> {
     }
 }
 
-/// The part of the settings that decides what the world is like.
-fn world_settings(config: &Config) -> WorldSettings {
-    let c = config;
-    WorldSettings {
-        seed: c.seed as u32,
-        shape: Landform {
-            land_size: c.land_size,
-            continent_size: c.continent_size,
-            ocean: c.ocean,
-            land_height: c.land_height,
-            warp: c.warp,
-            mountain_height: c.mountain_height,
-            mountain_share: c.mountain_share,
-            mountain_size: c.mountain_size,
-            ridges: c.ridges,
-            erosion: c.erosion,
-            peaks: c.peaks,
-            terraces: c.terraces,
-            hill_height: c.hill_height,
-            hill_size: c.hill_size,
-            plains: c.plains,
-            cliffs: c.cliffs,
-            mesas: c.mesas,
-            valleys: c.valleys,
-            bumps: c.bumps,
-            rivers: c.rivers,
-            river_width: c.river_width,
-            river_depth: c.river_depth,
-            meanders: c.meanders,
-            lakes: c.lakes,
-            beaches: c.beaches,
-            sea_depth: c.sea_depth,
-            rock_slope: c.rock_slope,
-            snow_line: c.snow_line,
-            dunes: c.dunes,
-        },
-        water: c.water_world > 0.0,
-        caves: c.caves,
-        cave_size: c.cave_size,
-        crystals: c.crystals,
-        trees: c.trees,
-        landmarks: c.landmarks,
-        plants: c.plants,
-        biome_size: c.biome_size,
-        scale: Scale::from_centimeters(c.voxel_size),
+/// Asks for everything around the camera at once, while nobody sees the world yet.
+fn whole_world(camera: &Camera, config: &Config, terrain: &Terrain) -> Focus {
+    Focus {
+        position: camera.voxel(),
+        velocity: [0; 3],
+        at_once: true,
+        rings: rings_for(config, terrain.settings().scale),
     }
 }
 
@@ -307,10 +260,10 @@ fn render_to_file(
     for frame in 0..args.frames.unwrap_or(64).max(1) {
         let began = Instant::now();
         let _pool = AutoreleasePool::new();
-        let rate = match args.walk {
-            _ if args.holes => flight::RATE,
-            0.0 => 60.0,
-            _ => WALK_RATE,
+        let rate = if args.holes || args.walk > 0.0 {
+            flight::RATE
+        } else {
+            60.0
         };
         config.time = (config.time + config.time_speed / rate) % 24.0;
         let config = &config;
@@ -403,22 +356,8 @@ fn render_to_file(
             }
             ui.render(&mut commands, &output);
         }
-        // Some steps run several times in a frame.
-        let mut frame_passes: Vec<(&str, f64)> = Vec::new();
-        for (name, ms) in commands.times() {
-            match frame_passes.iter_mut().find(|(known, _)| known == name) {
-                Some((_, sum)) => *sum += ms,
-                None => frame_passes.push((name, *ms)),
-            }
-        }
-        for (name, ms) in frame_passes {
-            let known = passes.iter().position(|(known, _)| known == name);
-            let i = known.unwrap_or_else(|| {
-                passes.push((name.into(), FrameStats::default()));
-                passes.len() - 1
-            });
-            passes[i].1.push(ms);
-        }
+        let times = commands.times().iter();
+        add_steps(&mut passes, times.map(|(name, ms)| (name.as_str(), *ms)));
         let ms = commands.commit().wait()?;
         gpu.push(ms);
         report.add_frame(frame as usize, began.elapsed());
@@ -705,10 +644,7 @@ impl Session {
     fn run(mut self, args: &Args) -> Result<(), String> {
         // Options that place or move the camera are about the view.
         if args.camera.is_none() && args.fly == 0.0 && args.walk == 0.0 {
-            self.player = Some(Player::with_eyes_at(
-                self.camera.position,
-                body(&self.config, &self.terrain),
-            ));
+            self.player = Some(self.new_player());
         }
         // Whoever asks for a certain view wants to see it right away.
         let is_automatic = args.is_automatic();
@@ -878,12 +814,8 @@ impl Session {
         if let Some(update) = self.streamer.poll() {
             self.streamer.release(self.renderer.apply_now(update));
         }
-        self.streamer.set_focus(Focus {
-            position: self.camera.voxel(),
-            velocity: [0; 3],
-            at_once: true,
-            rings: rings_for(&self.config, self.terrain.settings().scale),
-        });
+        let focus = whole_world(&self.camera, &self.config, &self.terrain);
+        self.streamer.set_focus(focus);
         self.streamer.request();
         Ok(())
     }
@@ -1029,16 +961,7 @@ impl Session {
 
     fn close_settings(&mut self) {
         self.save_settings();
-        let is_title = |screen| {
-            matches!(
-                screen,
-                Screen::Settings {
-                    from_title: true,
-                    ..
-                }
-            )
-        };
-        self.go_to_screen(if is_title(self.screen) {
+        self.go_to_screen(if self.is_at_title() {
             Screen::Title
         } else {
             Screen::Pause
@@ -1184,7 +1107,12 @@ impl Session {
             None => 1.0,
         });
         screens::show_loading(&mut self.ui, size, progress, self.cover);
-        let place = place::describe(&self.terrain, &self.camera, self.config.time);
+        // No other screen shows it.
+        let place = if self.screen == Screen::Pause {
+            place::describe(&self.terrain, &self.camera, self.config.time)
+        } else {
+            String::new()
+        };
         if let Some(choice) = screens::show(
             &mut self.ui,
             &mut self.screen,
@@ -1229,12 +1157,9 @@ impl Session {
         }
         if self.menu_open {
             let mut flying = self.player.is_none();
+            let coverage = self.coverage();
             let mut silent = sound::Debug::default();
             let sound = self.sounds.as_mut().map_or(&mut silent, |s| &mut s.debug);
-            let coverage = {
-                let levels = rings_for(&self.config, self.terrain.settings().scale);
-                self.renderer.coverage(self.camera.voxel(), levels)
-            };
             let renderer = &self.renderer;
             let voxel = |at| renderer.voxel(at);
             let mut world = menu::World {
@@ -1305,11 +1230,13 @@ impl Session {
     fn toggle_flying(&mut self) {
         self.player = match self.player {
             Some(_) => None,
-            None => Some(Player::with_eyes_at(
-                self.camera.position,
-                body(&self.config, &self.terrain),
-            )),
+            None => Some(self.new_player()),
         };
+    }
+
+    /// The player with the eyes where the camera is.
+    fn new_player(&self) -> Player {
+        Player::with_eyes_at(self.camera.position, body(&self.config, &self.terrain))
     }
 
     /// Moves the camera up or down to a height in voxels, and the player with it.
@@ -1317,10 +1244,7 @@ impl Session {
         self.camera.position[1] = y;
         self.velocity = Vec3::default();
         if self.player.is_some() {
-            self.player = Some(Player::with_eyes_at(
-                self.camera.position,
-                body(&self.config, &self.terrain),
-            ));
+            self.player = Some(self.new_player());
         }
     }
 
@@ -1367,10 +1291,7 @@ impl Session {
             self.cover = 1.0;
         }
         if self.player.is_some() {
-            self.player = Some(Player::with_eyes_at(
-                self.camera.position,
-                body(&self.config, &self.terrain),
-            ));
+            self.player = Some(self.new_player());
         }
     }
 
@@ -1389,7 +1310,7 @@ impl Session {
         }
         let old = self.terrain.settings().scale;
         let biomes = self.enabled_biomes();
-        let settings = world_settings(&self.config);
+        let settings = WorldSettings::from(&self.config);
         self.terrain = Arc::new(Terrain::new(settings, biomes, &trees));
         self.places = Places::new(&mut self.ui, &self.terrain, &self.materials);
         self.debug.forget_map();
@@ -1412,17 +1333,9 @@ impl Session {
             self.camera.position[1] = f64::from(ground);
         }
         if self.player.is_some() {
-            self.player = Some(Player::with_eyes_at(
-                self.camera.position,
-                body(&self.config, &self.terrain),
-            ));
+            self.player = Some(self.new_player());
         }
-        let focus = Focus {
-            position: self.camera.voxel(),
-            velocity: [0; 3],
-            at_once: true,
-            rings: rings_for(&self.config, self.terrain.settings().scale),
-        };
+        let focus = whole_world(&self.camera, &self.config, &self.terrain);
         self.streamer = Streamer::new(self.terrain.clone(), focus);
         Ok(())
     }
@@ -1461,7 +1374,8 @@ impl Session {
         if changes.nature.is_some() {
             self.build_world(changes.nature)?;
         }
-        if world_settings(&self.config) == *self.terrain.settings() && !self.biomes_changed() {
+        let wanted = WorldSettings::from(&self.config);
+        if wanted == *self.terrain.settings() && !self.biomes_changed() {
             self.rebuild_in = None;
         } else {
             // Wait until the slider is let go.
@@ -1528,10 +1442,8 @@ impl Session {
         };
         if let Some(player) = &mut self.player {
             // Looking up or down does not change the speed.
-            let (sin, cos) = self.camera.yaw.sin_cos();
             let (ahead, aside) = (axis(key::W, key::S), axis(key::D, key::A));
-            let walk = vec3(sin * ahead + cos * aside, 0.0, sin * aside - cos * ahead);
-            let walk = walk.normalized();
+            let walk = walk_direction(self.camera.yaw, ahead, aside);
             let controls = Controls {
                 walk: [f64::from(walk.x), f64::from(walk.z)],
                 jump: self.input.held(key::SPACE),
@@ -1684,7 +1596,7 @@ struct Running<'a> {
     /// Kept only for --frames runs, like `gpu` and `steps`.
     frames: FrameStats,
     gpu: FrameStats,
-    steps: Vec<(&'static str, FrameStats)>,
+    steps: Vec<(String, FrameStats)>,
     rendered: u64,
     skipped: u64,
     last_frame: Option<Instant>,
@@ -1715,7 +1627,7 @@ impl Running<'_> {
             record_steps(&done, ms);
             if args.frames.is_some() && self.counts {
                 self.gpu.push(ms);
-                add_steps(&mut self.steps, &done);
+                add_steps(&mut self.steps, done.steps().iter().map(|s| (s.name, s.ms)));
             }
         }
         if args.soak {
@@ -1801,9 +1713,7 @@ impl window::Host for Running<'_> {
 /// took `ms` on the GPU and ended about now.
 fn record_steps(done: &Submission, ms: f64) {
     let end = Instant::now();
-    let start = end
-        .checked_sub(Duration::from_secs_f64(ms.max(0.0) / 1000.0))
-        .unwrap_or(end);
+    let start = end - Duration::from_secs_f64(ms.max(0.0) / 1000.0);
     for step in done.steps() {
         let begins = start + Duration::from_secs_f64(step.start_ms.max(0.0) / 1000.0);
         trace::record(trace::Span {
@@ -1816,22 +1726,25 @@ fn record_steps(done: &Submission, ms: f64) {
     }
 }
 
-/// Adds the GPU time of each step of a finished frame to `steps`, a step that ran twice once.
-fn add_steps(steps: &mut Vec<(&'static str, FrameStats)>, done: &Submission) {
-    let mut frame: Vec<(&'static str, f64)> = Vec::new();
-    for step in done.steps() {
-        match frame.iter_mut().find(|(name, _)| *name == step.name) {
-            Some((_, sum)) => *sum += step.ms,
-            None => frame.push((step.name, step.ms)),
+/// Adds the GPU times of a frame's steps to `known`. What ran several times counts as one step.
+fn add_steps<'a>(
+    known: &mut Vec<(String, FrameStats)>,
+    steps: impl Iterator<Item = (&'a str, f64)>,
+) {
+    let mut frame: Vec<(&str, f64)> = Vec::new();
+    for (name, ms) in steps {
+        match frame.iter_mut().find(|(other, _)| *other == name) {
+            Some((_, sum)) => *sum += ms,
+            None => frame.push((name, ms)),
         }
     }
     for (name, ms) in frame {
-        let known = steps.iter().position(|(known, _)| *known == name);
-        let i = known.unwrap_or_else(|| {
-            steps.push((name, FrameStats::default()));
-            steps.len() - 1
+        let place = known.iter().position(|(other, _)| other == name);
+        let i = place.unwrap_or_else(|| {
+            known.push((name.into(), FrameStats::default()));
+            known.len() - 1
         });
-        steps[i].1.push(ms);
+        known[i].1.push(ms);
     }
 }
 

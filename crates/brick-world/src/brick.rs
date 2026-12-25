@@ -5,7 +5,7 @@ use brick_core::Pod;
 
 pub const BRICK_SIZE: usize = 8;
 pub const BRICK_VOXELS: usize = BRICK_SIZE.pow(3);
-const PALETTE_SIZE: usize = 16;
+pub const PALETTE_SIZE: usize = 16;
 
 /// Unpacked voxels, ordered by [`voxel_index`].
 pub type Voxels = [Voxel; BRICK_VOXELS];

@@ -1,9 +1,9 @@
 //! The screens around the game: main menu, pause, the player's settings, and loading.
 
 use crate::icons;
-use crate::menu::{control, find};
+use crate::menu::{VOLUMES, control, find};
 use brick_core::Config;
-use brick_ui::{Align, Color, Entry, Fill, Picture, Rect, Style, Ui, theme};
+use brick_ui::{Align, Color, Entry, Fill, Picture, Rect, Style, Ui, faded, theme};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Screen {
@@ -65,17 +65,7 @@ const PAGES: [(&str, &[&str]); 4] = [
             "motion_blur",
         ],
     ),
-    (
-        "Ton",
-        &[
-            "volume",
-            "volume_world",
-            "volume_water",
-            "volume_body",
-            "volume_menu",
-            "sound_in_background",
-        ],
-    ),
+    ("Ton", VOLUMES),
     (
         "Steuerung",
         &[
@@ -286,7 +276,8 @@ fn choose_quality(ui: &mut Ui, config: &mut Config) {
     };
     let before = QUALITY.iter().position(is_at).unwrap_or(QUALITY.len());
     let mut level = before;
-    let names = ["Niedrig", "Mittel", "Hoch", "Ultra", "Eigene"];
+    let mut names = QUALITY.map(|(name, _)| name).to_vec();
+    names.push("Eigene");
     ui.options(&names, &mut level);
     if level != before && level < QUALITY.len() {
         set_quality(config, level);
@@ -329,7 +320,6 @@ pub fn show_loading(ui: &mut Ui, size: (f32, f32), progress: Option<f32>, opacit
     let ground = ui.theme.sunk.color.map(|c| c * 0.6);
     shade_with(ui, size, ground, opacity);
     let Some(progress) = progress else { return };
-    let faded = |color: Color| [color[0], color[1], color[2], color[3] * opacity];
     // The land grows from one side of the window to the other, voxel by voxel.
     let share = progress.clamp(0.0, 1.0);
     let beyond = 4.0 * theme::VOXEL;
@@ -342,7 +332,7 @@ pub fn show_loading(ui: &mut Ui, size: (f32, f32), progress: Option<f32>, opacit
     let painter = &mut ui.painter;
     let mut line = |text: &str, y: f32, style: Style, color: Color| {
         let at = [size.0 * 0.5, y];
-        painter.text(text, at, style, Align::Center, faded(color));
+        painter.text(text, at, style, Align::Center, faded(color, opacity));
     };
     line("Welt wird geladen", y - 108.0, Style::Title, theme::TEXT);
     let percent = format!("{:.0} %", share * 100.0);

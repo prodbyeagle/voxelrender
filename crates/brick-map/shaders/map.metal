@@ -26,7 +26,7 @@ struct Scene {
     float4 right; // Reaches the right edge of the image at distance 1; `up` likewise.
     float4 up;
     float4 forward;
-    float4 focus; // The middle of the land, which is cut off a little below. w: its radius.
+    float4 focus; // The middle of the land, at the height that land comes down to. w: its radius.
     float4 cell;  // Width of a cell, height of a step, how far cells have their own shape, and how
                   // far the land has risen.
     int4 window;  // How many tiles there are along x and z, and how many cells.

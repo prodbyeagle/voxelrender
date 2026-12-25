@@ -1,4 +1,4 @@
-// Shared by every pass: data layouts, the voxel tracer, random numbers and the sky.
+// Shared by every pass: data layouts, random numbers, the sky, and where pixels look.
 #include <metal_stdlib>
 using namespace metal;
 
@@ -17,8 +17,9 @@ struct Material {
 
 constant int RING_CELLS = 192;
 constant int RING_LEVELS = 10;
-constant int LAYERS = 5;  // Of waves, see `brick-render/src/waves.rs`.
-constant uint WATER = 15; // As in `brick-world/src/material.rs`.
+constant int LAYERS = 5;      // Of waves, see `brick-render/src/waves.rs`.
+constant uint WATER = 15;     // As in `brick-world/src/material.rs`.
+constant uint PLANT_FACE = 8; // What plants have instead of one of the six sides of a voxel.
 
 // Positions are in world voxels, relative to a base near the camera that changes as it moves.
 struct Camera {
@@ -45,10 +46,10 @@ struct Light {
     float4 glow; // Around the sun. w: scales everything that emits light.
 };
 
+// `Lighting` in `brick-render`. Everything else is for `Lighting::Path`.
 constant uint MODE_REFERENCE = 0; // Finds the light the slow way, without cache or blur.
-constant uint MODE_PATH = 1;
-constant uint MODE_RAY = 2;    // No fine shading in corners.
-constant uint MODE_SIMPLE = 3; // No bounced light at all.
+constant uint MODE_RAY = 2;       // No fine shading in corners.
+constant uint MODE_SIMPLE = 3;    // No bounced light at all.
 
 // What to show instead of the finished image.
 constant uint VIEW_LIGHT = 1;    // Light without the colors of surfaces.
@@ -70,7 +71,6 @@ struct Frame {
     uint mode;
     uint shadows;
     float lod_distance; // How far the finest voxels reach. Each further level reaches twice as far.
-    float cache_history; // Samples that patches of the light cache average over.
     uint view;
     uint is_still;   // 1 if nothing changed for a while: not the camera, the light or the world. 2
                      // if only time passed, while the camera rested.
@@ -80,7 +80,7 @@ struct Frame {
         show_all_levels; // 1 to draw every level of detail in full, without distance-based choices.
     uint water_off;      // 1 to shade water like any other voxel, without waves.
     uint sun_since;      // Rays from before this frame went to where the sun no longer is.
-    uint spare;
+    uint2 spare;
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.
@@ -126,7 +126,7 @@ struct Hit {
 
 // Plants count as facing up. Light on them is then as calm as on the ground they grow on.
 static float3 face_normal(uint face) {
-    if (face == 8) return float3(0.0, 1.0, 0.0);
+    if (face == PLANT_FACE) return float3(0.0, 1.0, 0.0);
     float3 normal = 0.0;
     normal[face >> 1] = face & 1 ? -1.0 : 1.0;
     return normal;
@@ -171,6 +171,12 @@ static float sunlight_share(float3 n, constant Frame &frame) {
     return frame.shadows ? max(dot(n, frame.light.sun.xyz), 0.0) : 0.6;
 }
 
+// The same with what is special about plants: the sides of blades catch light from a low sun, too.
+static float sun_facing(float3 n, bool is_plant, constant Frame &frame) {
+    float facing = sunlight_share(n, frame);
+    return is_plant && frame.shadows ? mix(facing, 1.0, 0.2) : facing;
+}
+
 static float3 view_ray(Camera camera, float2 uv) {
     float2 screen = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
     return normalize(camera.forward.xyz + camera.right.xyz * screen.x + camera.up.xyz * screen.y);
@@ -185,11 +191,6 @@ struct Surface {
     uint material;
     uint shade;
 };
-
-static uint4 pack_surface(Hit hit) {
-    return uint4(as_type<uint>(hit.t),
-                 hit.face | uint(hit.level) << 4 | hit.material << 8 | hit.shade << 24, 0, 0);
-}
 
 static Surface unpack_surface(uint2 packed) {
     return {as_type<float>(packed.x), packed.y & 15, int(packed.y >> 4 & 15),
@@ -221,6 +222,11 @@ static float2 pixel_uv(uint2 at, constant Frame &frame) {
     return (float2(at) + 0.5 + frame.jitter.xy) / float2(frame.size);
 }
 
+// How many voxels a traced pixel is wide at a distance.
+static float pixel_width(constant Frame &frame, float t) {
+    return t * 2.0 * length(frame.camera.up.xyz) / float(frame.size.y);
+}
+
 // How far apart two voxel faces may be and still count as the same surface. Grows with distance,
 // where a pixel covers several voxels.
 static float plane_tolerance(float t) { return 0.1 + t * 0.002; }
@@ -229,7 +235,7 @@ static float plane_tolerance(float t) { return 0.1 + t * 0.002; }
 constant float PLANT_TOLERANCE = 3.0;
 
 static float surface_tolerance(Surface surface) {
-    return surface.face == 8 ? PLANT_TOLERANCE : plane_tolerance(surface.t);
+    return surface.face == PLANT_FACE ? PLANT_TOLERANCE : plane_tolerance(surface.t);
 }
 
 constant float PART_METERS = 0.0125; // As in `brick-world/src/scale.rs`.
@@ -253,8 +259,6 @@ static World world_of(const device uint *cells, const device Brick *bricks,
 }
 
 static float luminance(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
-
-static half luminance(half3 c) { return dot(c, half3(0.2126h, 0.7152h, 0.0722h)); }
 
 // Averages are taken with bright colors toned down. A single very bright sample would otherwise
 // outweigh all others and make edges flicker.
@@ -295,7 +299,7 @@ static Planes planes_around(constant Frame &frame, int2 pixel, uint face) {
     float2 screen = float2(uv.x, 1.0 - uv.y) * 2.0 - 1.0;
     float2 step = 2.0 * float(frame.light_step) / float2(frame.size);
     constant Camera &camera = frame.camera;
-    int axis = face == 8 ? 1 : int(face >> 1);
+    int axis = face == PLANT_FACE ? 1 : int(face >> 1);
     return {camera.forward.xyz + camera.right.xyz * screen.x + camera.up.xyz * screen.y,
             camera.right.xyz * step.x, camera.up.xyz * -step.y, axis, camera.position[axis]};
 }

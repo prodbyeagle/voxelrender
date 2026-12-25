@@ -6,7 +6,7 @@ use super::bank::Sound;
 const STEPS: f32 = 2.35;
 const WALK: f32 = 4.0;
 const STROKES: f32 = 0.95;
-/// Shorter hops than this many seconds are not heard as jumps or falls.
+/// Nobody hears the landing of hops that are shorter than this many seconds.
 const HOP: f32 = 0.12;
 /// Who was out of the water for less than this many seconds was only bobbing up and down.
 const BOB: f32 = 0.7;

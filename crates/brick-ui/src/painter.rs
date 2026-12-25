@@ -87,11 +87,16 @@ pub struct Fill {
     pub ragged: f32,
 }
 
+/// The same color, but this opaque. 1 changes nothing.
+pub fn faded([r, g, b, a]: Color, opacity: f32) -> Color {
+    [r, g, b, a * opacity]
+}
+
 impl Fill {
-    /// The same, but this opaque. 1 changes nothing.
+    /// See [`faded`].
     pub fn faded(mut self, opacity: f32) -> Self {
-        self.color[3] *= opacity;
-        self.border[3] *= opacity;
+        self.color = faded(self.color, opacity);
+        self.border = faded(self.border, opacity);
         self
     }
 }
@@ -216,11 +221,6 @@ impl Painter {
         self.clip = area.map_or(NO_CLIP, |r| {
             [r.x, r.y, r.x + r.width, r.y + r.height].map(|v| v * self.scale)
         });
-    }
-
-    /// Pixels on screen per point.
-    pub fn scale(&self) -> f32 {
-        self.scale
     }
 
     pub fn rect(&mut self, rect: Rect, fill: Fill) {

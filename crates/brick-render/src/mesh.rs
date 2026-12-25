@@ -253,25 +253,25 @@ impl Meshes {
                     &2u32,
                 );
             }
-            let draw = MeshDraw {
-                pipeline: &pipelines.mesh,
-                buffers: &[&rings.cells, &rings.bricks, &self.visible],
-                indices: &self.indices,
-                arguments: (&self.arguments, round as usize * 32),
-            };
-            let mut draws = vec![draw];
-            let plant_buffers = [&self.plants, &self.visible, plants];
-            if round == 1 {
-                draws.push(MeshDraw {
+            let draws = [
+                MeshDraw {
+                    pipeline: &pipelines.mesh,
+                    buffers: &[&rings.cells, &rings.bricks, &self.visible],
+                    indices: &self.indices,
+                    arguments: (&self.arguments, round as usize * 32),
+                },
+                MeshDraw {
                     pipeline: &pipelines.plant_mesh,
-                    buffers: &plant_buffers,
+                    buffers: &[&self.plants, &self.visible, plants],
                     indices: &self.indices,
                     arguments: (&self.arguments, 64),
-                });
-            }
+                },
+            ];
+            // Plants only come with the second round.
+            let draws = &draws[..=round as usize];
             let name = ["draw_mesh", "draw_rest"][round as usize];
             let clear = (round == 0).then_some(empty);
-            commands.draw_meshes(name, (surfaces, depth), clear, &draws, frame);
+            commands.draw_meshes(name, (surfaces, depth), clear, draws, frame);
             if round == 1 {
                 break;
             }

@@ -396,7 +396,7 @@ mod tests {
     use super::*;
     use crate::sound::{Event, Sound};
     use brick_gen::{Builder, Focus};
-    use brick_world::{RING_LEVELS, World, materials::*};
+    use brick_world::{World, materials::*};
 
     const EAST: Controls = Controls {
         walk: [1.0, 0.0],
@@ -656,7 +656,7 @@ mod tests {
         assert_eq!(player.eyes(), eyes);
     }
 
-    /// Crosses the real terrain, with hills, caves, trees and lakes.
+    /// Crosses the real terrain, with hills, trees and lakes.
     #[test]
     fn long_walks_do_not_get_stuck() {
         for (seed, start) in [(1, [0, 0]), (1, [3000, -2000]), (7, [0, 0])] {
@@ -675,10 +675,10 @@ mod tests {
                     position: player.position.map(|p| p as i32),
                     velocity: [0; 3],
                     at_once: false,
-                    rings: RING_LEVELS,
+                    rings: 1,
                 };
                 if frame % 20 == 0 {
-                    while let Some(update) = builder.advance_level(0, focus) {
+                    while let Some(update) = builder.advance(focus) {
                         world.apply(&update);
                         builder.release(update.freed);
                     }
@@ -715,7 +715,7 @@ mod tests {
             }
             let average = time / 3600.0 * 1e6;
             println!("seed {seed}: {longest} turns in one place, {average:.0} µs per frame");
-            // Walking blindly into caves takes a few turns to get out of.
+            // It takes a few turns to get out from between trees and steep slopes.
             assert!(longest < 10, "no way out after {longest} turns");
             assert!(average < 1000.0);
         }

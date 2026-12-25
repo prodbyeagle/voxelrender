@@ -1,14 +1,3 @@
-/// Mixes three integers and a seed into well-spread bits.
-pub fn hash(seed: u32, x: i32, y: i32, z: i32) -> u32 {
-    let mut h = seed ^ 0x9E37_79B9;
-    for v in [x, y, z] {
-        h = (h ^ v as u32).wrapping_mul(0xCC9E_2D51);
-        h = (h ^ h >> 15).wrapping_mul(0x1B87_3593);
-        h ^= h >> 13;
-    }
-    h
-}
-
 /// Perlin gradient noise, in about -1 to 1 and zero at integer positions. Takes `f64` because
 /// `f32` gets too coarse far away from the origin.
 pub fn perlin(seed: u32, x: f64, y: f64, z: f64) -> f32 {
@@ -19,7 +8,7 @@ pub fn perlin(seed: u32, x: f64, y: f64, z: f64) -> f32 {
     let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
 
     // All eight corners of the cell at once, in plain loops that compile to vector instructions.
-    // This is the same hash as above.
+    // This is the same hash as in `brick_core::math`.
     let mut h = [seed ^ 0x9E37_79B9; 8];
     for (axis, start) in [ix, iy, iz].into_iter().enumerate() {
         for (i, h) in h.iter_mut().enumerate() {

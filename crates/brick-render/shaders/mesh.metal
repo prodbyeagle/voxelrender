@@ -247,7 +247,7 @@ kernel void copy_mesh(device Cluster *clusters [[buffer(0)]], device ushort *qua
     uint old_slot = uint(step.old_first.w);
     uint old = old_slot * CLUSTER_ROOM + uint(step.moved.w) + i;
     uint place = places[old];
-    int3 cell = int3(place & 255, place >> 8 & 255, place >> 16) + step.moved.xyz;
+    int3 cell = unpack_bytes(place) + step.moved.xyz;
     if (any(cell < step.first.xyz) || any(cell >= step.end.xyz) || !is_known(step, cell)) return;
     if (distance(float3(cell) + 0.5, float3(RING_CELLS / 2)) > MESH_REACH) return;
     Cluster cluster = clusters[old];
@@ -343,6 +343,16 @@ static float level_depth(constant Frame &frame, uint level) {
     return NEAR * (1.0 - float(level) * 2.0 / min(frame.lod_distance, 630.0));
 }
 
+// Whether nothing of a ball can be seen, whatever lies in front of it. `middle` is relative to the
+// camera.
+static bool is_out_of_view(constant Camera &camera, float3 middle, float radius) {
+    float depth = dot(middle, camera.forward.xyz);
+    if (depth < -radius) return true;
+    float2 wide = float2(length(camera.right.xyz), length(camera.up.xyz));
+    float2 aside = abs(float2(dot(middle, camera.right.xyz), dot(middle, camera.up.xyz))) / wide;
+    return any(aside - wide * depth > radius * sqrt(1.0 + wide * wide));
+}
+
 // Whether a box was certainly behind something else in an image. `low` is relative to the camera,
 // and `closest` comes from `level_depth`.
 static bool is_hidden(const device float *tiles, constant Camera &camera, uint2 size, float3 low,
@@ -422,7 +432,7 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
     constant Ring &ring = frame.rings[level];
     uint slot = uint(ring.end.w);
     uint place = places[slot * CLUSTER_ROOM + i];
-    int3 cell = int3(place & 255, place >> 8 & 255, place >> 16);
+    int3 cell = unpack_bytes(place);
     float scale = float(1 << level);
     float closest = level_depth(frame, level);
     float3 low = ring.low.xyz + float3(cell * 8) * scale;
@@ -447,15 +457,7 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
             float3 outermost = abs(corner + 1.0 - float(RING_CELLS / 2)) + 0.5;
             if (is_filled && length(outermost) <= MESH_REACH) return;
         }
-        // Outside of the view.
-        float radius = 6.93 * scale;
-        constant Camera &camera = frame.camera;
-        float depth = dot(middle, camera.forward.xyz);
-        if (depth < -radius) return;
-        float2 wide = float2(length(camera.right.xyz), length(camera.up.xyz));
-        float2 aside =
-            abs(float2(dot(middle, camera.right.xyz), dot(middle, camera.up.xyz))) / wide;
-        if (any(aside - wide * depth > radius * sqrt(1.0 + wide * wide))) return;
+        if (is_out_of_view(frame.camera, middle, 6.93 * scale)) return;
         if (frame.history > 0 &&
             is_hidden(tiles, frame.previous, frame.size, low - frame.previous.position.xyz,
                       float3(8.0 * scale), closest)) {
@@ -522,9 +524,18 @@ struct QuadCorner {
 // The other two axes of a side.
 static int2 side_axes(int axis) { return int2(axis == 0 ? 1 : 0, axis == 2 ? 1 : 2); }
 
+// Where a corner of a rectangle is on the screen. `position` is relative to the camera.
+static float4 clip_position(constant Frame &frame, float3 position, uint level) {
+    constant Camera &camera = frame.camera;
+    float w = dot(position, camera.forward.xyz);
+    float2 on_screen = float2(dot(position, camera.right.xyz) / length_squared(camera.right.xyz),
+                              dot(position, camera.up.xyz) / length_squared(camera.up.xyz));
+    // The opposite of `pixel_uv`.
+    on_screen += float2(-2.0, 2.0) * frame.jitter.xy / float2(frame.size) * w;
+    return float4(on_screen, level_depth(frame, level), w);
+}
+
 vertex QuadCorner mesh_vertex(uint id [[vertex_id]], uint instance [[instance_id]],
-                              const device uint *cells [[buffer(0)]],
-                              const device Brick *bricks [[buffer(1)]],
                               const device uint2 *visible [[buffer(2)]],
                               constant Frame &frame [[buffer(3)]]) {
     QuadCorner out;
@@ -555,22 +566,16 @@ vertex QuadCorner mesh_vertex(uint id [[vertex_id]], uint instance [[instance_id
     float3 position = ring.low.xyz + at * float(1 << level) - camera.position.xyz;
     float depth = dot(position, camera.forward.xyz);
     // Rounding would leave gaps of single pixels where a corner touches an edge of its neighbor.
-    float overlap = 0.04 * 2.0 * length(camera.up.xyz) / float(frame.size.y) * max(depth, 0.0);
+    float overlap = 0.04 * pixel_width(frame, max(depth, 0.0));
     position[others.x] += (corner.x * 2.0 - 1.0) * overlap;
     position[others.y] += (corner.y * 2.0 - 1.0) * overlap;
-    float w = dot(position, camera.forward.xyz);
-    float2 on_screen = float2(dot(position, camera.right.xyz) / length_squared(camera.right.xyz),
-                              dot(position, camera.up.xyz) / length_squared(camera.up.xyz));
-    // The opposite of `pixel_uv`.
-    on_screen += float2(-2.0, 2.0) * frame.jitter.xy / float2(frame.size) * w;
-    out.position = float4(on_screen, level_depth(frame, level), w);
+    out.position = clip_position(frame, position, level);
     return out;
 }
 
-// Finds out exactly what the pixel sees, in the same form as `trace_full`.
+// Finds out exactly what the pixel sees, packed as `Surface` describes.
 fragment uint4 mesh_fragment(QuadCorner in [[stage_in]], const device uint *cells [[buffer(0)]],
                              const device Brick *bricks [[buffer(1)]],
-                             const device uint2 *visible [[buffer(2)]],
                              constant Frame &frame [[buffer(3)]]) {
     int level = in.where >> 24 & 15;
     uint side = in.where >> 28;

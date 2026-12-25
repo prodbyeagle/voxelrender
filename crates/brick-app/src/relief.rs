@@ -4,7 +4,7 @@
 
 use brick_gen::{Terrain, WaterKind};
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
+use brick_ui::{Align, Color, Fill, Painter, Rect, Style, Ui, theme};
 
 /// Cells along each side of the map.
 const CELLS: i32 = 64;
@@ -116,7 +116,7 @@ impl Relief {
     /// Works on the map around the camera. A new one is shown once it is done.
     fn update(&mut self, terrain: &Terrain, camera: &Camera) {
         let meters = terrain.settings().scale.meters();
-        let width = ZOOMS[self.zoom.min(ZOOMS.len() - 1)].1;
+        let width = ZOOMS[self.zoom].1;
         let cell = ((width / CELLS as f32 / meters) as i32).max(1);
         // Moves by a few cells at a time, so that a slow walk does not keep it busy.
         let step = 4;
@@ -163,7 +163,7 @@ impl Relief {
         let top = area.y + title;
         let x0 = area.x + theme::PADDING;
         painter.text(
-            &format!("Karte, {}", ZOOMS[self.zoom.min(ZOOMS.len() - 1)].0),
+            &format!("Karte, {}", ZOOMS[self.zoom].0),
             [x0, area.y + 20.0],
             Style::Body,
             Align::Left,
@@ -208,31 +208,9 @@ impl Relief {
             }
         }
 
-        // The camera, and where it looks.
-        let cell = grid.cell as f32;
-        let start = [0, 1].map(|a| ((grid.middle[a] - CELLS / 2) * grid.cell) as f32);
-        let at = [
-            x0 + (camera.position[0] as f32 - start[0]) / cell * size,
-            top + (camera.position[2] as f32 - start[1]) / cell * size,
-        ];
-        let forward = camera.forward();
-        let flat = [forward.x, forward.z];
-        let length = flat[0].hypot(flat[1]).max(1e-3);
-        for step in 1..=4 {
-            let reach = step as f32 * 4.0;
-            let dot = [
-                at[0] + flat[0] / length * reach,
-                at[1] + flat[1] / length * reach,
-            ];
-            painter.rect(
-                Rect::new(dot[0] - 1.5, dot[1] - 1.5, 3.0, 3.0),
-                solid(theme::TEXT, 1.5),
-            );
-        }
-        painter.rect(
-            Rect::new(at[0] - 4.0, at[1] - 4.0, 8.0, 8.0),
-            solid(accent, 4.0),
-        );
+        let start = grid.middle.map(|c| (c - CELLS / 2) * grid.cell);
+        let points = size / grid.cell as f32;
+        mark_camera(painter, camera, ([x0, top], start), points, accent);
 
         let [lowest, highest] = grid.range();
         let line = top + inner + 18.0;
@@ -273,7 +251,41 @@ fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }
 
-fn solid(color: Color, radius: f32) -> Fill {
+/// Draws where the camera is on a map, and where it looks. `corner` is the north west corner of the
+/// map, on the screen and in voxels, and `points` how wide a voxel is.
+pub fn mark_camera(
+    painter: &mut Painter,
+    camera: &Camera,
+    (corner, start): ([f32; 2], [i32; 2]),
+    points: f32,
+    accent: Color,
+) {
+    let [x, _, z] = camera.position;
+    let at = [
+        corner[0] + (x - f64::from(start[0])) as f32 * points,
+        corner[1] + (z - f64::from(start[1])) as f32 * points,
+    ];
+    let forward = camera.forward();
+    let flat = [forward.x, forward.z];
+    let length = flat[0].hypot(flat[1]).max(1e-3);
+    for step in 1..=4 {
+        let reach = step as f32 * 4.0;
+        let dot = [
+            at[0] + flat[0] / length * reach,
+            at[1] + flat[1] / length * reach,
+        ];
+        painter.rect(
+            Rect::new(dot[0] - 1.5, dot[1] - 1.5, 3.0, 3.0),
+            solid(theme::TEXT, 1.5),
+        );
+    }
+    painter.rect(
+        Rect::new(at[0] - 4.0, at[1] - 4.0, 8.0, 8.0),
+        solid(accent, 4.0),
+    );
+}
+
+pub fn solid(color: Color, radius: f32) -> Fill {
     Fill {
         color,
         radius,

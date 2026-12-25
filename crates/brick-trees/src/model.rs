@@ -9,7 +9,7 @@ use crate::kind::{Form, Kind};
 use crate::random::{hash, noise};
 use brick_core::{Vec3, math::vec3};
 
-/// What a voxel of a tree is. Its material depends on the tree, see `Library::colors`.
+/// What a voxel of a tree is. Its material depends on the tree, see [`crate::colors`].
 pub type Part = u8;
 pub const AIR: Part = 0;
 pub const BARK: Part = 1;
@@ -222,8 +222,7 @@ impl Painter<'_> {
         let radii = limb.radii.map(|r| r.max(self.voxel * 0.62));
         let reach = radii[0].max(radii[1]) + self.voxel;
         let reach = vec3(reach, reach, reach);
-        let low = |a: f32, b: f32| a.min(b);
-        let from = vec3(low(a.x, b.x), low(a.y, b.y), low(a.z, b.z)) - reach;
+        let from = vec3(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)) - reach;
         let to = vec3(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)) + reach;
         let way = b - a;
         let length = way.dot(way).max(1e-9);

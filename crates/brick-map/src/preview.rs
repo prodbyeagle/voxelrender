@@ -74,7 +74,7 @@ fn pictures() {
     let mut rising = shot("rising", [300.0, 200.0], 900.0, 25.0, 42.0, 0.8);
     rising.risen = 0.55;
     shots.push(rising);
-    // The place of the player's own screenshot, with a mountain right in front.
+    // With a mountain right in front.
     shots.push(shot("mountain", [21.0, -20.0], 60.0, 180.0, 38.0, 0.1));
     for (name, width) in [("fog", 330.0), ("fog_far", 2600.0), ("fog_near", 110.0)] {
         let mut shot = shot(name, [40.0, -40.0], width, 25.0, 45.0, 0.6);

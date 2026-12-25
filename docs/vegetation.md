@@ -25,19 +25,6 @@ The measure is `ideen.md`: Minecraft with modern light, and **everything lies on
 - its line against the sky stays the same when one walks towards it;
 - **the taiga at night stays as spooky as it is,** with fog and glowing dots like eyes. That one is a favorite and must not get lost.
 
-### Scenes to judge by
-
-To be set up before any code, as views in `brick-bench`, each with an image of today:
-
-| Scene | What it shows |
-|---|---|
-| Inside a dense forest, at the player's height, noon | Layers, branches from below, light on the ground |
-| The edge of a forest, from the meadow | Bushes, the way from grass to trees |
-| Above the crowns, 30 m up | Variation, repetition, holes |
-| A wooded ridge 1 to 3 km away | The line against the sky, colors |
-| Sprinting from the meadow into the forest | Changes between levels, streaming (`--flights`) |
-| Taiga at night with fog | The mood |
-
 ## 3. How trees are made and stored
 
 **A library of models** in a crate of its own, `brick-trees`. It knows nothing about the land. The generator decides which tree stands where, and copies its voxels.

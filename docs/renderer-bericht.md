@@ -167,22 +167,7 @@ Ein Viertel der Pixel kostet noch gut die Hälfte der Zeit. Diese Messreihe lief
 
 Minecraft ist auch eine Voxel-Welt, zeichnet aber die sichtbaren Würfelseiten als Dreiecke. Der Unterschied ist die Größe: Minecraft-Blöcke sind 1 m, unsere 7,5 cm. Auf dieselbe Fläche kommen etwa 180-mal so viele Seiten. Darum wurde mit Strahlen gearbeitet. Ob Dreiecke bei uns schnell genug sind, **weiß noch niemand**. Gemessen ist das nicht, und winzige ferne Dreiecke sind für die GPU ungünstig.
 
-## 7. Vorschlag
-
-1. **Du legst das Ziel fest.** Mein Vorschlag: native Auflösung, kein Raten, kein Pflicht-TAA, mindestens 120 Hz (8,3 ms), 240 Hz als Wunsch.
-2. **Ein kleiner Versuch vor dem Neubau.** Nur die Blocksuche, zweimal: (a) Dreiecke in der Nähe, (b) Strahlen mit einem sicheren Vorlauf in grober Auflösung („beam optimization“). Hürde: höchstens 2 ms im Wald ohne Pflanzen bei 1440p.
-3. **Nur wenn einer die Hürde nimmt**, wird `brick-render` neu gebaut, neben dem alten, bis es besser ist.
-4. **Feste Obergrenze in `scripts/check.sh` oder `brick-bench`**, in Bewegung gemessen. Was darüber liegt, wird nicht committet.
-
-Nimmt keiner die Hürde, ist 240 Hz mit 7,5-cm-Blöcken auf diesem Chip zu teuer. Dann heißt die Wahl: 120 Hz oder größere Blöcke.
-
-## 8. Wo ich vorher falsch lag
-
-- **Automatische Auflösung:** Sie hätte bei dir dauerhaft auf 50 % gestanden und das Ziel trotzdem verfehlt. Sie steht jetzt standardmäßig auf **aus**. Außerdem kann sie zwischen zwei Stufen pendeln und ruckelt bei jedem Wechsel. Ich empfehle, sie zu entfernen.
-- **„Kosten fallen etwa mit der Pixelzahl“:** stimmt nicht, siehe Tabelle in Abschnitt 4.
-- **„Dreiecke wären der größte Gewinn“:** eine Vermutung, nicht gemessen.
-
-## 9. Grundlage und Grenzen
+## 7. Grundlage und Grenzen
 
 **Komplett gelesen:** alle Shader in `brick-render` und `ui.metal`, alle Quelldateien von `brick-render`, `brick-gpu/src/lib.rs`, `brick-plants`, in `brick-world` alles außer `lib.rs`, `brick-gen/src/stream.rs`, `brick-app/src/main.rs` und `window.rs`, `brick-ui/src/painter.rs`, `brick-bench`, `oracle.rs`.
 

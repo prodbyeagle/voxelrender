@@ -9,6 +9,12 @@
 //! flat land keep their detail, which looks as if water had worn the land down.
 
 use crate::noise::Octaves;
+use brick_core::{Config, math::smoothstep};
+
+/// Where it is colder than this, snow lies and water is frozen.
+pub const FROST: f32 = -0.78;
+/// It gets colder with height from here on, in meters.
+pub const COOLS_FROM: f32 = 11.0;
 
 /// How the land is shaped. Factors are 1 for normal.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,39 +73,45 @@ pub struct Landform {
     pub dunes: f32,
 }
 
+impl From<&Config> for Landform {
+    fn from(config: &Config) -> Self {
+        Self {
+            land_size: config.land_size,
+            continent_size: config.continent_size,
+            ocean: config.ocean,
+            land_height: config.land_height,
+            warp: config.warp,
+            mountain_height: config.mountain_height,
+            mountain_share: config.mountain_share,
+            mountain_size: config.mountain_size,
+            ridges: config.ridges,
+            erosion: config.erosion,
+            peaks: config.peaks,
+            terraces: config.terraces,
+            hill_height: config.hill_height,
+            hill_size: config.hill_size,
+            plains: config.plains,
+            cliffs: config.cliffs,
+            mesas: config.mesas,
+            valleys: config.valleys,
+            bumps: config.bumps,
+            rivers: config.rivers,
+            river_width: config.river_width,
+            river_depth: config.river_depth,
+            meanders: config.meanders,
+            lakes: config.lakes,
+            beaches: config.beaches,
+            sea_depth: config.sea_depth,
+            rock_slope: config.rock_slope,
+            snow_line: config.snow_line,
+            dunes: config.dunes,
+        }
+    }
+}
+
 impl Default for Landform {
     fn default() -> Self {
-        Self {
-            land_size: 1.0,
-            continent_size: 1.0,
-            ocean: 0.3,
-            land_height: 1.0,
-            warp: 1.0,
-            mountain_height: 45.0,
-            mountain_share: 0.3,
-            mountain_size: 1.0,
-            ridges: 0.3,
-            erosion: 0.35,
-            peaks: 0.6,
-            terraces: 0.0,
-            hill_height: 1.0,
-            hill_size: 1.0,
-            plains: 0.25,
-            cliffs: 1.0,
-            mesas: 1.0,
-            valleys: 1.0,
-            bumps: 1.0,
-            rivers: 1.0,
-            river_width: 1.0,
-            river_depth: 1.0,
-            meanders: 1.0,
-            lakes: 1.0,
-            beaches: 1.0,
-            sea_depth: 1.0,
-            rock_slope: 46.0,
-            snow_line: 38.0,
-            dunes: 1.0,
-        }
+        Self::from(&Config::default())
     }
 }
 
@@ -238,10 +250,7 @@ impl Warped {
         let r = reach as f32;
         let s = &self.stretch;
         // The chain rule: the new place changes with the old one, which changes with the world.
-        let through = |row: usize| {
-            let [ax, az] = [u[1 + row] * r, v[1 + row] * r];
-            [ax, az]
-        };
+        let through = |row: usize| [u[1 + row] * r, v[1 + row] * r];
         let [ux, vx] = through(0);
         let [uz, vz] = through(1);
         let local = [[1.0 + ux, vx], [uz, 1.0 + vz]];
@@ -265,12 +274,6 @@ impl Warped {
         let s = &self.stretch;
         s[0][0] * s[1][1] - s[0][1] * s[1][0]
     }
-}
-
-/// Goes from 0 to 1 between the edges, which may be in either order.
-pub fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Everything that does not change while a world exists.
@@ -358,13 +361,13 @@ impl Land {
                 octaves(0x4D01, 2600.0 * biome, 2, 0.5),
                 octaves(0x3A61, 3200.0 * biome, 2, 0.5),
             ],
-            lapse: (shape.snow_line - 11.0).max(1.0) / 0.78,
+            lapse: (shape.snow_line - COOLS_FROM).max(1.0) / -FROST,
         };
         land.calibrate();
         land
     }
 
-    /// Meters per unit of temperature. Above 11 m, it gets colder by one for each of them.
+    /// Meters per unit of temperature. Above [`COOLS_FROM`], it gets colder by one for each of them.
     pub fn lapse(&self) -> f32 {
         self.lapse
     }
@@ -520,11 +523,9 @@ impl Land {
         let mut worn = [0.0f32; 2];
         // Only the middle octaves have ridges. In the largest, they would run in rings around
         // basins, and in the smallest they look like cracks.
-        let mut sharpness = [0.0, 0.8, 1.0, 0.7, 0.35]
-            .into_iter()
-            .chain(std::iter::repeat(0.0));
+        let mut sharpness = [0.0, 0.8, 1.0, 0.7, 0.35].into_iter();
         self.mountain.each(x, z, detail, |octave| {
-            let ridges = ridges * sharpness.next().unwrap_or(1.0);
+            let ridges = ridges * sharpness.next().unwrap_or(0.0);
             let n = octave.value;
             let round = (n + 1.0) * 0.5;
             let length = (n * n + soft * soft).sqrt();
@@ -546,7 +547,8 @@ impl Land {
     }
 
     /// The part of [`Land::surface`] that takes time: mountains, hills and bumps. It changes
-    /// smoothly enough to be blended between points about half a meter apart.
+    /// smoothly enough to be blended between points about a third of a meter apart, or one voxel
+    /// where those are wider.
     pub fn rough(&self, slow: &Slow, x: f64, z: f64, detail: f64) -> f32 {
         let shape = &self.shape;
         let [x, z, detail] = [x, z, detail].map(|c| c / f64::from(self.scale));

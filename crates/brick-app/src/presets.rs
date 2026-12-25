@@ -50,9 +50,8 @@ impl Preset {
             }
         }
         for value in &self.values {
-            if let Err(e) = config.assign(value) {
-                error!("preset {}: {e}", self.name);
-            }
+            let result = config.assign(value);
+            result.expect("`parse` only keeps what can be assigned");
         }
     }
 

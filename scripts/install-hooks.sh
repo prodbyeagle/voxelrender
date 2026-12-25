@@ -1,5 +1,6 @@
 #!/bin/sh
-# Points this clone at the hooks in .githooks, including every worktree.
+# Copies the hook in .githooks into this clone, for all of its worktrees. Run it again after a change to
+# the hook.
 set -eu
 cd "$(dirname "$0")/.."
 

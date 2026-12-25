@@ -1,4 +1,4 @@
-//! Ray tracing on the CPU. Tests compare `trace` in `shaders/common.metal` with it.
+//! Ray tracing on the CPU. Tests compare `trace` in `shaders/tracer.metal` with it.
 
 use crate::ring::RING_LEVELS;
 use crate::{BRICK_SIZE, Voxel, World, is_plant};

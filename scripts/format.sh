@@ -25,7 +25,7 @@ else
 fi
 
 failed=0
-for file in $(git ls-files '*.metal'); do
+for file in $(git ls-files --cached --others --exclude-standard '*.metal'); do
     if [ "$check" -eq 1 ]; then
         if ! "$clang_format" --dry-run --Werror "$file" >/dev/null; then
             echo "error: $file is not formatted" >&2
@@ -43,15 +43,15 @@ check = sys.argv[1] == "1"
 listed = subprocess.check_output(
     ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
 )
-skip = {".png", ".jpg", ".jpeg", ".gif", ".icns", ".ico", ".woff", ".woff2"}
 failed = 0
 for raw in listed.split(b"\0"):
     if not raw:
         continue
     path = pathlib.Path(raw.decode())
-    if not path.is_file() or path.suffix.lower() in skip:
+    if not path.is_file():
         continue
     data = path.read_bytes()
+    # Pictures and sounds.
     if b"\0" in data:
         continue
     if data and not data.endswith(b"\n"):

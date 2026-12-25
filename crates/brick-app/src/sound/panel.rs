@@ -1,7 +1,7 @@
 //! Shows what can be heard and why, and plays sounds on request.
 
 use super::{Bus, Note, SHOWN, Sound, Sounds};
-use brick_ui::{Align, Fill, Rect, Style, Ui, theme};
+use brick_ui::{Align, Fill, Rect, Style, Ui, faded, theme};
 
 const WIDTH: f32 = 300.0;
 const RADAR: f32 = 124.0;
@@ -62,7 +62,7 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
     };
 
     let mut notes = sounds.notes.clone();
-    let quieter = |note: &Note| note.gain * (1.0 - note.age / SHOWN * f32::from(!is_bed(note)));
+    let quieter = |note: &Note| note.gain * (1.0 - note.age / SHOWN);
     notes.sort_by(|a, b| quieter(b).total_cmp(&quieter(a)));
     notes.truncate(MOST_LINES);
 
@@ -153,16 +153,15 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
 
     let mut row = top + RADAR + 16.0;
     for note in &notes {
-        let fade = 1.0 - note.age / SHOWN * f32::from(!is_bed(note)) * 0.8;
+        let fade = 1.0 - note.age / SHOWN * 0.8;
         let distance = note.at.iter().map(|c| c * c).sum::<f32>().sqrt();
         let distance = match distance {
             0.0..0.5 => "ringsum".into(),
             _ => format!("{distance:.0} m"),
         };
         let dull = format!("{:.1} kHz", note.cutoff / 1000.0).replace('.', ",");
-        let color = |c: [f32; 4]| [c[0], c[1], c[2], c[3] * fade];
         let painter = &mut ui.painter;
-        let [text, dim] = [color(theme::TEXT), color(theme::TEXT_DIM)];
+        let [text, dim] = [theme::TEXT, theme::TEXT_DIM].map(|color| faded(color, fade));
         let name = note.sound.recipe().label;
         painter.text(name, [left, row], Style::Small, Align::Left, text);
         let column = |share: f32| left + (right - left) * share;
@@ -178,11 +177,6 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         painter.text(&gain, [right, row], Style::Small, Align::Right, text);
         row += LINE;
     }
-}
-
-/// Whether it plays all the time.
-fn is_bed(note: &Note) -> bool {
-    super::BEDS.contains(&note.sound)
 }
 
 /// Where everything is, seen from above, with what is ahead at the top.

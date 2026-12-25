@@ -226,7 +226,8 @@ mod tests {
     fn every_sound_is_audible_and_clean() {
         let start = std::time::Instant::now();
         let sounds = prepare_all(&files());
-        let seconds: usize = sounds.iter().flatten().map(|s| s.len() / 48_000).sum();
+        let rate = brick_audio::SAMPLE_RATE as usize;
+        let seconds: usize = sounds.iter().flatten().map(|s| s.len() / rate).sum();
         println!("{seconds} s of sound read in {:?}", start.elapsed());
         for (recipe, versions) in RECIPES.iter().zip(&sounds) {
             assert!(!versions.is_empty(), "{} has no file", recipe.name);

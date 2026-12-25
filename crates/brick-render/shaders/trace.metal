@@ -63,9 +63,8 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
     } else if (mode == MODE_SIMPLE) {
         sum = ambient(frame.shadows ? n : float3(0.0, 1.0, 0.0), sky_light);
     } else {
-        sum = cached_light(cache, world, surface.level, position, surface.face, open, seed).rgb;
-        float pixel_size = surface.t * 2.0 * float(frame.light_step) * length(frame.camera.up.xyz) /
-                           float(frame.size.y);
+        sum = cached_light(cache, world, surface.level, position, surface.face, open, seed);
+        float pixel_size = pixel_width(frame, surface.t) * float(frame.light_step);
         bool too_small = pixel_size > float(1 << surface.level);
         if (mode == MODE_RAY || too_small || mirrors) {
             sum *= mix(NEAR_SHADE, 1.0, open);
@@ -91,19 +90,11 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
     // Plants cast shadows on the ground, but not on each other, which would only look noisy.
     bool is_plant = surface.face == PLANT_FACE;
     bool sways = false;
-    float facing = sunlight_share(n, frame);
-    // The sides of blades catch light from a low sun, too.
-    if (is_plant && frame.shadows) facing = mix(facing, 1.0, 0.2);
+    float facing = sun_facing(n, is_plant, frame);
     // All other modes find sunlight for every pixel, see `trace_sun`.
     if (mode == MODE_REFERENCE && facing > 0.0 && any(sky_light.sunlight.rgb > 0.0)) {
-        bool lit = !frame.shadows;
-        if (frame.shadows) {
-            bool uses_cache = mode == MODE_PATH || mode == MODE_RAY;
-            lit = !(uses_cache &&
-                    always_shaded(cache, world, surface.level, position, surface.face)) &&
-                  sees_sun(world, from, n, surface.level, sky_light,
-                           mode == MODE_REFERENCE ? 0.0 : COARSEN, seed, sways, !is_plant);
-        }
+        bool lit = !frame.shadows ||
+                   sees_sun(world, from, n, surface.level, sky_light, 0.0, seed, sways, !is_plant);
         if (lit) sum += sky_light.sunlight.rgb * facing;
     }
 

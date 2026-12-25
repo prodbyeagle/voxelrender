@@ -10,9 +10,8 @@
 constant uint CACHE_SLOTS = 1 << 20; // A power of two.
 constant uint CACHE_PROBES = 4;
 constant int CACHE_TIERS = 3;
-constant float CACHE_HISTORY = 160.0; // Samples to average over while the light does not change.
-constant float CACHE_TRUSTED = 24.0;  // Samples after which a patch stands on its own.
-constant uint CACHE_LIFETIME = 900;   // Frames an unused patch is kept.
+constant float CACHE_TRUSTED = 24.0; // Samples after which a patch stands on its own.
+constant uint CACHE_LIFETIME = 900;  // Frames an unused patch is kept.
 constant float FIXED_POINT = 1024.0;
 
 // Surfaces closer than this, in voxels, are left out of the stored light. Pixels trace them, which
@@ -106,17 +105,16 @@ static bool cached_radiance(Cache cache, World world, const device Material *mat
 }
 
 // Picks one of the patches around a point at random, closer ones more often. On average that
-// blends them, so that their edges do not show, at the cost of reading one. The result's w is the
-// share of sunlight, for surfaces that get no shadow ray of their own. `open` is the share of
+// blends them, so that their edges do not show, at the cost of reading one. `open` is the share of
 // directions with nothing in the near field.
-static float4 cached_light(Cache cache, World world, int level, float3 position, uint face,
+static float3 cached_light(Cache cache, World world, int level, float3 position, uint face,
                            thread float &open, thread uint &seed) {
     float3 local = voxel_position(world, level, position, face_normal(face));
     int axis = face == PLANT_FACE ? 1 : face >> 1;
     float2 offset = float2(random(seed), random(seed)) - 0.5;
     float3 along = axis == 0 ? float3(0.0, offset) : float3(offset.x, 0.0, offset.y);
     if (axis == 2) along = float3(offset, 0.0);
-    float4 best = 0.0;
+    float3 best = 0.0;
     open = 1.0;
     float known = 0.0;
     float chance = random(seed);
@@ -129,21 +127,12 @@ static float4 cached_light(Cache cache, World world, int level, float3 position,
         Patch patch = cache.patches[slot];
         // The wide patches fill in until the small one has enough samples.
         if (tier > 0 && patch.light.w <= known) continue;
-        best = float4(patch.light.rgb, patch.extra.y);
+        best = patch.light.rgb;
         known = patch.light.w;
         open = patch.extra.x;
         if (chance * CACHE_TRUSTED < known) break;
     }
     return best;
-}
-
-// Whether a place is known to never see the sun. Saves the shadow ray, above all in caves.
-static bool always_shaded(Cache cache, World world, int level, float3 position, uint face) {
-    int3 voxel = int3(floor(voxel_position(world, level, position, face_normal(face))));
-    int slot = find_patch(cache, world, level, voxel, face, 1, false);
-    if (slot < 0) return false;
-    Patch patch = cache.patches[slot];
-    return patch.light.w >= CACHE_HISTORY && patch.extra.y < 1e-4;
 }
 
 static float3 perpendicular(float3 n) { return abs(n.y) > 0.5 ? float3(1, 0, 0) : float3(0, 1, 0); }

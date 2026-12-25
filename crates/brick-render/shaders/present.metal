@@ -58,7 +58,7 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
     float total = 0.0;
     // A detail too small for the half resolution, like the side of a distant step. Use what lies
     // right next to it, whichever way it faces, made darker or brighter like the cache says.
-    float4 cached = 0.0;
+    float3 cached = 0.0;
     float3 n = face_normal(surface.face);
     float open = 1.0;
     if (frame.mode != MODE_SIMPLE) {
@@ -66,8 +66,8 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
         uint seed = hash(int3(position * 64.0));
         cached = cached_light(cache, world, surface.level, position, surface.face, open, seed);
     }
-    if (any(cached.rgb > 0.0)) {
-        return cached.rgb * mix(NEAR_SHADE, 1.0, open);
+    if (any(cached > 0.0)) {
+        return cached * mix(NEAR_SHADE, 1.0, open);
     }
     for (int i = 0; i < 4; i++) {
         uint2 tap = min(uint2(corner) + uint2(i & 1, i >> 1), uint2(size) - 1);
@@ -80,8 +80,6 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
     return total > 0.0 ? sum / total * 0.7 : ambient(n, frame.light) * 0.5;
 }
 
-// Writes the finished color of every traced pixel, with the depth and motion that the upscaler
-// needs to match it with past frames.
 // The color of a surface for the views that explain the image.
 // `meters` is the distance to the surface.
 static float3 view_color(uint view, float3 color, float3 albedo, float3 light, float3 n, int level,
@@ -132,12 +130,13 @@ static float3 sun_arrow(float2 uv, constant Frame &frame, float3 color) {
     float3 result = color;
     bool behind = dot(sun, frame.camera.forward.xyz) < 0.0;
     if (behind && ring < 0.0) result = ink;
-    if (!behind && (line < 0.0 || head < 0.0)) result = ink;
-    if (behind && (line < 0.0 || head < 0.0)) result = ink;
+    if (line < 0.0 || head < 0.0) result = ink;
     if (base < 0.0) result = float3(0.05);
     return result;
 }
 
+// Writes the finished color of every traced pixel, with the depth and motion that the upscaler
+// needs to match it with past frames.
 kernel void
 compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buffer(1)]],
         const device Material *materials [[buffer(2)]], device atomic_uint *keys [[buffer(3)]],
@@ -180,9 +179,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         float3 position = frame.camera.position.xyz + d * t;
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
         if (frame.mode != MODE_REFERENCE) {
-            float facing = sunlight_share(n, frame);
-            // The sides of blades catch light from a low sun, too.
-            if (surface.face == PLANT_FACE && frame.shadows) facing = mix(facing, 1.0, 0.2);
+            float facing = sun_facing(n, surface.face == PLANT_FACE, frame);
             color += sky_light.sunlight.rgb * (facing * sun_share(sun_fields, sun.read(at).x));
         }
         float3 arriving = color;
@@ -191,7 +188,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         if (is_water) {
             color = water_surface(world, materials, water_map, frame, images, wave_picture,
                                   water_columns,
-                                  frame.water.w > 0.0 ? unpack_hit(wave_hits.read(at).r) : 0.0,
+                                  frame.water_off ? 0.0 : unpack_hit(wave_hits.read(at).r),
                                   position, d, t, surface.level, pixel_uv(at, frame), arriving);
         } else {
             int3 voxel = int3(floor(voxel_position(world, surface.level, position, n)));

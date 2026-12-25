@@ -1,7 +1,7 @@
 //! Keeps tiles in memory that the GPU can read, and decides which ones are shown.
 
 use crate::Status;
-use crate::levels::{LEVELS, Levels};
+use crate::levels::Levels;
 use crate::tiles::{Cell, Key, TILE, TILE_CELLS, Tile, WATER_POINTS, Workers};
 use brick_gen::Terrain;
 use brick_gpu::{Buffer, Device};
@@ -321,8 +321,6 @@ impl Store {
         Some((coarse + (own - coarse) * self.shape) * self.levels.step(self.level))
     }
 }
-
-const _: () = assert!(LEVELS < 16);
 
 #[cfg(test)]
 mod tests {

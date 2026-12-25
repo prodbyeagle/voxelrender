@@ -1,6 +1,6 @@
 //! The color of the light, by time of day and weather.
 
-use brick_core::{Config, Mood, Pod, Vec3, math::vec3};
+use brick_core::{Config, Mood, Pod, Vec3, math::smoothstep, math::vec3};
 
 const SUN_TANGENT: f32 = 0.012;
 /// Per meter.
@@ -195,12 +195,6 @@ pub fn sun_direction(time: f32, angle: f32) -> Vec3 {
         path.y,
         path.x * turn_sin + path.z * turn_cos,
     )
-}
-
-/// Goes from 0 to 1 between the edges, which may be in either order.
-fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
-    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn luminance(color: Vec3) -> f32 {

@@ -11,6 +11,25 @@ pub const fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3 { x, y, z }
 }
 
+/// Goes from 0 to 1 between the edges, which may be in either order.
+#[inline]
+pub fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Mixes three integers and a seed into well-spread bits.
+#[inline]
+pub fn hash(seed: u32, x: i32, y: i32, z: i32) -> u32 {
+    let mut h = seed ^ 0x9E37_79B9;
+    for v in [x, y, z] {
+        h = (h ^ v as u32).wrapping_mul(0xCC9E_2D51);
+        h = (h ^ h >> 15).wrapping_mul(0x1B87_3593);
+        h ^= h >> 13;
+    }
+    h
+}
+
 impl Vec3 {
     pub fn to_array(self) -> [f32; 3] {
         [self.x, self.y, self.z]

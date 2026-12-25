@@ -4,8 +4,8 @@ use brick_core::{FrameStats, info};
 use brick_render::{Holes, RingState};
 use std::time::{Duration, Instant};
 
-/// Frames per second while holes are counted. Rings are copied and turned into rectangles over a
-/// number of frames, so the rate has to be the one the game is played at.
+/// Frames per second that the game is played at, for `--walk` and while holes are counted. Rings are
+/// copied and turned into rectangles over a number of frames, so the rate matters for those.
 pub const RATE: f32 = 120.0;
 
 /// Frames at the start that are not timed. The first one makes the rectangles of all rings at once.

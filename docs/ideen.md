@@ -1,6 +1,6 @@
 # Was noch stört, und Ideen
 
-*Stand 22. Dezember 2026. Hier steht, was am Spiel noch nicht zufriedenstellt, und was daraus werden könnte. Was beschlossen und geplant ist, steht in [PLAN.md](../PLAN.md).*
+*Stand 25. Dezember 2026. Hier steht, was am Spiel noch nicht zufriedenstellt, und was daraus werden könnte. Was beschlossen und geplant ist, steht in [PLAN.md](../PLAN.md).*
 
 ## Der Eindruck
 
@@ -36,9 +36,9 @@ Größe: **S** ist eine kleine Änderung an einer Stelle, **M** betrifft mehrere
 | Renderer | Einfaches Licht: Höhlen zu hell, Lava leuchtet nicht | M | [#9](https://github.com/prodbyeagle/voxelrender/issues/9) |
 | Fenster | Bild steht, während man das Fenster zieht | M | [#10](https://github.com/prodbyeagle/voxelrender/issues/10) |
 | Fenster | Mit VSync bei 240 Hz halbiert sich die Bildrate. Mit einer Grenze von 120 FPS kaum wichtig | S | [#7](https://github.com/prodbyeagle/voxelrender/issues/7) |
-| Welt | Die Weltgenerierung überzeugt noch nicht. Wird in einem eigenen Branch neu gebaut | L | |
+| Welt | Die Weltgenerierung überzeugt noch nicht | erledigt | |
 | Bauen | Womit baut man, wenn ein Voxel 7,5 cm hat? | L | [#11](https://github.com/prodbyeagle/voxelrender/issues/11) |
-| Oberfläche | Ist noch eine Debug-Oberfläche, keine fertige | L | |
+| Oberfläche | Ist noch eine Debug-Oberfläche, keine fertige | erledigt | |
 
 **Vorschlag für die Reihenfolge:** #6, dann dunkle Ecken im Raster, dann #8. Diese drei sieht man in jedem Bild. #5 und #7 zuletzt.
 

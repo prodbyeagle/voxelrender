@@ -181,24 +181,25 @@ impl Biome {
     }
 }
 
+/// Reads how common something is.
+fn parse_share(name: &str, text: &str) -> Result<f32, String> {
+    let share = text.trim().parse().ok();
+    let share = share.filter(|share| (0.0..=1.0).contains(share));
+    share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))
+}
+
 /// Reads the name of a plant and how common it is, like `daisy 0.05`.
 fn parse_plant(text: &str) -> Result<(usize, f32), String> {
     let (name, share) = text.split_once(' ').unwrap_or((text, ""));
     let plant = brick_plants::find(name).ok_or_else(|| format!("unknown plant `{name}`"))?;
-    let share = share.trim().parse().ok();
-    let share = share.filter(|share| (0.0..=1.0).contains(share));
-    let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
-    Ok((plant, share))
+    Ok((plant, parse_share(name, share)?))
 }
 
 /// Reads the name of a landmark and how common it is, like `arch 0.05`.
 fn parse_landmark(text: &str) -> Result<(LandmarkKind, f32), String> {
     let (name, share) = text.split_once(' ').unwrap_or((text, ""));
     let kind = LandmarkKind::parse(name).ok_or_else(|| format!("unknown landmark `{name}`"))?;
-    let share = share.trim().parse().ok();
-    let share = share.filter(|share| (0.0..=1.0).contains(share));
-    let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
-    Ok((kind, share))
+    Ok((kind, parse_share(name, share)?))
 }
 
 /// Reads the name of a sound and how often it is heard, like `owl 2`.
@@ -218,10 +219,7 @@ fn parse_tree(text: &str, trees: &[Kind], reach: f32) -> Result<(usize, f32), St
     if trees[tree].reach() > reach {
         return Err(format!("`{name}` is too wide to stand there"));
     }
-    let share = share.trim().parse().ok();
-    let share = share.filter(|share| (0.0..=1.0).contains(share));
-    let share = share.ok_or_else(|| format!("`{name}` needs a share from 0 to 1"))?;
-    Ok((tree, share))
+    Ok((tree, parse_share(name, share)?))
 }
 
 /// The biomes and the trees that come with the game.

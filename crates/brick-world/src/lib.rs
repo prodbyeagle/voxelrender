@@ -7,7 +7,9 @@ mod scale;
 mod trace;
 mod water;
 
-pub use brick::{BRICK_SIZE, BRICK_VOXELS, Brick, Cell, PaletteOverflow, Voxels, voxel_index};
+pub use brick::{
+    BRICK_SIZE, BRICK_VOXELS, Brick, Cell, PALETTE_SIZE, PaletteOverflow, Voxels, voxel_index,
+};
 pub use material::{DEFAULT_MATERIALS, Material, PLANT, Voxel, is_plant, materials};
 pub use material::{MIX_STEPS, main_material, mix, unmix};
 pub use material::{find_material, parse_materials};

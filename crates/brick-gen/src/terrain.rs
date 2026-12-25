@@ -8,11 +8,12 @@
 use crate::biome::{
     Biome, Climate, MOISTURE_WEIGHT, MOST_GIANT_REACH, MOST_REACH, MOST_SHRUB_REACH, included,
 };
-use crate::land::{Land, Landform, Slow, smoothstep};
+use crate::land::{COOLS_FROM, FROST, Land, Landform, Slow};
 use crate::landmarks::{Landmark, LandmarkKind, layer};
-use crate::noise::{gradient, hash, perlin};
+use crate::noise::{gradient, perlin};
 use crate::trees::Tree;
-use brick_core::Mood;
+use brick_core::math::{hash, smoothstep};
+use brick_core::{Config, Mood};
 use brick_plants::{Footprints, Habitat, Look, Shape};
 use brick_trees::{Kind, Library, Rustle};
 use brick_world::{
@@ -55,7 +56,7 @@ const SHORE_CROWD: f32 = 3.0;
 /// Trees of a kind stand in groups about this wide, and so do trees of an age.
 const KIND_GROUPS: f64 = 620.0;
 const AGE_GROUPS: f64 = 800.0;
-/// The same for landmarks.
+/// Landmarks stand on a grid with cells this wide.
 const LANDMARK_SPACING: i32 = 280;
 /// Trees are there where voxels are no wider than this, in meters. Further away the ground is
 /// speckled in their color instead.
@@ -63,7 +64,8 @@ const TREE_VOXELS: f32 = 3.2;
 /// Share of the ground that looks like forest from a distance where trees stand as close as
 /// possible. More than they cover when seen from above, because they hide the ground behind them.
 const TREE_COVER: f32 = 0.6;
-/// The same for caves. Further away nobody can look into them.
+/// Caves are there where voxels are no wider than this, in meters. Further away nobody can look
+/// into them.
 const CAVE_VOXELS: f32 = 0.4;
 /// The same for plants. Further away they are smaller than a pixel.
 const PLANT_VOXELS: f32 = 0.16;
@@ -76,9 +78,7 @@ const BLEND: f32 = 0.04;
 /// Magic lands blend with others where magic is this close to half. It rises quickly, within tens of
 /// meters, so nearly all of the way up is needed for that.
 const MAGIC_BLEND: f32 = 0.48;
-/// Where it is colder than this, snow lies and water is frozen.
-const FROST: f32 = -0.78;
-/// Snow gets thinner over this much temperature to either side of that.
+/// Snow gets thinner over this much temperature to either side of [`FROST`].
 const THAW: f32 = 0.035;
 /// How much the temperature varies from place to place for that. Climate changes slowly, so more
 /// would break the edge of ice up into floes over a hundred meters.
@@ -103,21 +103,28 @@ pub struct WorldSettings {
     pub scale: Scale,
 }
 
+/// The part of the settings that decides what the world is like.
+impl From<&Config> for WorldSettings {
+    fn from(config: &Config) -> Self {
+        Self {
+            seed: config.seed as u32,
+            shape: Landform::from(config),
+            caves: config.caves,
+            cave_size: config.cave_size,
+            crystals: config.crystals,
+            trees: config.trees,
+            water: config.water_world > 0.0,
+            landmarks: config.landmarks,
+            plants: config.plants,
+            biome_size: config.biome_size,
+            scale: Scale::from_centimeters(config.voxel_size),
+        }
+    }
+}
+
 impl Default for WorldSettings {
     fn default() -> Self {
-        Self {
-            seed: 1,
-            shape: Landform::default(),
-            caves: 0.0,
-            cave_size: 1.0,
-            crystals: 1.0,
-            trees: 1.0,
-            water: true,
-            landmarks: 1.0,
-            plants: 1.0,
-            biome_size: 1.0,
-            scale: Scale::default(),
-        }
+        Self::from(&Config::default())
     }
 }
 
@@ -535,9 +542,7 @@ impl Terrain {
                 shrub_radius: voxels(MOST_SHRUB_REACH),
                 shrub_levels: scale.levels(SHRUB_VOXELS),
                 landmark_spacing: scale.size(LANDMARK_SPACING),
-                landmark_radius: scale
-                    .size(Landmark::MAX_RADIUS)
-                    .max(voxels(MOST_GIANT_REACH)),
+                landmark_radius: voxels(MOST_GIANT_REACH),
                 tree_levels,
                 cave_levels: scale.levels(CAVE_VOXELS),
                 plant_levels: scale.levels(PLANT_VOXELS),
@@ -646,7 +651,7 @@ impl Terrain {
     fn climate(&self, slow: &Slow, height: f32) -> Climate {
         let meters = height * self.scale.meters();
         Climate {
-            temperature: slow.temperature - (meters - 11.0).max(0.0) / self.land.lapse(),
+            temperature: slow.temperature - (meters - COOLS_FROM).max(0.0) / self.land.lapse(),
             moisture: slow.moisture,
             magic: slow.magic,
         }
@@ -724,8 +729,14 @@ impl Terrain {
 
     /// Smooth noise from about -1 to 1, in blobs a few meters wide.
     fn blobs(&self, x: i32, z: i32) -> f32 {
-        let size = 110.0 * f64::from(self.scale.fine());
-        gradient(self.seed ^ 0xB10B, f64::from(x) / size, f64::from(z) / size)[0]
+        self.patches(0xB10B, 110.0, x, z)
+    }
+
+    /// Smooth noise from about -1 to 1, in patches about `size` steps of 5 cm wide. It puts things
+    /// that have something in common next to each other.
+    fn patches(&self, salt: u32, size: f64, x: i32, z: i32) -> f32 {
+        let size = size * f64::from(self.scale.fine());
+        gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
     }
 
     /// The biome at a place, for showing its name.
@@ -937,13 +948,8 @@ impl Terrain {
         let landmark = |x, z| self.landmark(x, z);
         let gap = self.scale.size(20);
         let distance = self.sizes.shrub_radius + gap;
-        let cells = |at: i32| {
-            (at - distance).div_euclid(self.sizes.shrub_spacing)
-                ..=(at + distance).div_euclid(self.sizes.shrub_spacing)
-        };
-        let in_shrubs = cells(z)
-            .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
-            .filter_map(|(cell_x, cell_z)| {
+        let in_shrubs = squares_around([x, z], [x, z], distance, self.sizes.shrub_spacing)
+            .filter_map(|[cell_x, cell_z]| {
                 let tree = |x, z| self.tree(x, z, landmark);
                 self.shrub(cell_x, cell_z, tree, landmark)
             })
@@ -953,13 +959,8 @@ impl Terrain {
         }
         let gap = self.scale.size(10);
         let distance = self.sizes.tree_radius + gap;
-        let cells = |at: i32| {
-            (at - distance).div_euclid(self.sizes.tree_spacing)
-                ..=(at + distance).div_euclid(self.sizes.tree_spacing)
-        };
-        cells(z)
-            .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
-            .filter_map(|(cell_x, cell_z)| self.tree(cell_x, cell_z, landmark))
+        squares_around([x, z], [x, z], distance, self.sizes.tree_spacing)
+            .filter_map(|[cell_x, cell_z]| self.tree(cell_x, cell_z, landmark))
             .any(|tree| (tree.x - x).pow(2) + (tree.z - z).pow(2) < (tree.radius + gap).pow(2))
     }
 
@@ -970,14 +971,9 @@ impl Terrain {
         z: i32,
         landmark: impl Fn(i32, i32) -> Option<Landmark>,
     ) -> bool {
-        let spacing = self.sizes.landmark_spacing;
-        let cells = |at: i32| {
-            let reach = self.sizes.landmark_radius;
-            (at - reach).div_euclid(spacing)..=(at + reach).div_euclid(spacing)
-        };
-        cells(z)
-            .flat_map(|cell_z| cells(x).map(move |cell_x| (cell_x, cell_z)))
-            .filter_map(|(cell_x, cell_z)| landmark(cell_x, cell_z))
+        let (reach, spacing) = (self.sizes.landmark_radius, self.sizes.landmark_spacing);
+        squares_around([x, z], [x, z], reach, spacing)
+            .filter_map(|[cell_x, cell_z]| landmark(cell_x, cell_z))
             .any(|mark| (mark.x - x).pow(2) + (mark.z - z).pow(2) < mark.radius.pow(2))
     }
 
@@ -1160,60 +1156,35 @@ impl Terrain {
         let bottom = ground.iter().map(|g| g.height).min().unwrap_or(0);
         let highest = ground.iter().map(|g| g.height).max().unwrap_or(0);
 
+        let sizes = &self.sizes;
+        let (from, to) = ([x, z], [x + width, z + width]);
+        // Plants look for trees a little further out.
+        let margin = 2 * brick_plants::spacing(self.scale);
+        let is_near = |x: i32, z: i32, reach: i32| {
+            (from[0] - reach..=to[0] + reach).contains(&x)
+                && (from[1] - reach..=to[1] + reach).contains(&z)
+        };
         let mut trees = Vec::new();
-        if level < self.sizes.tree_levels {
-            let cell = |at: i32| at.div_euclid(self.sizes.tree_spacing);
-            // Plants look for trees a little further out.
-            let reach = self.sizes.tree_radius + 2 * brick_plants::spacing(self.scale);
-            for cell_z in
-                cell(z - self.sizes.tree_spacing)..=cell(z + width + self.sizes.tree_spacing)
-            {
-                for cell_x in
-                    cell(x - self.sizes.tree_spacing)..=cell(x + width + self.sizes.tree_spacing)
-                {
-                    let near = |tree: &Tree| {
-                        (x - reach..=x + width + reach).contains(&tree.x)
-                            && (z - reach..=z + width + reach).contains(&tree.z)
-                    };
-                    let tree = grounds.tree(self, cell_x, cell_z);
-                    trees.extend(tree.filter(near));
-                }
-            }
-        }
         let mut landmarks = Vec::new();
-        if level < self.sizes.tree_levels {
-            let reach = self.sizes.landmark_radius + 2 * brick_plants::spacing(self.scale);
-            let cells = |from: i32| {
-                (from - reach).div_euclid(self.sizes.landmark_spacing)
-                    ..=(from + width + reach).div_euclid(self.sizes.landmark_spacing)
-            };
-            for cell_z in cells(z) {
-                for cell_x in cells(x) {
-                    let near = |mark: &Landmark| {
-                        (x - reach..=x + width + reach).contains(&mark.x)
-                            && (z - reach..=z + width + reach).contains(&mark.z)
-                    };
-                    let mark = grounds.landmark(self, cell_x, cell_z).filter(near);
-                    trees.extend(mark.and_then(|mark| mark.tree));
-                    landmarks.extend(mark.filter(|mark| mark.tree.is_none()));
-                }
+        if level < sizes.tree_levels {
+            let reach = sizes.tree_radius + margin;
+            let squares = squares_around(from, to, sizes.tree_spacing, sizes.tree_spacing);
+            let near = squares.filter_map(|[x, z]| grounds.tree(self, x, z));
+            trees.extend(near.filter(|tree| is_near(tree.x, tree.z, reach)));
+
+            let reach = sizes.landmark_radius + margin;
+            for [x, z] in squares_around(from, to, reach, sizes.landmark_spacing) {
+                let mark = grounds.landmark(self, x, z);
+                let mark = mark.filter(|mark| is_near(mark.x, mark.z, reach));
+                trees.extend(mark.and_then(|mark| mark.tree));
+                landmarks.extend(mark.filter(|mark| mark.tree.is_none()));
             }
         }
-        if level < self.sizes.shrub_levels {
-            let reach = self.sizes.shrub_radius + 2 * brick_plants::spacing(self.scale);
-            let cells = |from: i32| {
-                (from - reach).div_euclid(self.sizes.shrub_spacing)
-                    ..=(from + width + reach).div_euclid(self.sizes.shrub_spacing)
-            };
-            for cell_z in cells(z) {
-                for cell_x in cells(x) {
-                    let near = |shrub: &Tree| {
-                        (x - reach..=x + width + reach).contains(&shrub.x)
-                            && (z - reach..=z + width + reach).contains(&shrub.z)
-                    };
-                    trees.extend(grounds.shrub(self, cell_x, cell_z).filter(near));
-                }
-            }
+        if level < sizes.shrub_levels {
+            let reach = sizes.shrub_radius + margin;
+            let squares = squares_around(from, to, reach, sizes.shrub_spacing);
+            let near = squares.filter_map(|[x, z]| grounds.shrub(self, x, z));
+            trees.extend(near.filter(|shrub| is_near(shrub.x, shrub.z, reach)));
         }
         let plants = if level < self.sizes.plant_levels {
             self.plants(grounds, [x, z], &trees, &landmarks)
@@ -1252,10 +1223,6 @@ impl Terrain {
     ) -> Ground {
         let fine = hash(self.seed ^ 0x5EED, x >> level, 0, z >> level);
         let speckle = (fine & 0xFF) as f32;
-        let noise = |salt: u32, steps: f64| {
-            let size = steps * f64::from(self.scale.fine());
-            gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
-        };
         let blobs = self.blobs(x, z);
         let dither = (blobs + 0.5).clamp(0.0, 1.0);
         let ragged = (speckle / 255.0 - 0.5) * 0.5 + blobs;
@@ -1268,7 +1235,7 @@ impl Terrain {
                 if self.land.coast(slow) > 0.5 + ragged * 0.15 {
                     true
                 } else {
-                    let bars = noise(0x5A4D, 230.0) + (speckle / 255.0 - 0.5) * 0.15;
+                    let bars = self.patches(0x5A4D, 230.0, x, z) + (speckle / 255.0 - 0.5) * 0.15;
                     bars > 0.3 && above <= self.scale.size(1) as f32
                 }
             };
@@ -1388,7 +1355,7 @@ impl Terrain {
         if needs_shore && self.trees()[kind].shore.is_none() {
             return None;
         }
-        let age = 0.5 + self.tree_groups(0xA6E5, AGE_GROUPS, x, z) * 0.7 + own(h >> 8) * 0.75;
+        let age = 0.5 + self.patches(0xA6E5, AGE_GROUPS, x, z) * 0.7 + own(h >> 8) * 0.75;
         let size = age.clamp(0.0, 1.0);
         Some(Tree::new(&self.library, kind, size, [x, base, z], h >> 16))
     }
@@ -1396,12 +1363,6 @@ impl Terrain {
     fn has_shore_trees(&self, biome: &Biome) -> bool {
         let mut kinds = biome.kinds.iter();
         kinds.any(|(kind, _)| self.trees()[*kind].shore.is_some())
-    }
-
-    /// Slow noise that puts trees that have something in common next to each other.
-    fn tree_groups(&self, salt: u32, size: f64, x: i32, z: i32) -> f32 {
-        let size = size * f64::from(self.scale.fine());
-        gradient(self.seed ^ salt, f64::from(x) / size, f64::from(z) / size)[0]
     }
 
     /// Which kind of tree stands at a place, if one does. `own`, from -0.5 to 0.5, is what makes it
@@ -1413,7 +1374,7 @@ impl Terrain {
         own: f32,
     ) -> Option<usize> {
         // About as often close to 0 as in the middle.
-        let group = 1.0 / (1.0 + (-4.6 * self.tree_groups(0x61D5, KIND_GROUPS, x, z)).exp());
+        let group = 1.0 / (1.0 + (-4.6 * self.patches(0x61D5, KIND_GROUPS, x, z)).exp());
         let pick = (group + own * 0.3).rem_euclid(1.0);
         let above = (base - SEA_LEVEL) as f32 * self.scale.meters();
         self.pick_kind(&biome.kinds, above, pick)

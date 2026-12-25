@@ -217,6 +217,23 @@ impl Scene {
         }
     }
 
+    /// A renderer that has all of the world.
+    fn renderer(&self) -> Renderer {
+        let mut renderer = Renderer::new(&self.device).unwrap();
+        for ring in &self.rings {
+            renderer.apply_now(ring.clone());
+        }
+        renderer
+    }
+
+    /// Renders one frame and waits for it.
+    fn frame(&self, renderer: &mut Renderer, config: &Config, lighting: Lighting, camera: &Camera) {
+        let mut commands = self.queue.new_commands();
+        let look = (config, &Mood::default());
+        renderer.draw(&mut commands, look, lighting, camera, &self.output);
+        commands.commit().wait().unwrap();
+    }
+
     /// Renders one frame per camera and returns the last image.
     fn render(
         &self,
@@ -224,21 +241,10 @@ impl Scene {
         lighting: Lighting,
         cameras: impl Iterator<Item = Camera>,
     ) -> Vec<[u8; 4]> {
-        let mut renderer = Renderer::new(&self.device).unwrap();
-        for ring in &self.rings {
-            renderer.apply_now(ring.clone());
-        }
+        let mut renderer = self.renderer();
         for camera in cameras {
             let _pool = AutoreleasePool::new();
-            let mut commands = self.queue.new_commands();
-            renderer.draw(
-                &mut commands,
-                (config, &Mood::default()),
-                lighting,
-                &camera,
-                &self.output,
-            );
-            commands.commit().wait().unwrap();
+            self.frame(&mut renderer, config, lighting, &camera);
         }
         self.output.read()
     }
@@ -336,10 +342,10 @@ fn bare_forest() -> Scene {
     scene_at(terrain, camera)
 }
 
-/// A lake in a cherry grove, with the camera this many voxels above its surface.
-fn lake(above: f64, pitch: f32) -> Scene {
+/// A lake in a cherry grove, with the camera 15 voxels above its surface.
+fn lake(pitch: f32) -> Scene {
     let camera = Camera {
-        position: [-5280.0, above, 4160.0],
+        position: [-5280.0, 15.0, 4160.0],
         yaw: std::f32::consts::FRAC_PI_2,
         pitch,
         fov: 1.2,
@@ -480,10 +486,7 @@ fn caves_are_smooth_in_motion() {
 /// same place.
 fn flicker(scene: &Scene, config: &Config, sway: Vec3, hours: f32) -> f64 {
     const FRAMES: usize = 24;
-    let mut renderer = Renderer::new(&scene.device).unwrap();
-    for ring in &scene.rings {
-        renderer.apply_now(ring.clone());
-    }
+    let mut renderer = scene.renderer();
     let mut images = Vec::new();
     for frame in 0..120 + FRAMES {
         let _pool = AutoreleasePool::new();
@@ -494,28 +497,19 @@ fn flicker(scene: &Scene, config: &Config, sway: Vec3, hours: f32) -> f64 {
         };
         let mut camera = scene.camera;
         camera.move_by(sway * (frame % 2) as f32);
-        let mut commands = scene.queue.new_commands();
-        let lighting = Lighting::from_config(config);
-        renderer.draw(
-            &mut commands,
-            (config, &Mood::default()),
-            lighting,
+        scene.frame(
+            &mut renderer,
+            config,
+            Lighting::from_config(config),
             &camera,
-            &scene.output,
         );
-        commands.commit().wait().unwrap();
         if frame >= 120 {
             images.push(scene.output.read());
         }
     }
-    let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
     let pairs = images.iter().zip(&images[2..]);
-    let changed = pairs.map(|(a, b)| {
-        let pixels = a.iter().zip(b);
-        pixels.filter(|(a, b)| change(a, b) > Some(6)).count()
-    });
-    let compared = (FRAMES - 2) * images[0].len();
-    changed.sum::<usize>() as f64 / compared as f64 * 100.0
+    let changed = pairs.map(|(a, b)| clearly_different(a, b, 6));
+    changed.sum::<f64>() / (FRAMES - 2) as f64
 }
 
 #[test]
@@ -523,7 +517,7 @@ fn images_do_not_flicker() {
     let _pool = AutoreleasePool::new();
     let near = meadow();
     let far = outdoors(500.0, 0.3, -0.2);
-    let lake = lake(15.0, -0.2);
+    let lake = lake(-0.2);
     for (name, scene, time) in [
         ("near by day", &near, 9.2),
         ("near at night", &near, 23.0),
@@ -550,7 +544,7 @@ fn light_holds_still_while_time_passes() {
     let _pool = AutoreleasePool::new();
     let near = meadow();
     let far = outdoors(500.0, 0.3, -0.2);
-    let lake = lake(15.0, -0.2);
+    let lake = lake(-0.2);
     // Days of 10 minutes and of 2, at 60 frames per second.
     for (name, scene) in [("near", &near), ("far", &far), ("lake", &lake)] {
         for speed in [0.04, 0.2] {
@@ -572,30 +566,18 @@ fn light_holds_still_while_time_passes() {
 #[test]
 fn changed_settings_show_everywhere() {
     let _pool = AutoreleasePool::new();
-    let scene = outdoors(20.0, -2.0, -0.25);
+    let scene = meadow();
     let show = |changes: &[(usize, f32, f32)]| {
-        let mut renderer = Renderer::new(&scene.device).unwrap();
-        for ring in &scene.rings {
-            renderer.apply_now(ring.clone());
-        }
+        let mut renderer = scene.renderer();
         for (frames, debug_view, time) in changes {
             let config = Config {
                 debug_view: *debug_view,
                 time: *time,
                 ..Config::default()
             };
-            let look = (&config, &Mood::default());
             for _ in 0..*frames {
                 let _pool = AutoreleasePool::new();
-                let mut commands = scene.queue.new_commands();
-                renderer.draw(
-                    &mut commands,
-                    look,
-                    Lighting::Path,
-                    &scene.camera,
-                    &scene.output,
-                );
-                commands.commit().wait().unwrap();
+                scene.frame(&mut renderer, &config, Lighting::Path, &scene.camera);
             }
         }
         scene.output.read()
@@ -607,10 +589,7 @@ fn changed_settings_show_everywhere() {
     ] {
         let switched = show(&[before, after]);
         let direct = show(&[(160, after.1, after.2)]);
-        let change = |a: &[u8; 4], b: &[u8; 4]| (0..3).map(|i| a[i].abs_diff(b[i])).max();
-        let pairs = switched.iter().zip(&direct);
-        let stuck = pairs.filter(|(a, b)| change(a, b) > Some(24)).count();
-        let share = stuck as f64 / direct.len() as f64 * 100.0;
+        let share = clearly_different(&switched, &direct, 24);
         println!("{name}: {share:.2} % of pixels are stuck");
         // Forests take up to 0.66 % for the time. The one of seed 1 takes 12 %, which is a known
         // problem, see `PLAN.md`.
@@ -679,23 +658,16 @@ fn moving_past_trees_leaves_no_trails() {
 #[test]
 fn wind_moves_water() {
     let _pool = AutoreleasePool::new();
-    let scene = lake(15.0, -0.5);
+    let scene = lake(-0.5);
     // Mean difference between images that are half a second apart.
     let movement = |wind: f32| {
         let config = Config { wind, ..native() };
-        let mut renderer = Renderer::new(&scene.device).unwrap();
-        for ring in &scene.rings {
-            renderer.apply_now(ring.clone());
-        }
+        let mut renderer = scene.renderer();
         let images = [60, 30].map(|frames| {
             for _ in 0..frames {
                 let _pool = AutoreleasePool::new();
                 renderer.blow(1.0 / 60.0, &config);
-                let mut commands = scene.queue.new_commands();
-                let look = (&config, &Mood::default());
-                let lighting = Lighting::Path;
-                renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
-                commands.commit().wait().unwrap();
+                scene.frame(&mut renderer, &config, Lighting::Path, &scene.camera);
             }
             scene.output.read()
         });
@@ -793,19 +765,12 @@ fn shadows_do_not_crawl() {
         wind: 5.0,
         ..native()
     };
-    let mut renderer = Renderer::new(&scene.device).unwrap();
-    for ring in &scene.rings {
-        renderer.apply_now(ring.clone());
-    }
+    let mut renderer = scene.renderer();
     let mut images = Vec::new();
     for frame in 0..220 {
         let _pool = AutoreleasePool::new();
         renderer.blow(1.0 / 120.0, &config);
-        let mut commands = scene.queue.new_commands();
-        let look = (&config, &Mood::default());
-        let lighting = Lighting::Path;
-        renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
-        commands.commit().wait().unwrap();
+        scene.frame(&mut renderer, &config, Lighting::Path, &scene.camera);
         if frame >= 200 {
             images.push(scene.output.read());
         }
@@ -831,18 +796,11 @@ fn evening_shadows_are_smooth() {
         ..native()
     };
     let show = |frames: usize, speed: f32| {
-        let mut renderer = Renderer::new(&scene.device).unwrap();
-        for ring in &scene.rings {
-            renderer.apply_now(ring.clone());
-        }
+        let mut renderer = scene.renderer();
         for left in (0..frames).rev() {
             let _pool = AutoreleasePool::new();
             let config = at(17.5 - left as f32 * speed);
-            let mut commands = scene.queue.new_commands();
-            let look = (&config, &Mood::default());
-            let lighting = Lighting::Simple;
-            renderer.draw(&mut commands, look, lighting, &scene.camera, &scene.output);
-            commands.commit().wait().unwrap();
+            scene.frame(&mut renderer, &config, Lighting::Simple, &scene.camera);
         }
         scene.output.read()
     };
@@ -903,16 +861,7 @@ fn a_ring_left_behind_leaves_no_hole() {
         let mut camera = camera;
         camera.move_by(vec3(cells * BRICK_SIZE as f32, 0.0, 0.0));
         for _ in 0..6 {
-            let mut commands = scene.queue.new_commands();
-            let look = (&native(), &Mood::default());
-            renderer.draw(
-                &mut commands,
-                look,
-                Lighting::Simple,
-                &camera,
-                &scene.output,
-            );
-            commands.commit().wait().unwrap();
+            scene.frame(&mut renderer, &native(), Lighting::Simple, &camera);
         }
         let holes = renderer.holes().expect("holes are counted");
         println!("{cells} cells ahead: {holes:?}");

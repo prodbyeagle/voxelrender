@@ -4,58 +4,28 @@
 //! PREVIEW_OUT=/some/folder cargo test --release -p brick-gen preview -- --ignored --nocapture
 //! ```
 //!
-//! `PREVIEW_SETTINGS` changes settings, like `seed=7,voxel=15,mountain_height=120`, and
+//! `PREVIEW_SETTINGS` changes settings, like `seed=7,voxel_size=15,mountain_height=120`, and
 //! `PREVIEW_CENTER` the middle of the maps, in meters, like `1200,-300`. Maps are drawn with light
 //! from the north west. The view looks at the highest place on the widest map.
 
 use crate::{Terrain, WorldSettings, included};
-use brick_world::Scale;
+use brick_core::Config;
 use std::path::PathBuf;
 
 fn settings() -> WorldSettings {
-    let mut settings = WorldSettings::default();
+    let mut config = Config::default();
     let text = std::env::var("PREVIEW_SETTINGS").unwrap_or_default();
-    for (key, value) in text.split(',').filter_map(|pair| pair.split_once('=')) {
-        let value: f32 = value.trim().parse().expect("settings are numbers");
-        let shape = &mut settings.shape;
-        let field = match key.trim() {
-            "seed" => {
-                settings.seed = value as u32;
-                continue;
-            }
-            "voxel" => {
-                settings.scale = Scale::from_centimeters(value);
-                continue;
-            }
-            "biome_size" => &mut settings.biome_size,
-            "land_size" => &mut shape.land_size,
-            "cliffs" => &mut shape.cliffs,
-            "mesas" => &mut shape.mesas,
-            "continent_size" => &mut shape.continent_size,
-            "ocean" => &mut shape.ocean,
-            "land_height" => &mut shape.land_height,
-            "warp" => &mut shape.warp,
-            "mountain_height" => &mut shape.mountain_height,
-            "mountain_share" => &mut shape.mountain_share,
-            "mountain_size" => &mut shape.mountain_size,
-            "ridges" => &mut shape.ridges,
-            "erosion" => &mut shape.erosion,
-            "peaks" => &mut shape.peaks,
-            "terraces" => &mut shape.terraces,
-            "hill_height" => &mut shape.hill_height,
-            "hill_size" => &mut shape.hill_size,
-            "plains" => &mut shape.plains,
-            "valleys" => &mut shape.valleys,
-            "rivers" => &mut shape.rivers,
-            "meanders" => &mut shape.meanders,
-            "river_width" => &mut shape.river_width,
-            "beaches" => &mut shape.beaches,
-            "lakes" => &mut shape.lakes,
-            other => panic!("unknown setting {other}"),
-        };
-        *field = value;
+    for setting in text.split(',').filter(|setting| !setting.is_empty()) {
+        config.assign(setting).expect("the settings are valid");
     }
-    settings
+    WorldSettings::from(&config)
+}
+
+/// The place that `PREVIEW_CENTER` asks for.
+fn center() -> Option<[f32; 2]> {
+    let text = std::env::var("PREVIEW_CENTER").ok()?;
+    let numbers: Vec<f32> = text.split(',').map(|n| n.trim().parse().unwrap()).collect();
+    Some([numbers[0], numbers[1]])
 }
 
 fn out(name: &str) -> PathBuf {
@@ -223,16 +193,10 @@ fn preview() {
     let terrain = Terrain::new(settings(), biomes, &trees);
     let voxel = terrain.settings().scale.meters();
     let height = |[x, z]: [f32; 2]| terrain.height((x / voxel) as i32, (z / voxel) as i32) as f32;
-    let middle = match std::env::var("PREVIEW_CENTER") {
-        Ok(text) => {
-            let numbers: Vec<f32> = text.split(',').map(|n| n.trim().parse().unwrap()).collect();
-            [numbers[0], numbers[1]]
-        }
-        Err(_) => {
-            let [x, z] = terrain.find_spot([0, 0], None).expect("there is land");
-            [x, z].map(|c| c as f32 * voxel)
-        }
-    };
+    let middle = center().unwrap_or_else(|| {
+        let [x, z] = terrain.find_spot([0, 0], None).expect("there is land");
+        [x, z].map(|c| c as f32 * voxel)
+    });
     println!("middle {middle:?}");
     println!("{}", map(&terrain, "wide", middle, 1024, 12.0));
     println!("{}", map(&terrain, "near", middle, 1024, 2.0));
@@ -286,13 +250,8 @@ fn biome_map(terrain: &Terrain, name: &str, middle: [f32; 2], side: usize, spaci
         for column in 0..side {
             let x = middle[0] + (column as f32 - half) * spacing;
             let z = middle[1] + (row as f32 - half) * spacing;
-            let biome = terrain.biome_at((x / voxel) as i32, (z / voxel) as i32);
-            let index = terrain
-                .biomes()
-                .iter()
-                .position(|b| std::ptr::eq(b, biome))
-                .expect("the biome is one of the world's");
-            picked.push(index);
+            let [x, z] = [x, z].map(|c| (c / voxel) as i32);
+            picked.push(terrain.site(x, z, 0.0).biome);
         }
     }
     let mut counts = vec![0usize; terrain.biomes().len()];
@@ -349,13 +308,7 @@ fn biome_map(terrain: &Terrain, name: &str, middle: [f32; 2], side: usize, spaci
 fn biome_maps() {
     let (biomes, trees) = included();
     let terrain = Terrain::new(settings(), biomes, &trees);
-    let middle = match std::env::var("PREVIEW_CENTER") {
-        Ok(text) => {
-            let numbers: Vec<f32> = text.split(',').map(|n| n.trim().parse().unwrap()).collect();
-            [numbers[0], numbers[1]]
-        }
-        Err(_) => [0.0, 0.0],
-    };
+    let middle = center().unwrap_or([0.0, 0.0]);
     println!("{}", biome_map(&terrain, "biomes_wide", middle, 1024, 30.0));
     println!("{}", biome_map(&terrain, "biomes_near", middle, 1024, 6.0));
 }

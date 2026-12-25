@@ -95,9 +95,7 @@ kernel void accumulate(constant Frame &frame [[buffer(0)]],
     // Variance of the average. Short histories underestimate it, so assume the worst for them.
     float variance = max(moment.y - moment.x * moment.x, 0.0) / count;
     if (count < 8.0) variance = max(variance, (0.25 + moment.y) / count);
-    // The sign tells `compose` about the wind.
-    variance += 1e-4;
-    filtered.write(float4(color, sways ? -variance : variance), at);
+    filtered.write(float4(color, variance + 1e-4), at);
 }
 
 struct FilterStep {
@@ -126,8 +124,6 @@ kernel void blur(constant FilterStep &constants [[buffer(0)]],
     int2 size = int2(output.get_width(), output.get_height());
     float tolerance = surface_tolerance(surface);
     float center_luminance = luminance(center.rgb);
-    float side = center.w < 0.0 ? -1.0 : 1.0;
-    center.w = abs(center.w);
     float deviation = 2.0 * sqrt(center.w) + 1e-3;
 
     const float kernel_weights[2] = {0.375, 0.25};
@@ -143,7 +139,6 @@ kernel void blur(constant FilterStep &constants [[buffer(0)]],
             float distance =
                 abs(planes.at(float2(x, y) * float(spacing), other.t) - own_plane) / tolerance;
             float4 value = input.read(uint2(tap));
-            value.w = abs(value.w);
             float contrast = abs(luminance(value.rgb) - center_luminance) / deviation;
             float weight =
                 kernel_weights[abs(x)] * kernel_weights[abs(y)] * exp(-distance * 0.5 - contrast);
@@ -152,5 +147,5 @@ kernel void blur(constant FilterStep &constants [[buffer(0)]],
             total_squared += weight * weight;
         }
     }
-    output.write(float4(sum.rgb / total, side * sum.w / (total * total)), at);
+    output.write(float4(sum.rgb / total, sum.w / (total * total)), at);
 }

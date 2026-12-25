@@ -1,6 +1,6 @@
 //! The world in GPU memory.
 
-use crate::mesh::MeshStep;
+use crate::{RETIRE_FRAMES, mesh::MeshStep};
 use brick_core::Pod;
 use brick_core::trace::{self, Lane};
 use brick_gpu::{Buffer, Device};
@@ -14,8 +14,6 @@ const CELLS: usize = RING_CELLS.pow(3);
 const WATER_TEXELS: usize = WATER_SIDE * WATER_SIDE;
 /// Room for new versions of rings while the GPU still reads the old ones.
 pub const SPARE_SLOTS: usize = 3;
-/// Frames until the GPU is certainly done with something. At most three are in flight.
-const RETIRE_FRAMES: u32 = 4;
 /// Bytes copied per frame while the game runs. A whole ring at once would make a frame late.
 const COPY_BYTES: usize = 5 << 20;
 /// Layers of cells that get their rectangles per frame.
@@ -257,10 +255,9 @@ impl Rings {
             self.swap();
         }
         self.frame = self.frame.wrapping_add(1);
-        for old in self
-            .retired
-            .extract_if(.., |old| self.frame.wrapping_sub(old.frame) > RETIRE_FRAMES)
-        {
+        for old in self.retired.extract_if(.., |old| {
+            self.frame.wrapping_sub(old.frame) > RETIRE_FRAMES as u32
+        }) {
             self.free_slots.extend(old.slot);
             self.released.extend(old.bricks);
         }

@@ -1,8 +1,12 @@
 //! The direction the eyes see, which follows the camera with a short delay when the setting asks
 //! for one. Movement, and everything that is measured from the camera, still uses the camera.
 
+use brick_core::{Vec3, math::vec3};
 use brick_render::Camera;
 use std::f32::consts::{PI, TAU};
+
+/// Names of directions, clockwise from north.
+pub const COMPASS: [&str; 8] = ["N", "NO", "O", "SO", "S", "SW", "W", "NW"];
 
 /// Where the view points, in radians.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,8 +38,14 @@ impl Look {
 }
 
 /// The turn from one angle to another that is no longer than half a circle.
-fn shortest_turn(angle: f32) -> f32 {
+pub fn shortest_turn(angle: f32) -> f32 {
     (angle + PI).rem_euclid(TAU) - PI
+}
+
+/// The level direction of going so far ahead and to the right, for somebody who looks along `yaw`.
+pub fn walk_direction(yaw: f32, ahead: f32, aside: f32) -> Vec3 {
+    let (sin, cos) = yaw.sin_cos();
+    vec3(sin * ahead + cos * aside, 0.0, sin * aside - cos * ahead).normalized()
 }
 
 #[cfg(test)]

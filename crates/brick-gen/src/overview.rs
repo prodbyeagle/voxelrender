@@ -2,8 +2,8 @@
 //! detail, without building any voxels.
 
 use crate::Biome;
-use crate::noise::hash;
 use crate::terrain::{Grounds, Terrain};
+use brick_core::math::hash;
 use brick_world::{
     BRICK_SIZE, Voxel, main_material,
     materials::{AIR, ICE, WATER},

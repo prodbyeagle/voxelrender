@@ -87,10 +87,6 @@ impl Device {
         unsafe { string_from(msg![self.0.id(), sel::name(); Id]) }
     }
 
-    pub fn supports_raytracing(&self) -> bool {
-        unsafe { msg![self.0.id(), sel::supports_raytracing(); bool] }
-    }
-
     pub fn new_queue(&self) -> Queue {
         unsafe {
             let queue = msg![self.0.id(), sel::new_command_queue(); Id];
@@ -446,10 +442,6 @@ pub struct Buffer {
 }
 
 impl Buffer {
-    pub fn byte_length(&self) -> usize {
-        self.length
-    }
-
     /// Overwrites part of the contents, starting at the `offset`th value. The GPU must not be
     /// using that part.
     pub fn write<T: Pod>(&self, offset: usize, values: &[T]) {
@@ -830,9 +822,9 @@ impl Commands {
         }
     }
 
-    /// Draws one rectangle (a strip of four vertices) per instance over `target`. The vertex
-    /// shader gets `instances` at buffer index 0 and `constants` at 1, the fragment shader
-    /// `texture` at index 0.
+    /// Draws one rectangle (a strip of four vertices) per instance over `target`. Both shaders get
+    /// `instances` at buffer index 0. The vertex shader also gets `constants` at 1, and the fragment
+    /// shader `texture` at index 0.
     pub fn draw<I: Pod, T: Pod>(
         &mut self,
         pipeline: &DrawPipeline,
@@ -1207,10 +1199,10 @@ impl Surface {
         &self.layer
     }
 
-    /// Sets the size in pixels. Returns whether anything changed.
-    pub fn resize(&mut self, width: u32, height: u32, scale: f64) -> bool {
+    /// Sets the size in pixels.
+    pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
         if (width, height) == self.size && scale == self.scale || width == 0 || height == 0 {
-            return false;
+            return;
         }
         (self.size, self.scale) = ((width, height), scale);
         let size = Size {
@@ -1221,7 +1213,6 @@ impl Surface {
             msg![self.layer.id(), sel::set_contents_scale(), scale => f64; ()];
             msg![self.layer.id(), sel::set_drawable_size(), size => Size; ()];
         }
-        true
     }
 
     /// Waits for a free drawable. `None` means Metal timed out and the frame should be skipped.
