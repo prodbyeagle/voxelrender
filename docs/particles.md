@@ -330,18 +330,21 @@ The maps of roofs and "below certain materials" are done, see step 5. Left are s
 
 `particles = name amount, …` in `assets/biomes.cfg`. Where biomes meet, both are there by their share, and the air changes over a few seconds when walking from one to the other.
 
+**Few of them.** The first version had hundreds in every view, which was far too many. They should be there for whoever looks, and not lie over the land like confetti. So every biome has one or two effects, with a tenth of what there was.
+
 | Biome | What |
 |---|---|
 | Meadow, flower field | Pollen and seeds by day, fireflies at night |
-| Forest, jungle | Dust, falling leaves, fireflies |
-| Cherry grove, autumn forest | Petals and leaves, dense under trees, some blown away between them |
-| Swamp | Fireflies, gnats |
+| Forest, jungle | Falling leaves, fireflies |
+| Cherry grove, autumn forest | Petals and leaves, some blown away between the trees |
+| Taiga | Dust, a few fireflies |
+| Swamp | Gnats, fireflies |
 | Magic forest | Glowing dots that rise, glowing leaves |
 | Mushroom land | Spores |
 | Desert, savanna | Sand close to the ground, with the wind |
-| Snow, mountains | Snow |
+| Snow, mountains | Single flakes |
 
-**It costs** 0.15 to 0.3 ms at 2560×1440 and 100 %, and up to 0.38 where something glows, as in mushroom land and the magic forest, because bloom then looks at particles, too. The maps of roofs take 0.05 of that. High above the ground and in caves there is none of it, and it costs nothing.
+**It costs** about 0.14 ms at 2560×1440 and 100 %, and 0.25 where something glows, as in mushroom land and the magic forest, because bloom then looks at particles, too. The maps of roofs take 0.05 of that. High above the ground and in caves there is none of it, and it costs nothing.
 
 **Left:** the grid of light, so that dust glitters where the sun falls through the trees. Powder from ridges.
 
