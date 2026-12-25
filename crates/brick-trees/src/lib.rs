@@ -15,7 +15,9 @@ pub use kind::{DEFAULT_TREES, Form, Kind, Rustle, find, parse_trees};
 pub use model::{AIR, Model, PARTS, Part};
 
 use brick_world::{Scale, Voxel, materials};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
+use std::thread;
 
 /// Models of each kind, from the smallest to the largest.
 pub const SIZES: usize = 8;
@@ -60,6 +62,29 @@ impl Library {
 
     pub fn kinds(&self) -> &[Kind] {
         &self.kinds
+    }
+
+    /// Makes all models of some kinds that are not there yet, on several threads. Left to
+    /// [`Library::model`], threads that need the same one would wait for each other.
+    pub fn grow(&self, kinds: &[usize], threads: usize) {
+        // The largest take longest. Started last, the others would have to wait for them.
+        let models = (0..SIZES)
+            .rev()
+            .flat_map(|size| kinds.iter().map(move |kind| (*kind, size)));
+        let missing: Vec<(usize, usize)> = models
+            .filter(|(kind, size)| self.models[kind * SIZES + size].get().is_none())
+            .collect();
+        let next = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..threads.min(missing.len()) {
+                scope.spawn(|| {
+                    while let Some((kind, size)) = missing.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        self.model(*kind, *size);
+                    }
+                });
+            }
+        });
     }
 
     /// The model of a kind with a size from 0 to [`SIZES`] - 1.

@@ -271,7 +271,14 @@ impl Rings {
     pub fn retire_all(&mut self) -> Vec<u32> {
         self.copy(usize::MAX);
         if let Some(incoming) = &self.incoming {
-            let step = mesh_step(&incoming.update, None, incoming.slot, (0, RING_CELLS));
+            let slot = incoming.slot;
+            // It may have some of its rectangles already.
+            if incoming.layer > 0 {
+                self.fresh.push(slot);
+            }
+            // A ring that was replaced before any frame showed it may have left its slot to this one.
+            self.unmeshed.retain(|step| step.slot as usize != slot);
+            let step = mesh_step(&incoming.update, None, slot, (0, RING_CELLS));
             self.unmeshed.push(step);
             self.swap();
         }

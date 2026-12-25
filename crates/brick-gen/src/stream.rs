@@ -10,6 +10,7 @@ use brick_world::{
 };
 use std::cell;
 use std::cmp::Reverse;
+use std::num::NonZero;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -237,6 +238,7 @@ impl Builder {
         let cell_size = (BRICK_SIZE as i32) << level;
         let old = self.rings[level].take();
         let terrain = &self.terrain;
+        terrain.grow_trees(level, self.threads);
 
         let first = origin.map(|o| o / cell_size);
         let grounds = Grounds::new(terrain, level, [first[0], first[2]], CELLS);
@@ -508,10 +510,15 @@ fn work(
     updates: &Sender<Option<RingUpdate>>,
     slots: &Receiver<Vec<u32>>,
 ) {
-    // Leave two cores to the renderer and the system.
-    let threads = thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).max(1));
-    let mut builder = Builder::new(terrain, threads);
+    let cores = thread::available_parallelism().map_or(1, NonZero::get);
+    let mut builder = Builder::new(terrain, cores);
     for focus in requests {
+        // Leave two cores to the renderer and the system, unless there is nothing to see yet.
+        builder.threads = if focus.at_once {
+            cores
+        } else {
+            cores.saturating_sub(2).max(1)
+        };
         slots.try_iter().for_each(|slots| builder.release(slots));
         if updates.send(builder.advance(focus)).is_err() {
             break;
