@@ -3,10 +3,11 @@
 use brick_core::{Config, Mood, Pod, Vec3, math::vec3};
 use brick_gen::{Builder, Focus, Terrain, WorldSettings};
 use brick_gpu::{Device, Math, Queue, Texture};
+use brick_particles::{AIR_BOXES, AIR_COUNT, Air, Drift, Effect};
 use brick_render::{Camera, Holes, Lighting, Renderer, RingView, Rings, compile_embedded};
 use brick_sys::AutoreleasePool;
 use brick_world::{BRICK_SIZE, Cell, Hit, RING_CELLS, RING_LEVELS, RingUpdate, World, trace};
-use brick_world::{WATER_SIDE, WaterTexel, cell_index, materials, measure_empty_space};
+use brick_world::{Scale, WATER_SIDE, WaterTexel, cell_index, materials, measure_empty_space};
 use std::{collections::HashMap, sync::Arc};
 
 const RAYS: usize = 20_000;
@@ -998,4 +999,192 @@ fn loading_another_place_in_the_middle_leaves_nothing_behind() {
     assert_eq!(states[0].len(), 5);
     assert!(states[0].iter().all(|state| state.used_room > 0.0));
     assert_eq!(states[0], states[1]);
+}
+
+/// Cubes that are easy to recognize, and fall straight down.
+fn confetti() -> Effect {
+    let text = "[a]\nfall = 0.5 2\nwidth = 5\ncolor = #ff00ff\nglow = 30\nsmooth = 1";
+    Effect::parse("confetti", text).unwrap()
+}
+
+/// Where all particles of an effect with one layer are, relative to the eye, in meters.
+fn places(device: &Device, effect: &Effect, drift: &Drift, eye: [f64; 3]) -> Vec<[f32; 4]> {
+    let pipeline = compile_embedded(device, Math::Fast)
+        .and_then(|library| library.pipeline("probe_air"))
+        .unwrap();
+    let places = device.new_zeroed_buffer(AIR_COUNT * AIR_BOXES * 16);
+    let air = Air::new(&effect.layers[0], drift, eye);
+    let mut commands = device.new_queue().new_commands();
+    commands.dispatch(&pipeline, (AIR_COUNT, AIR_BOXES), &[&places], &[], &air);
+    commands.commit().wait().unwrap();
+    places.read()
+}
+
+/// Particles belong to the world, and never jump: not when the camera moves, not when the wind changes,
+/// and also not far away and after hours.
+#[test]
+fn particles_in_the_air_never_jump() {
+    let _pool = AutoreleasePool::new();
+    let device = Device::system_default().expect("no Metal device");
+    let effect = confetti();
+    let eye = [100_003.7, 12.0, -80_211.3];
+    let step = [0.05, 0.01, -0.08];
+    let moved: [f64; 3] = std::array::from_fn(|a| eye[a] + step[a]);
+    let mut drift = Drift::default();
+    drift.advance(20_000.0, [3.0, 1.0]);
+    let before = places(&device, &effect, &drift, eye);
+    let walked = places(&device, &effect, &drift, moved);
+    drift.advance(1.0 / 60.0, [30.0, 10.0]);
+    let later = places(&device, &effect, &drift, eye);
+    for i in 0..before.len() {
+        // What leaves its box on one side comes back on the other.
+        let side = 19.2 * (1 << (i / AIR_COUNT)) as f32;
+        let change = |after: &[[f32; 4]], a: usize| {
+            let change = after[i][a] - before[i][a];
+            change - (change / side).round() * side
+        };
+        // Numbers are exact to about the size of a box in 2²³.
+        let exact = 0.0004 * side;
+        for (a, step) in step.into_iter().enumerate() {
+            let error = change(&walked, a) + step as f32;
+            assert!(error.abs() < exact, "{i} was dragged along by {error} m");
+        }
+        let [x, y, z] = [0, 1, 2].map(|a| change(&later, a));
+        assert!(
+            (x - 0.5).abs() < exact && (z - 1.0 / 6.0).abs() < exact,
+            "{x} {z}"
+        );
+        let fastest = -2.0 / 60.0 - exact..-0.5 / 60.0 + exact;
+        assert!(fastest.contains(&y), "{i} fell by {y} m");
+    }
+}
+
+/// Every particle covers the pixel that it is in, unless something is in front of it.
+#[test]
+fn particles_show_where_they_are() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    let config = Config {
+        clouds: 0.0,
+        ..native()
+    };
+    let effect = confetti();
+    let camera = scene.camera;
+    let meters = f64::from(Scale::default().meters());
+    let eye = camera.position.map(|voxels| voxels * meters);
+    let places = places(&scene.device, &effect, &Drift::default(), eye);
+
+    let mut renderer = scene.renderer();
+    renderer.set_effects(vec![effect]).unwrap();
+    renderer.set_air(0, 1.0);
+    scene.frame(&mut renderer, &config, Lighting::Simple, &camera);
+    let image = scene.output.read();
+    let is_particle = |i: usize| {
+        let [r, g, b, _] = image[i];
+        r > 200 && b > 200 && g < 150
+    };
+
+    let (width, height) = scene.output.size();
+    let forward = camera.forward();
+    let half = (camera.fov * 0.5).tan();
+    let focus = height as f32 * 0.5 / half;
+    // How far one can see in every pixel along the view, in meters.
+    let mut seen = vec![f32::INFINITY; width * height];
+    for (i, hit) in scene.hits().enumerate() {
+        if let Some(hit) = hit {
+            let aside = (i % width) as f32 + 0.5 - width as f32 * 0.5;
+            let above = (i / width) as f32 + 0.5 - height as f32 * 0.5;
+            let slant = (1.0 + (aside.hypot(above) / focus).powi(2)).sqrt();
+            seen[i] = hit.t * meters as f32 / slant;
+        }
+    }
+    let right = camera.right();
+    let up = right.cross(forward);
+    let (mut shown, mut hidden, mut wrong) = (0, 0, 0);
+    let mut possible = vec![false; width * height];
+    for (i, &[x, y, z, _]) in places.iter().enumerate() {
+        let at = vec3(x, y, z);
+        let depth = at.dot(forward);
+        let spot = [
+            width as f32 * 0.5 + at.dot(right) / depth * focus,
+            height as f32 * 0.5 - at.dot(up) / depth * focus,
+        ];
+        let is_in_view =
+            spot[0] >= 0.0 && spot[1] >= 0.0 && spot[0] < width as f32 && spot[1] < height as f32;
+        let larger = (1 << (i / AIR_COUNT)) as f32;
+        // The diagonal of the cube, and a pixel for rounding.
+        let reach = 0.0434 * larger / (depth - 0.0434 * larger) * focus + 1.5;
+        if depth < 0.3 || reach < 0.0 {
+            continue;
+        }
+        for y in
+            (spot[1] - reach).max(0.0) as usize..((spot[1] + reach).max(0.0) as usize).min(height)
+        {
+            for x in (spot[0] - reach).max(0.0) as usize
+                ..((spot[0] + reach).max(0.0) as usize).min(width)
+            {
+                possible[x + y * width] |= depth - 0.05 * larger < seen[x + y * width];
+            }
+        }
+        // Further away, some leave their place to those of the next box.
+        let is_certain = i < AIR_COUNT && at.length() < 7.0;
+        if !is_certain || !is_in_view {
+            continue;
+        }
+        let pixel = spot[0] as usize + spot[1] as usize * width;
+        // Plants are not in the way of these rays, so only those far in front of everything count.
+        if depth + 1.0 < seen[pixel] && depth < 3.0 {
+            shown += 1;
+            wrong += usize::from(!is_particle(pixel));
+        } else if depth > seen[pixel] + 0.1 {
+            hidden += 1;
+        }
+    }
+    let lost = (0..width * height)
+        .filter(|&i| is_particle(i) && !possible[i])
+        .count();
+    println!("{shown} shown, {hidden} hidden, {wrong} missing, {lost} pixels where none is");
+    assert!(
+        shown > 100 && hidden > 100,
+        "{shown} and {hidden} test little"
+    );
+    assert!(wrong <= shown / 50, "{wrong} of {shown} do not show");
+    assert_eq!(lost, 0, "pixels show particles that are not there");
+}
+
+/// Without particles, the image is what it would be without the whole system.
+#[test]
+fn no_particles_change_nothing() {
+    let _pool = AutoreleasePool::new();
+    let scene = meadow();
+    // What is known about light depends on which thread was first, so no image with it is ever the same
+    // twice. This is without.
+    let show = |amount: f32, particles: f32, frames: usize| {
+        let config = Config {
+            particles,
+            shadows: 0.0,
+            ..Config::default()
+        };
+        let mut renderer = scene.renderer();
+        renderer.set_effects(vec![confetti()]).unwrap();
+        renderer.set_air(0, amount);
+        for _ in 0..frames {
+            let _pool = AutoreleasePool::new();
+            scene.frame(&mut renderer, &config, Lighting::Simple, &scene.camera);
+        }
+        // A last frame without any shows whether something stayed in the past.
+        renderer.set_air(0, 0.0);
+        scene.frame(&mut renderer, &config, Lighting::Simple, &scene.camera);
+        scene.output.read()
+    };
+    let none = show(0.0, 1.0, 20);
+    let off = show(1.0, 0.0, 20);
+    let changed = none.iter().zip(&off).filter(|(a, b)| a != b).count();
+    // Where two rectangles lie in the same plane, either may win, so up to 200 pixels always differ.
+    println!("{changed} pixels differ");
+    assert!(changed < none.len() / 500, "{changed} pixels changed");
+    // They never get into what the next frame starts with.
+    let after = clearly_different(&none, &show(1.0, 1.0, 20), 8);
+    println!("{after:.3} % of the pixels still show particles");
+    assert!(after < 0.05, "{after} % of the pixels still show particles");
 }

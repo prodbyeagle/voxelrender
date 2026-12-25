@@ -53,7 +53,14 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
     (
         WORLD,
         "Welt",
-        &["voxel_size", "trees", "landmarks", "plants", "biome_size"],
+        &[
+            "voxel_size",
+            "trees",
+            "landmarks",
+            "plants",
+            "biome_size",
+            "stage",
+        ],
     ),
     (
         LAND,
@@ -120,6 +127,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "clouds",
             "haze",
             "fog",
+            "snow",
         ],
     ),
     (SKY, "Licht", &["sun", "sky", "glow", "sun_size"]),
@@ -151,6 +159,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "antialiasing",
             "lod",
             "view",
+            "particles",
             "lod_off",
             "vsync",
             "max_fps",

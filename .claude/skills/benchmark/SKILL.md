@@ -20,6 +20,7 @@ The working tree is compared with a commit, taking turns. Numbers from separate 
 |---|---|
 | Not committed yet | `cargo run --release -p brick-bench` |
 | Committed on a branch | `cargo run --release -p brick-bench -- --base origin/main` |
+| What a setting costs, such as particles | `cargo run --release -p brick-bench -- --against particles=0 --view snow` |
 | One view | add `--view "sprint in the forest"` |
 | Rings or their rectangles | also `cargo run --release -p brick-bench -- --flights` |
 | World generation (CPU) | `cargo run --release -p brick-bench -- --generation` |

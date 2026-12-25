@@ -242,13 +242,12 @@ static float3 read_image(texture2d<float, access::sample> image, float2 uv, bool
     return is_toned ? tone_up(color) : color;
 }
 
-kernel void finish(constant Finish &constants [[buffer(0)]],
-                   texture2d<float, access::sample> image [[texture(0)]],
-                   texture2d<float, access::write> screen [[texture(1)]],
-                   texture2d<float, access::sample> bloom [[texture(2)]],
-                   uint2 at [[thread_position_in_grid]]) {
+// What the screen shows. `in_front` covers the image where its w is 1.
+static float3 finished(constant Finish &constants, texture2d<float, access::sample> image,
+                       texture2d<float, access::sample> bloom, uint2 size, uint2 at,
+                       float4 in_front) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-    float2 uv = (float2(at) + 0.5) / float2(screen.get_width(), screen.get_height());
+    float2 uv = (float2(at) + 0.5) / float2(size);
     float2 off_center = uv - 0.5;
     bool is_toned = constants.grade.z > 0.0;
     float3 color = read_image(image, uv, is_toned);
@@ -257,6 +256,7 @@ kernel void finish(constant Finish &constants [[buffer(0)]],
         color.r = read_image(image, uv + shift, is_toned).r;
         color.b = read_image(image, uv - shift, is_toned).b;
     }
+    if (in_front.w > 0.0) color = in_front.rgb;
     if (constants.effects.x > 0.0) {
         color = mix(color, bloom.sample(smooth, uv).rgb, constants.effects.x);
     }
@@ -271,11 +271,43 @@ kernel void finish(constant Finish &constants [[buffer(0)]],
     color += (random(seed) - 0.5) / 255.0;
     if (constants.effects.z > 0.0) {
         // Grains are as big on any screen, and at least a pixel.
-        uint size = max(screen.get_height() / 900, 1u);
-        uint grain = at.x / size + at.y / size * 8192u;
+        uint width = max(size.y / 900, 1u);
+        uint grain = at.x / width + at.y / width * 8192u;
         uint moving = grain ^ as_type<uint>(constants.effects.w) * 0x9E3779B9u;
         pcg(moving);
         color += (random(moving) - 0.5) * constants.effects.z * 0.3;
     }
-    screen.write(float4(color, 1.0), at);
+    return color;
+}
+
+kernel void finish(constant Finish &constants [[buffer(0)]],
+                   texture2d<float, access::sample> image [[texture(0)]],
+                   texture2d<float, access::write> screen [[texture(1)]],
+                   texture2d<float, access::sample> bloom [[texture(2)]],
+                   uint2 at [[thread_position_in_grid]]) {
+    uint2 size = uint2(screen.get_width(), screen.get_height());
+    screen.write(float4(finished(constants, image, bloom, size, at, 0.0), 1.0), at);
+}
+
+struct ParticleFinish {
+    Frame frame;
+    Finish finish;
+};
+
+// The same with particles in front of the image. Empties `dots` for the next frame.
+kernel void finish_particles(device uint *dots [[buffer(0)]],
+                             const device Paint *colors [[buffer(1)]],
+                             constant ParticleFinish &constants [[buffer(2)]],
+                             texture2d<float, access::sample> image [[texture(0)]],
+                             texture2d<float, access::write> screen [[texture(1)]],
+                             texture2d<float, access::sample> bloom [[texture(2)]],
+                             texture2d<float, access::read> depths [[texture(3)]],
+                             uint2 at [[thread_position_in_grid]]) {
+    uint2 size = uint2(screen.get_width(), screen.get_height());
+    uint i = at.x + at.y * size.x;
+    uint packed = dots[i];
+    if (packed != 0) dots[i] = 0;
+    float2 uv = (float2(at) + 0.5) / float2(size);
+    float4 particle = particle_at(constants.frame, colors, packed, depths, uv);
+    screen.write(float4(finished(constants.finish, image, bloom, size, at, particle), 1.0), at);
 }

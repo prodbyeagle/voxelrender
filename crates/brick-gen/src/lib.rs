@@ -7,6 +7,7 @@ mod noise;
 mod overview;
 #[cfg(test)]
 mod preview;
+pub mod stage;
 mod stream;
 mod terrain;
 mod trees;

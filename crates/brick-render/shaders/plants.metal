@@ -54,12 +54,16 @@ static uint2 plant_voxel(const device uint *plants, const device uint *header, u
                  uint(min(float(voxel >> 8) * side, 255.0)));
 }
 
+// Gusts roll over the land. `at` is a place in squares of it, and `wind` that of `World`.
+static float gust_at(float2 at, float4 wind) {
+    return 0.5 + 0.5 * sin(wind.w * 1.3 - dot(at, wind.xy) * 0.16 + at.y * 0.03);
+}
+
 // How the wind bends plants at a place. 1 is as far as they go.
 static float2 wind_at(int2 square, uint look, float4 wind) {
-    float2 at = float2(square & 4095);
     float time = wind.w;
-    // Gusts roll over the land. In between, every plant trembles on its own.
-    float gust = 0.5 + 0.5 * sin(time * 1.3 - dot(at, wind.xy) * 0.16 + at.y * 0.03);
+    float gust = gust_at(float2(square & 4095), wind);
+    // In between, every plant trembles on its own.
     float own = float(look >> 24) * 0.0245;
     float tremble = sin(time * (2.6 + own * 0.1) + own) * 0.22;
     float2 aside = look & 4 ? float2(1.0, 0.6) : float2(0.6, -1.0);

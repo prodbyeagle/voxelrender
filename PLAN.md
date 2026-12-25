@@ -64,10 +64,11 @@ A world worth exploring on foot: varied landscapes with their own light and mood
 
 ## Next steps
 
-In this order. Two larger plans have files of their own, both for issue #23:
+In this order. Three larger plans have files of their own, the first two for issue #23:
 
 - [`docs/world.md`](docs/world.md): how the rings work, why there were holes at speed, and how the land far away gets better.
 - [`docs/vegetation.md`](docs/vegetation.md): dense, natural forests from tree models. Trees, bushes and where they grow are built. Wind in trees is left.
+- [`docs/particles.md`](docs/particles.md): an open system for everything small that moves, from rain to a burning sword, with an editor. Built so far: snow, everything that starts at a source, like fire or an explosion, and a testing ground. The editor is next.
 
 ### 0. Small tools: done
 
@@ -146,7 +147,7 @@ In this order:
 2. **Fog on the ground: done.** Thick at night and in some biomes, almost gone at noon. `fog` in `assets/biomes.cfg`, and a slider.
 3. **Plants: done,** but they cost more than planned. See below.
 4. **Water: done.** Waves that the wind makes, a color for every biome, and a bed one can see. See below.
-5. **Weather:** rain, snow, thunderstorms.
+5. **Weather:** rain, snow, thunderstorms. What falls are the particles of [`docs/particles.md`](docs/particles.md), which come first.
 6. **Wind** moves clouds and plants. Leaves of trees and rain are left.
 
 #### Water
@@ -244,6 +245,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 | `brick-gpu` | Safe wrapper around Metal and MetalFX |
 | `brick-world` | Voxels, bricks, rings, CPU ray tracer for tests |
 | `brick-plants` | Models of all plants, and how they are placed |
+| `brick-particles` | Effects made of small cubes, and how they move |
 | `brick-trees` | Grows the models of all trees and bushes, at every level of detail |
 | `brick-gen` | Terrain, biomes, which tree stands where, and loading it all around the viewer |
 | `brick-render` | Ray tracing, light, sky, final image |

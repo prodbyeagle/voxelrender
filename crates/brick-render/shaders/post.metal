@@ -1,12 +1,8 @@
 // Effects on the whole image: bloom, motion blur, beacons, smoothing edges, and sharpening.
 
 // Makes the image smaller for bloom. Each tap averages four pixels of the source.
-kernel void bloom_down(constant float &is_toned [[buffer(0)]],
-                       texture2d<float, access::sample> source [[texture(0)]],
-                       texture2d<float, access::write> output [[texture(1)]],
-                       uint2 at [[thread_position_in_grid]]) {
+static float3 smaller(texture2d<float, access::sample> source, float2 uv, float is_toned) {
     constexpr sampler smooth(filter::linear, address::clamp_to_edge);
-    float2 uv = (float2(at) + 0.5) / float2(output.get_width(), output.get_height());
     float2 step = 1.0 / float2(source.get_width(), source.get_height());
     float3 sum = 0.0;
     for (int i = 0; i < 4; i++) {
@@ -14,8 +10,44 @@ kernel void bloom_down(constant float &is_toned [[buffer(0)]],
         float3 color = max(source.sample(smooth, uv + offset * step).rgb, 0.0);
         sum += is_toned > 0.0 ? tone_up(color) : color;
     }
-    // A single extremely bright pixel would make everything around it flicker.
-    output.write(float4(min(sum / 4.0, 30.0), 1.0), at);
+    return sum / 4.0;
+}
+
+// A single extremely bright pixel would make everything around it flicker.
+constant float MOST_BLOOM = 30.0;
+
+kernel void bloom_down(constant float &is_toned [[buffer(0)]],
+                       texture2d<float, access::sample> source [[texture(0)]],
+                       texture2d<float, access::write> output [[texture(1)]],
+                       uint2 at [[thread_position_in_grid]]) {
+    float2 uv = (float2(at) + 0.5) / float2(output.get_width(), output.get_height());
+    output.write(float4(min(smaller(source, uv, is_toned), MOST_BLOOM), 1.0), at);
+}
+
+struct ParticleBloom {
+    Frame frame;
+    uint2 screen;
+    float is_toned;
+};
+
+// The same for the first time that the image gets smaller, with particles in front of it.
+kernel void bloom_particles(const device uint *dots [[buffer(0)]],
+                            const device Paint *colors [[buffer(1)]],
+                            constant ParticleBloom &step [[buffer(2)]],
+                            texture2d<float, access::sample> source [[texture(0)]],
+                            texture2d<float, access::write> output [[texture(1)]],
+                            texture2d<float, access::read> depths [[texture(2)]],
+                            uint2 at [[thread_position_in_grid]]) {
+    float2 uv = (float2(at) + 0.5) / float2(output.get_width(), output.get_height());
+    float4 sum = 0.0;
+    for (uint i = 0; i < 16; i++) {
+        uint2 pixel = min(at * 4 + uint2(i & 3, i >> 2), step.screen - 1);
+        uint packed = dots[pixel.x + pixel.y * step.screen.x];
+        sum += particle_at(step.frame, colors, packed, depths,
+                           (float2(pixel) + 0.5) / float2(step.screen));
+    }
+    float3 color = smaller(source, uv, step.is_toned) * (1.0 - sum.w / 16.0) + sum.rgb / 16.0;
+    output.write(float4(min(color, MOST_BLOOM), 1.0), at);
 }
 
 // Adds the next smaller level to this one. Light reaches far, but most of it stays close.

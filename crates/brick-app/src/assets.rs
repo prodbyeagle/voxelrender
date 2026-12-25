@@ -1,10 +1,12 @@
 //! Files that can be changed while the game runs: the colors of materials, the biomes, the trees,
-//! and presets.
+//! particles, and presets.
 
+use crate::effects;
 use crate::icons;
 use crate::presets::{self, Preset};
 use brick_core::{error, info};
 use brick_gen::{Biome, DEFAULT_BIOMES, parse_biomes};
+use brick_particles::Effect;
 use brick_trees::{DEFAULT_TREES, Kind, parse_trees};
 use brick_world::{DEFAULT_MATERIALS, Material, parse_materials};
 use std::fs;
@@ -20,6 +22,8 @@ pub struct Assets {
     /// What `biomes.cfg` can choose from.
     kinds: Vec<Kind>,
     presets: File,
+    /// In the order of [`effects::FILES`].
+    effects: Vec<(File, Effect)>,
     next_poll: Instant,
 }
 
@@ -32,6 +36,7 @@ pub struct Changes {
     pub materials: Option<Vec<Material>>,
     pub nature: Option<Nature>,
     pub presets: Option<Vec<Preset>>,
+    pub effects: Option<Vec<Effect>>,
 }
 
 struct File {
@@ -92,12 +97,18 @@ fn read_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
 impl Assets {
     /// Reads all files. Those that are missing or have mistakes are replaced by the included ones.
     pub fn load() -> (Self, Vec<Material>, Nature) {
+        let load_effect = |&(name, text): &(&str, &'static str)| {
+            let mut file = File::new(&format!("particles/{name}.cfg"), text);
+            let effect = file.load(|text| Effect::parse(name, text));
+            (file, effect)
+        };
         let mut assets = Self {
             materials: File::new("materials.cfg", DEFAULT_MATERIALS),
             biomes: File::new("biomes.cfg", DEFAULT_BIOMES),
             trees: File::new("trees.cfg", DEFAULT_TREES),
             kinds: Vec::new(),
             presets: File::new("presets.cfg", presets::INCLUDED),
+            effects: effects::FILES.iter().map(load_effect).collect(),
             next_poll: Instant::now(),
         };
         let materials = assets.materials.load(parse_materials);
@@ -117,6 +128,13 @@ impl Assets {
         self.presets.load(presets::parse)
     }
 
+    pub fn effects(&self) -> Vec<Effect> {
+        self.effects
+            .iter()
+            .map(|(_, effect)| effect.clone())
+            .collect()
+    }
+
     /// Looks for changes, but not more often than needed.
     pub fn poll(&mut self) -> Changes {
         let now = Instant::now();
@@ -130,16 +148,27 @@ impl Assets {
             self.biomes.seen = None;
         }
         let biomes = self.biomes.poll(|text| read_biomes(text, &self.kinds));
+        let mut effects_changed = false;
+        for (file, effect) in &mut self.effects {
+            if let Some(changed) = file.poll(|text| Effect::parse(&effect.name, text)) {
+                *effect = changed;
+                effects_changed = true;
+            }
+        }
         let changes = Changes {
             materials: self.materials.poll(parse_materials),
             nature: biomes.map(|biomes| (biomes, self.kinds.clone())),
             presets: self.presets.poll(presets::parse),
+            effects: effects_changed.then(|| self.effects()),
         };
         if changes.materials.is_some() {
             info!("materials reloaded");
         }
         if changes.nature.is_some() {
             info!("biomes and trees reloaded");
+        }
+        if changes.effects.is_some() {
+            info!("particles reloaded");
         }
         changes
     }

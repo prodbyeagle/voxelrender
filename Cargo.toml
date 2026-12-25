@@ -15,6 +15,7 @@ brick-core = { path = "crates/brick-core" }
 brick-gen = { path = "crates/brick-gen" }
 brick-gpu = { path = "crates/brick-gpu" }
 brick-map = { path = "crates/brick-map" }
+brick-particles = { path = "crates/brick-particles" }
 brick-plants = { path = "crates/brick-plants" }
 brick-render = { path = "crates/brick-render" }
 brick-trees = { path = "crates/brick-trees" }
