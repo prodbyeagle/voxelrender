@@ -34,7 +34,19 @@ Each crate has a version `YY.M.N`: year, month, and a running number, for exampl
 - Apple silicon and macOS only.
 - Keep `unsafe` at the FFI boundary in `brick-sys` and `brick-gpu`. Document why a block is safe to call.
 - Do not leave `dbg!`, `todo!`, or `unimplemented!` in the tree.
-- Commit messages are English, like the existing history: a short subject, then a few sentences on what changed and why.
+- Commit messages are English [Conventional Commits](https://www.conventionalcommits.org): `type(scope): subject`, such as `fix(gen): keep lakes without mountains`. Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`. The scope is a crate without `brick-`, and optional. One short line, no body: details go into the pull request description. Pull request titles follow the same form.
+
+## Skills
+
+Skills live in `.claude/skills/`. Use them without being asked, when their case comes up. Agents that
+cannot load skills read the `SKILL.md` instead.
+
+| When | Skill |
+|---|---|
+| A change touches what is on screen: `brick-ui`, screens, menus, HUD, map, icons, text | `ui-check`, before saying the change is done |
+| A change touches rendering, shaders, rings or world generation | `benchmark`, before committing |
+| Committing, pushing or opening a pull request | `ship` |
+| The user asks for an audit or a cleanup of the codebase | `slop-audit` |
 
 ## Layout
 
