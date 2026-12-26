@@ -66,6 +66,15 @@ impl Effect {
         })
     }
 
+    /// Writes it as [`Effect::parse`] reads it.
+    pub fn write(&self) -> String {
+        let layers = self.layers.iter().map(|layer| {
+            let then = layer.then.map(|then| self.layers[then].name.as_str());
+            layer.write(then)
+        });
+        layers.collect::<Vec<_>>().join("\n")
+    }
+
     /// Whether all of it fills the air, and nothing starts at a source.
     pub fn is_air(&self) -> bool {
         self.layers.iter().all(Layer::is_air)
@@ -181,6 +190,8 @@ mod tests {
         assert_eq!((layers[2].then, layers[3].then), (3, 255));
         let lava = world[usize::from(materials::LAVA)];
         assert_eq!(colors[pure + 1].albedo, [1.0, 0.0, 0.0]);
+        let written = Effect::parse("test", &effects[0].write()).unwrap();
+        assert_eq!(written, effects[0]);
         let glow = [0, 1, 2].map(|i| colors[pure + i].emission);
         assert_eq!(glow, [3.0, 1.5, lava.emission]);
         assert_eq!(colors[usize::from(materials::LAVA)].albedo, lava.albedo);

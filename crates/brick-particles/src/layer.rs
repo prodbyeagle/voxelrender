@@ -1,8 +1,9 @@
 //! What a layer of an effect is made of.
 
 use brick_core::config::{SWITCH, assign};
-use brick_core::{Pod, mood::parse_color, settings};
-use brick_world::{Voxel, find_material};
+use brick_core::mood::{parse_color, write_color};
+use brick_core::{Pod, settings};
+use brick_world::{Voxel, find_material, materials};
 use std::fmt::Write;
 
 settings! {
@@ -21,12 +22,12 @@ settings! {
     reach = 0.0, "Ausdehnung", 0.0..8.0 / 0.05, Meters;
     /// In the air: share of the particles there is room for.
     amount = 1.0, "Menge", 0.0..1.0 / 0.05, Percent;
-    per_second = 0.0, "Je Sekunde", 0.0..200_000.0 / 1.0, None;
+    per_second = 0.0, "Je Sekunde", 0.0..200_000.0 / 1.0, Count;
     /// For every meter that the source moves.
-    per_meter = 0.0, "Je Meter", 0.0..5000.0 / 1.0, None;
-    at_once = 0.0, "Auf einmal", 0.0..200_000.0 / 1.0, None;
-    life = 1.0, "Leben", 0.05..20.0 / 0.05, Seconds;
-    life_to = 1.0, "Leben bis", 0.05..20.0 / 0.05, Seconds;
+    per_meter = 0.0, "Je Meter", 0.0..5000.0 / 1.0, Count;
+    at_once = 0.0, "Auf einmal", 0.0..200_000.0 / 1.0, Count;
+    life = 1.0, "Leben", 0.05..20.0 / 0.01, Seconds;
+    life_to = 1.0, "Leben bis", 0.05..20.0 / 0.01, Seconds;
     width = 2.5, "Breite", 0.25..20.0 / 0.25, Centimeters;
     width_to = 2.5, "Breite bis", 0.25..20.0 / 0.25, Centimeters;
     /// How many times as tall as wide.
@@ -54,11 +55,11 @@ settings! {
     /// How much of the source's own speed they have.
     take_along = 0.0, "Mitnehmen", 0.0..1.0 / 0.05, Percent;
     /// Per second. Below 0, they rise.
-    gravity = 0.0, "Schwerkraft", -30.0..30.0 / 0.5, MetersPerSecond;
+    gravity = 0.0, "Schwerkraft", -30.0..30.0 / 0.1, MetersPerSecond;
     /// How quickly the air slows them down.
     drag = 0.0, "Luftwiderstand", 0.0..20.0 / 0.1, None;
     /// Per second.
-    swirl = 0.0, "Wirbel", 0.0..40.0 / 0.5, MetersPerSecond;
+    swirl = 0.0, "Wirbel", 0.0..40.0 / 0.1, MetersPerSecond;
     /// See [`WORDS`].
     on_contact = 0.0, "Bei Kontakt", 0.0..3.0 / 1.0, None, &["Durch", "Weg", "Prallt", "Liegt"];
     bounce = 0.4, "Sprungkraft", 0.0..1.0 / 0.05, Percent;
@@ -114,6 +115,15 @@ pub enum Color {
     Own([f32; 3]),
 }
 
+impl Color {
+    fn write(self) -> String {
+        match self {
+            Self::Material(voxel) => materials::NAMES[usize::from(voxel)].to_lowercase(),
+            Self::Own(color) => write_color(color),
+        }
+    }
+}
+
 /// How many steps of a life the shader knows.
 pub(crate) const STEPS: usize = 8;
 
@@ -122,7 +132,7 @@ pub(crate) const STEPS: usize = 8;
 pub struct Curve(pub [f32; STEPS]);
 
 impl Curve {
-    const FLAT: Self = Self([1.0; STEPS]);
+    pub const FLAT: Self = Self([1.0; STEPS]);
 
     /// Reads up to [`STEPS`] numbers. Fewer of them last longer.
     fn parse(key: &str, text: &str) -> Result<Self, String> {
@@ -140,6 +150,22 @@ impl Curve {
         Ok(Self(std::array::from_fn(|i| {
             numbers[i * numbers.len() / STEPS]
         })))
+    }
+
+    /// As few numbers as say the same.
+    fn write(&self) -> String {
+        let shorter = |count: usize| -> Vec<f32> {
+            (0..count)
+                .map(|i| self.0[(i * STEPS).div_ceil(count)])
+                .collect()
+        };
+        let is_same = |numbers: &Vec<f32>| {
+            (0..STEPS).all(|i| numbers[i * numbers.len() / STEPS] == self.0[i])
+        };
+        let numbers = (1..=STEPS).map(shorter).find(is_same);
+        let numbers = numbers.unwrap_or_else(|| self.0.to_vec());
+        let words: Vec<_> = numbers.iter().map(f32::to_string).collect();
+        words.join(" ")
     }
 
     /// The value at a share of the life.
@@ -166,7 +192,7 @@ pub struct Layer {
 }
 
 impl Layer {
-    pub(crate) fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         Self {
             name: name.into(),
             numbers: Numbers::default(),
@@ -190,6 +216,49 @@ impl Layer {
             0.0
         };
         self.numbers.glow * self.shine.at(share)
+    }
+
+    /// Writes everything that is not as usual, as [`crate::Effect::parse`] reads it. `then` is the
+    /// name of the layer that comes after it.
+    pub(crate) fn write(&self, then: Option<&str>) -> String {
+        let mut text = format!("[{}]\n", self.name);
+        let usual = Numbers::default();
+        for number in NUMBERS {
+            let key = number.key;
+            let value = number.get(&self.numbers);
+            if key.ends_with("_to") {
+                continue;
+            }
+            let partner = NUMBERS
+                .iter()
+                .find(|other| other.key.strip_suffix("_to") == Some(key));
+            let high = partner.map_or(value, |partner| partner.get(&self.numbers));
+            let is_usual = value == number.get(&usual)
+                && partner.is_none_or(|partner| high == partner.get(&usual));
+            if is_usual {
+                continue;
+            }
+            let words = WORDS.iter().find(|(known, _)| *known == key);
+            let _ = match words {
+                Some((_, words)) => writeln!(text, "{key} = {}", words[value as usize]),
+                None if high != value => writeln!(text, "{key} = {value} {high}"),
+                None => writeln!(text, "{key} = {value}"),
+            };
+        }
+        for (key, curve) in [("size", self.size), ("shine", self.shine)] {
+            if curve != Curve::FLAT {
+                let _ = writeln!(text, "{key} = {}", curve.write());
+            }
+        }
+        if !self.colors.is_empty() {
+            let key = if self.fades { "fade" } else { "color" };
+            let colors: Vec<_> = self.colors.iter().map(|color| color.write()).collect();
+            let _ = writeln!(text, "{key} = {}", colors.join(" "));
+        }
+        if let Some(then) = then {
+            let _ = writeln!(text, "then = {then}");
+        }
+        text
     }
 
     pub(crate) fn set(&mut self, key: &str, value: &str) -> Result<(), String> {
@@ -265,6 +334,13 @@ mod tests {
             assert_eq!(NumbersView::from(&layer.numbers).0[i], value);
             let place = text.lines().nth(i + 1).unwrap();
             assert_eq!(place.trim(), format!("float {};", number.key));
+            // And back into a file.
+            let mut read = Layer::new("a");
+            for line in layer.write(None).lines().skip(1) {
+                let (key, value) = line.split_once(" = ").unwrap();
+                read.set(key, value).unwrap();
+            }
+            assert_eq!(read, layer, "{}", number.key);
         }
     }
 
@@ -285,6 +361,16 @@ mod tests {
             (curve.at(0.0), curve.at(0.49), curve.at(1.0)),
             (1.0, 1.0, 0.5)
         );
+        assert_eq!(curve.write(), "1 0.5");
+        for text in [
+            "1",
+            "1 0.5 0",
+            "0.5 1 1 0.5",
+            "1 0.9 0.8 0.7 0.6 0.5 0.4 0.3",
+        ] {
+            let curve = Curve::parse("size", text).unwrap();
+            assert_eq!(Curve::parse("size", &curve.write()), Ok(curve), "{text}");
+        }
         assert!(Curve::parse("size", "").is_err());
         assert!(Curve::parse("size", "1 1 1 1 1 1 1 1 1").is_err());
         assert!(Curve::parse("size", "-1").is_err());

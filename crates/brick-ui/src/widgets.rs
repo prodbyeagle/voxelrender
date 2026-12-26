@@ -43,6 +43,43 @@ pub struct Slider<'a> {
     pub step: f32,
     /// A right click goes back to this.
     pub default: f32,
+    /// 1 for values that lie evenly on the slider. Above, small ones have more room, for ranges that go
+    /// from one to many thousands. Those are rounded to two digits.
+    pub bend: f32,
+}
+
+impl Slider<'_> {
+    /// Where a value is, from 0 to 1.
+    fn share(&self, value: f32) -> f32 {
+        let (min, max) = self.range;
+        ((value - min) / (max - min))
+            .clamp(0.0, 1.0)
+            .powf(1.0 / self.bend)
+    }
+
+    fn value(&self, share: f32) -> f32 {
+        let (min, max) = self.range;
+        min + (max - min) * share.clamp(0.0, 1.0).powf(self.bend)
+    }
+
+    /// How far apart values are around one of them.
+    fn step_at(&self, value: f32) -> f32 {
+        if self.bend == 1.0 || value <= 0.0 {
+            return self.step;
+        }
+        let digits = value.log10().floor() - 1.0;
+        10.0_f32.powf(digits).max(self.step)
+    }
+}
+
+/// How far a panel is scrolled.
+#[derive(Clone, Copy, Default)]
+struct Scroll {
+    now: f32,
+    /// Where it is headed. The view follows smoothly.
+    goal: f32,
+    /// Height of everything in the panel, as of the last frame.
+    content: f32,
 }
 
 /// Something that grows on turf.
@@ -129,11 +166,9 @@ pub struct Ui {
     row: Rect,
     /// Where controls can be clicked.
     view: Rect,
-    scroll: f32,
-    /// Where scrolling is headed. The view follows smoothly.
-    scroll_goal: f32,
-    /// Height of everything in the panel, as of the last frame.
-    content_height: f32,
+    /// Of every panel, in the order in which they are shown, and which of them comes next.
+    scrolls: Vec<Scroll>,
+    panel: usize,
     /// From the middle of a slider's handle to where the mouse grabbed it.
     grab: f32,
     feedback: Option<Feedback>,
@@ -158,9 +193,8 @@ impl Ui {
             motion: Vec::new(),
             row: Rect::default(),
             view: Rect::default(),
-            scroll: 0.0,
-            scroll_goal: 0.0,
-            content_height: 0.0,
+            scrolls: Vec::new(),
+            panel: 0,
             grab: 0.0,
             feedback: None,
             tip: None,
@@ -184,6 +218,7 @@ impl Ui {
         self.last = std::mem::replace(&mut self.input, input);
         self.seconds = seconds;
         self.tip = None;
+        self.panel = 0;
         if let Some(goal) = self.goal.filter(|goal| *goal != self.theme.materials) {
             let share = 1.0 - (-seconds * CHANGE_SPEED).exp();
             self.theme = Theme::new(self.theme.materials.towards(&goal, share));
@@ -208,6 +243,11 @@ impl Ui {
         self.motion.clear();
     }
 
+    /// Whether the main mouse button is held.
+    pub fn is_pressed(&self) -> bool {
+        self.input.pressed
+    }
+
     /// What the user did since the last call.
     pub fn take_feedback(&mut self) -> Option<Feedback> {
         self.feedback.take()
@@ -218,8 +258,7 @@ impl Ui {
         self.painter.render(commands, target);
     }
 
-    /// A panel with a title. Its contents scroll if they do not fit. Only one per frame may hold
-    /// controls.
+    /// A panel with a title. Its contents scroll if they do not fit.
     pub fn panel(&mut self, title: &str, hint: &str, area: Rect, contents: impl FnOnce(&mut Self)) {
         self.panel_with_foot(title, hint, area, contents, 0.0, |_| {});
     }
@@ -261,25 +300,32 @@ impl Ui {
             area.width,
             area.height - theme::TITLE - below,
         );
+        let panel = self.panel;
+        self.panel += 1;
+        if self.scrolls.len() <= panel {
+            self.scrolls.resize(panel + 1, Scroll::default());
+        }
+        let scroll = &mut self.scrolls[panel];
         if self.view.contains(self.input.cursor) {
-            self.scroll_goal -= self.input.scroll;
+            scroll.goal -= self.input.scroll;
         }
         // Limit it before drawing, or the panel would jump back at its ends.
-        let hidden = (self.content_height - self.view.height).max(0.0);
-        self.scroll_goal = self.scroll_goal.clamp(0.0, hidden);
-        self.scroll += (self.scroll_goal - self.scroll) * (1.0 - (-self.seconds * 22.0).exp());
-        self.scroll = self.scroll.clamp(0.0, hidden);
-        self.row = Rect::new(left, self.view.y - self.scroll, right - left, theme::ROW);
+        let hidden = (scroll.content - self.view.height).max(0.0);
+        scroll.goal = scroll.goal.clamp(0.0, hidden);
+        scroll.now += (scroll.goal - scroll.now) * (1.0 - (-self.seconds * 22.0).exp());
+        scroll.now = scroll.now.clamp(0.0, hidden);
+        let scrolled = scroll.now;
+        self.row = Rect::new(left, self.view.y - scrolled, right - left, theme::ROW);
         let start = self.row.y;
         self.painter.set_clip(Some(self.view));
         contents(self);
         self.painter.set_clip(None);
 
-        self.content_height = self.row.y - start;
-        let height = self.content_height;
+        let height = self.row.y - start;
+        self.scrolls[panel].content = height;
         if hidden > 0.0 {
             let share = self.view.height / height;
-            let y = self.view.y + self.view.height * self.scroll / height;
+            let y = self.view.y + self.view.height * scrolled / height;
             let bar = Rect::new(
                 area.x + area.width - 10.5,
                 y,
@@ -502,7 +548,7 @@ impl Ui {
         let step = room.clamp(30.0, 57.0);
         let high = step * 0.84;
         self.view = area;
-        (self.scroll, self.scroll_goal) = (0.0, 0.0);
+        self.scrolls.clear();
         self.row = area;
         let middle = area.x + area.width * 0.5;
         let post = Rect::new(middle - POST * 0.5, area.y, POST, ground - area.y);
@@ -745,7 +791,9 @@ impl Ui {
             // Scroll just far enough to show it.
             let above = self.view.y - row.y;
             let below = row.y + row.height - self.view.y - self.view.height;
-            self.scroll_goal = self.scroll + below.max(0.0) - above.max(0.0);
+            if let Some(scroll) = self.scrolls.get_mut(self.panel.saturating_sub(1)) {
+                scroll.goal = scroll.now + below.max(0.0) - above.max(0.0);
+            }
         }
         let held = self.active == Some(id);
         let lit = hovered || held || focused;
@@ -803,34 +851,35 @@ impl Ui {
             GROOVE,
         );
 
-        let center = |value: f32| track.x + track.width * (value - min) / (max - min);
+        let center = |value: f32| track.x + track.width * slider.share(value);
         if response.clicked {
             // Grabbing the handle off its middle must not move it.
-            let gap = self.input.cursor[0] - center(value.clamp(min, max));
+            let gap = self.input.cursor[0] - center(*value);
             self.grab = if gap.abs() < HANDLE.0 { gap } else { 0.0 };
         }
         let mut wanted = None;
         if response.reset {
             wanted = Some(slider.default);
         } else if response.change != 0 {
-            wanted = Some(*value + response.change as f32 * slider.step);
+            wanted = Some(*value + response.change as f32 * slider.step_at(*value));
         } else if response.held && (response.clicked || self.input.cursor != self.last.cursor) {
             let share = (self.input.cursor[0] - self.grab - track.x) / track.width;
             // Clicking on the label only selects the control.
             if share > -0.06 || !response.clicked {
-                wanted = Some(min + (max - min) * share.clamp(0.0, 1.0));
+                wanted = Some(slider.value(share));
             }
         }
         if let Some(wanted) = wanted {
-            let steps = ((wanted - min) / slider.step).round();
-            let before = std::mem::replace(value, (min + steps * slider.step).clamp(min, max));
+            let step = slider.step_at(wanted);
+            let steps = ((wanted - min) / step).round();
+            let before = std::mem::replace(value, (min + steps * step).clamp(min, max));
             if *value != before {
                 self.feedback = Some(Feedback::Moved);
             }
         }
 
         self.label(row, slider.label, track.x - row.x - 2.0 * theme::GAP);
-        let share = ((*value - min) / (max - min)).clamp(0.0, 1.0);
+        let share = slider.share(*value);
         self.painter.rect(track, self.theme.sunk);
         let inside = track.inset(theme::BLOCK);
         let filled = Rect {
@@ -863,6 +912,117 @@ impl Ui {
             ..self.theme.handle
         };
         self.painter.rect(area, fill);
+    }
+
+    /// Bars side by side from 0 up to `most`, which are drawn with the mouse, all in one go. For
+    /// something that changes over time.
+    pub fn bars(&mut self, label: &str, values: &mut [f32], most: f32, default: f32) {
+        const HEIGHT: f32 = 66.0;
+        const STEPS: f32 = 20.0;
+        let response = self.control_of_height(HEIGHT);
+        let row = response.row;
+        self.label(row, label, row.width * 0.42 - 2.0 * theme::GAP);
+        let left = row.x + row.width * 0.42;
+        let hole = Rect::new(
+            left,
+            row.y + 4.0,
+            row.x + row.width - left,
+            row.height - 8.0,
+        );
+        let inside = hole.inset(2.0 * theme::BLOCK);
+        let wide = inside.width / values.len() as f32;
+        let mut wanted = None;
+        if response.reset {
+            values.fill(default);
+            self.feedback = Some(Feedback::Moved);
+        } else if response.held && (response.clicked || self.input.cursor != self.last.cursor) {
+            let [x, y] = self.input.cursor;
+            if x >= hole.x || !response.clicked {
+                // The mouse may be faster than the frames, so everything on its way counts.
+                let bar = |x: f32| {
+                    let bar = ((x - inside.x) / wide).max(0.0) as usize;
+                    bar.min(values.len() - 1)
+                };
+                let from = if response.clicked {
+                    x
+                } else {
+                    self.last.cursor[0]
+                };
+                let (a, b) = (bar(from), bar(x));
+                let share = ((inside.y + inside.height - y) / inside.height).clamp(0.0, 1.0);
+                wanted = Some((a.min(b)..=a.max(b), (share * STEPS).round() / STEPS * most));
+            }
+        }
+        if let Some((bars, value)) = wanted {
+            for bar in &mut values[bars] {
+                if *bar != value {
+                    *bar = value;
+                    self.feedback = Some(Feedback::Moved);
+                }
+            }
+        }
+        self.painter.rect(hole, self.theme.sunk);
+        for (i, value) in values.iter().enumerate() {
+            let height = inside.height * (value / most).clamp(0.0, 1.0);
+            let bar = Rect::new(
+                inside.x + wide * i as f32,
+                inside.y + inside.height - height,
+                wide - theme::BLOCK,
+                height,
+            );
+            let light = Fill {
+                radius: 0.0,
+                border_width: 0.0,
+                grain: 0.14,
+                ..self.theme.chosen
+            };
+            self.painter.rect(bar, light);
+        }
+    }
+
+    /// Colors to choose from, `across` of them in each row. Returns the one that was clicked.
+    pub fn swatches(
+        &mut self,
+        colors: &[Color],
+        across: usize,
+        chosen: Option<usize>,
+    ) -> Option<usize> {
+        const GAP: f32 = 0.5 * theme::GAP;
+        if colors.is_empty() {
+            return None;
+        }
+        let line = Self::flush(self.row);
+        let width = (line.width + GAP) / across as f32;
+        let height = width.min(30.0);
+        let rows = colors.len().div_ceil(across);
+        let response = self.blocks_of_height(height * rows as f32 + theme::GAP);
+        let mut clicked = None;
+        for (i, color) in colors.iter().enumerate() {
+            let place = Rect::new(
+                line.x + width * (i % across) as f32,
+                response.row.y + height * (i / across) as f32 + theme::GAP * 0.5,
+                width - GAP,
+                height - GAP,
+            );
+            let hovered = place.contains(self.input.cursor) && response.glow > 0.0;
+            if response.clicked && hovered {
+                clicked = Some(i);
+                self.feedback = Some(Feedback::Pressed);
+            }
+            let is_chosen = chosen == Some(i);
+            let fill = Fill {
+                color: *color,
+                border: if is_chosen || hovered {
+                    theme::TEXT
+                } else {
+                    self.theme.sunk.border
+                },
+                border_width: if is_chosen { 2.0 } else { 1.0 } * theme::BLOCK,
+                ..self.theme.chosen
+            };
+            self.painter.rect(place, fill);
+        }
+        clicked
     }
 
     /// Something that is on or off.

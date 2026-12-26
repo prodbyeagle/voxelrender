@@ -1,6 +1,8 @@
 # Partikel
 
-Jede Datei ist ein Effekt mit ihrem Namen. Einfach ändern und speichern: Das laufende Spiel übernimmt es sofort. Eine neue Datei kennt es erst, wenn es neu gebaut wurde.
+Jede Datei ist ein Effekt mit ihrem Namen. Am einfachsten geht es mit dem **Editor**: `cargo run --release -- --editor`, oder im Spiel im Debug-Menü auf der Seite „Welt“. Er zeigt jede Änderung sofort und schreibt diese Dateien. Kommentare am Anfang einer Datei bleiben dabei erhalten, alle anderen nicht.
+
+Von Hand geht es auch: ändern und speichern, das laufende Spiel übernimmt es sofort. Eine neue Datei findet es beim nächsten Start.
 
 Ansehen kann man alles auf dem Testgelände: `cargo run --release -- --stage`, oder nur einen Effekt mit `--effect campfire`. Im Spiel: Debug-Menü, Seite „Welt“, „Testgelände“.
 

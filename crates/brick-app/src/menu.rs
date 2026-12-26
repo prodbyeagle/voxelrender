@@ -235,6 +235,7 @@ pub enum Action {
     /// By its number in the list of all biomes, also those that are switched off.
     GoToBiome(usize),
     NewWorld,
+    OpenEditor,
     /// By its number in the list of presets.
     ApplyPreset(usize),
     SavePreset,
@@ -361,6 +362,12 @@ fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> O
         ("Alles auf Standard", icons::RESET),
     ]);
     let mut action = clicked.map(|i| actions[i]);
+    if ui
+        .buttons(&[("Partikel-Editor", icons::CAMPFIRE)])
+        .is_some()
+    {
+        action = Some(Action::OpenEditor);
+    }
     ui.switch("Welt einfrieren", &mut menu.frozen, false);
     ui.line("Seed", &format!("{:.0}", config.seed));
     if let Some(chosen) = preset_buttons(ui, world, |group| group != LAND_GROUP) {
@@ -745,8 +752,13 @@ pub fn find(key: &str) -> Option<&'static Setting> {
 }
 
 /// Picks the kind of control that suits a setting.
-pub fn control(ui: &mut Ui, setting: &Setting, config: &mut Config, default: f32) {
-    let mut value = setting.get(config);
+pub fn control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: f32) {
+    bent_control(ui, setting, all, default, 1.0);
+}
+
+/// The same, with more room for small numbers. See [`Slider::bend`].
+pub fn bent_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: f32, bend: f32) {
+    let mut value = setting.get(all);
     if setting.names == SWITCH {
         let mut on = value > 0.0;
         ui.switch(setting.label, &mut on, default > 0.0);
@@ -764,16 +776,17 @@ pub fn control(ui: &mut Ui, setting: &Setting, config: &mut Config, default: f32
     } else {
         let slider = Slider {
             label: setting.label,
-            text: &setting.display(config),
+            text: &setting.display(all),
             range: (setting.min, setting.max),
             step: setting.step,
             default,
+            bend,
         };
         ui.slider(&slider, &mut value);
     }
     // Leave values alone that are between steps, like a running clock.
-    if value != setting.get(config) {
-        setting.set(config, value);
+    if value != setting.get(all) {
+        setting.set(all, value);
     }
 }
 

@@ -8,6 +8,7 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --soak                   resize the window constantly, to shake out leaks
   --stage                  start on the testing ground for particles
   --effect NAME            the same, with only this one, a file in assets/particles
+  --editor                 the same, with the editor for particles open. --effect chooses one
   --film FOLDER            with --screenshot, also save every frame there, as 0000.png and so on
   --screenshot FILE        render --frames frames (default 64) without a window, save a PNG
   --size WxH               screenshot size (default 1280x720)
@@ -22,7 +23,8 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
                            info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
-                           controls, hearing, guide (the way to the target in waypoints.cfg)
+                           controls, hearing, guide (the way to the target in waypoints.cfg).
+                           For the editor, there is --editor
   --map WIDTH              with --screenshot, only draw the map around the camera, with this many
                            meters of land
   --holes                  with --screenshot, count pixels that miss land, with one ray for 4×4
@@ -38,6 +40,7 @@ pub struct Args {
     pub film: Option<PathBuf>,
     /// What the testing ground shows, if not everything.
     pub effect: Option<String>,
+    pub editor: bool,
     pub screenshot: Option<PathBuf>,
     pub size: (usize, usize),
     pub camera: Option<Camera>,
@@ -71,6 +74,7 @@ impl Args {
             soak: false,
             film: None,
             effect: None,
+            editor: false,
             screenshot: None,
             size: (1280, 720),
             camera: None,
@@ -96,6 +100,10 @@ impl Args {
                 "--stage" => parsed.settings.push("stage = 1".into()),
                 "--effect" => {
                     parsed.effect = Some(value()?);
+                    parsed.settings.push("stage = 1".into());
+                }
+                "--editor" => {
+                    parsed.editor = true;
                     parsed.settings.push("stage = 1".into());
                 }
                 "--film" => parsed.film = Some(value()?.into()),

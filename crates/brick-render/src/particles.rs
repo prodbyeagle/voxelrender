@@ -91,6 +91,8 @@ pub(crate) struct Particles {
     /// How much there is of every effect in the air.
     air: Vec<f32>,
     drift: Drift,
+    /// How fast time passes for particles.
+    pub pace: f32,
     sources: Sources,
     stored: Buffer,
     /// For as many frames as may be unfinished.
@@ -112,6 +114,7 @@ impl Particles {
             colors: device.new_buffer::<u32>(&[]),
             air: Vec::new(),
             drift: Drift::default(),
+            pace: 1.0,
             sources: Sources::default(),
             stored: device.new_zeroed_buffer(POOL_ROOM * MOTE_BYTES),
             orders: device.new_zeroed_buffer(RETIRE_FRAMES * MOST_ORDERS * size_of::<OrderView>()),
@@ -172,6 +175,7 @@ impl Particles {
 
     /// Lets time pass, with the wind in m/s along x and z.
     pub fn advance(&mut self, config: &Config, seconds: f32, wind: [f32; 2], scale: Scale) {
+        let seconds = seconds * self.pace;
         self.drift.advance(seconds, wind);
         let seconds = seconds.min(LONGEST_STEP);
         self.sources
@@ -197,6 +201,17 @@ impl Particles {
     /// Whether there is anything to show. Views that explain the image show only the world.
     pub fn shows(&self, config: &Config) -> bool {
         config.debug_view == 0.0 && (self.has_stored() || self.layers(config).next().is_some())
+    }
+
+    /// How many are stored, with some that may already be gone.
+    pub fn stored_count(&self) -> usize {
+        self.sources.used().1 as usize
+    }
+
+    /// How many are in the air.
+    pub fn air_count(&self, config: &Config) -> usize {
+        let counts = self.layers(config).map(|(.., count)| count * AIR_BOXES);
+        counts.sum()
     }
 
     fn has_stored(&self) -> bool {
