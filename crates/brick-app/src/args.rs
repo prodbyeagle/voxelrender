@@ -6,6 +6,9 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --frames N               quit after N frames and print timings
   --fullscreen             open in full screen, with --frames count once the world is there
   --soak                   resize the window constantly, to shake out leaks
+  --stage                  start on the testing ground for particles
+  --effect NAME            the same, with only this one, a file in assets/particles
+  --film FOLDER            with --screenshot, also save every frame there, as 0000.png and so on
   --screenshot FILE        render --frames frames (default 64) without a window, save a PNG
   --size WxH               screenshot size (default 1280x720)
   --camera X,Y,Z,YAW,PITCH starting view, in voxels and degrees
@@ -32,6 +35,9 @@ pub struct Args {
     pub frames: Option<u64>,
     pub fullscreen: bool,
     pub soak: bool,
+    pub film: Option<PathBuf>,
+    /// What the testing ground shows, if not everything.
+    pub effect: Option<String>,
     pub screenshot: Option<PathBuf>,
     pub size: (usize, usize),
     pub camera: Option<Camera>,
@@ -63,6 +69,8 @@ impl Args {
             frames: None,
             fullscreen: false,
             soak: false,
+            film: None,
+            effect: None,
             screenshot: None,
             size: (1280, 720),
             camera: None,
@@ -85,6 +93,12 @@ impl Args {
             match arg.as_str() {
                 "--fullscreen" => parsed.fullscreen = true,
                 "--soak" => parsed.soak = true,
+                "--stage" => parsed.settings.push("stage = 1".into()),
+                "--effect" => {
+                    parsed.effect = Some(value()?);
+                    parsed.settings.push("stage = 1".into());
+                }
+                "--film" => parsed.film = Some(value()?.into()),
                 "--set" => parsed.settings.push(value()?),
                 "--reference" => parsed.reference = true,
                 "--menu" => parsed.menu = true,

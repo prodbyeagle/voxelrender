@@ -1,5 +1,6 @@
 mod args;
 mod assets;
+mod effects;
 mod flight;
 mod guide;
 mod icons;
@@ -23,12 +24,13 @@ use args::{Args, USAGE};
 use assets::{Assets, Nature};
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
-use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings};
+use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings, stage};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction};
 use brick_sys::AutoreleasePool;
 use brick_ui::Ui;
 use brick_world::{Material, Scale};
+use effects::Show;
 use flight::{Pace, Report};
 use guide::Guide;
 use input::{Input, key};
@@ -114,6 +116,7 @@ fn run(args: &Args) -> Result<(), String> {
     let mut renderer = Renderer::new(&device)?;
     let (assets, materials, (biomes, trees)) = Assets::load();
     renderer.set_materials(&materials);
+    renderer.set_effects(assets.effects())?;
     let terrain = Arc::new(Terrain::new((&config).into(), biomes, &trees));
     renderer.forget_world(terrain.settings().scale);
     let biome = match &args.biome {
@@ -194,6 +197,15 @@ fn level_forward(camera: &Camera) -> Vec3 {
 
 /// Stands on the closest good spot, in a certain biome if there is one to choose.
 fn starting_camera(terrain: &Terrain, from: [i32; 2], biome: Option<usize>) -> Camera {
+    if terrain.settings().stage {
+        let [x, y, z] = stage::START.map(|c| f64::from(c / terrain.settings().scale.meters()));
+        return Camera {
+            position: [x, y + f64::from(1.0 / terrain.settings().scale.meters()), z],
+            yaw: 0.0,
+            pitch: -0.05,
+            fov: 1.2,
+        };
+    }
     let [x, z] = terrain.find_spot(from, biome).unwrap_or(from);
     let ground = terrain.height(x, z).max(0);
     Camera {
@@ -219,6 +231,9 @@ fn render_to_file(
     ((renderer, streamer, terrain, mut camera), materials): (Scene, &[Material]),
     path: &Path,
 ) -> Result<(), String> {
+    if let Some(folder) = &args.film {
+        std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    }
     let start = Instant::now();
     let lighting = if args.reference {
         Lighting::Reference
@@ -247,6 +262,7 @@ fn render_to_file(
         guide.update(terrain, &camera, &mut points, 0.0);
         renderer.set_beacon(beacon(guide, terrain, &points));
     }
+    let mut show = Show::new(args.effect.clone())?;
     let mut stats = Stats::default();
     let mut menu = Menu::default();
     menu.page = args.menu_page;
@@ -291,6 +307,10 @@ fn render_to_file(
         };
         let mood = mood_at(terrain, &camera, config);
         renderer.blow(1.0 / rate, config);
+        effects::show_weather(renderer, config);
+        if terrain.settings().stage {
+            show.update(renderer, (config, scale), 1.0 / rate);
+        }
         let unused = renderer.draw(&mut commands, (config, &mood), lighting, &camera, &output);
         streamer.release(unused);
         if let Some(holes) = renderer.holes() {
@@ -359,6 +379,9 @@ fn render_to_file(
         let times = commands.times().iter();
         add_steps(&mut passes, times.map(|(name, ms)| (name.as_str(), *ms)));
         let ms = commands.commit().wait()?;
+        if let Some(folder) = &args.film {
+            save(&output, &folder.join(format!("{frame:04}.png")))?;
+        }
         gpu.push(ms);
         report.add_frame(frame as usize, began.elapsed());
         stats.push_gpu(ms);
@@ -572,6 +595,8 @@ struct Session {
     map: MapScreen,
     waypoints: Waypoints,
     guide: Guide,
+    /// What happens on the testing ground.
+    show: Show,
     /// `None` when the game runs by itself, as for measurements.
     sounds: Option<Sounds>,
     /// Seconds that the keys will still be explained for.
@@ -634,6 +659,7 @@ impl Session {
             map,
             waypoints: Waypoints::load(config.seed as u32),
             guide: Guide::default(),
+            show: Show::default(),
             sounds: None,
             hint_left: HINT_SECONDS,
             config,
@@ -642,6 +668,7 @@ impl Session {
     }
 
     fn run(mut self, args: &Args) -> Result<(), String> {
+        self.show = Show::new(args.effect.clone())?;
         // Options that place or move the camera are about the view.
         if args.camera.is_none() && args.fly == 0.0 && args.walk == 0.0 {
             self.player = Some(self.new_player());
@@ -1309,6 +1336,7 @@ impl Session {
             self.all_biomes = biomes;
         }
         let old = self.terrain.settings().scale;
+        let was_stage = self.terrain.settings().stage;
         let biomes = self.enabled_biomes();
         let settings = WorldSettings::from(&self.config);
         self.terrain = Arc::new(Terrain::new(settings, biomes, &trees));
@@ -1323,6 +1351,7 @@ impl Session {
         let scale = self.terrain.settings().scale;
         self.rebuild_in = None;
         self.renderer.forget_world(scale);
+        self.show.restart();
         // Stay at the same place, however many voxels away that is now.
         let ratio = f64::from(old.parts()) / f64::from(scale.parts());
         self.camera.position = self.camera.position.map(|p| p * ratio);
@@ -1334,6 +1363,9 @@ impl Session {
         }
         if self.player.is_some() {
             self.player = Some(self.new_player());
+        }
+        if was_stage != self.terrain.settings().stage {
+            self.go_to([0, 0], None);
         }
         let focus = whole_world(&self.camera, &self.config, &self.terrain);
         self.streamer = Streamer::new(self.terrain.clone(), focus);
@@ -1367,6 +1399,11 @@ impl Session {
             self.map.set_materials(&materials);
             self.places = Places::new(&mut self.ui, &self.terrain, &materials);
             self.materials = materials;
+        }
+        if let Some(effects) = changes.effects
+            && let Err(e) = self.renderer.set_effects(effects)
+        {
+            error!("particles were not applied: {e}");
         }
         if let Some(presets) = changes.presets {
             self.presets = presets;
@@ -1479,7 +1516,8 @@ impl Session {
 
     /// Leads the way to a waypoint, and remembers where the player went for the map.
     fn guide_player(&mut self, seconds: f32) {
-        if self.is_playing() {
+        // The testing ground is no land that anybody explores.
+        if self.is_playing() && !self.terrain.settings().stage {
             let around = self.around();
             self.map.follow_player(&around, seconds);
             let points = &mut self.waypoints;
@@ -1521,7 +1559,13 @@ impl Session {
         self.camera.fov = self.zoom.fov(self.config.fov.to_radians());
         if !matches!(self.screen, Screen::Pause | Screen::Map) {
             self.renderer.blow(seconds, &self.config);
+            let settings = self.terrain.settings();
+            if settings.stage && !self.is_filling() {
+                let view = (&self.config, settings.scale);
+                self.show.update(&mut self.renderer, view, seconds);
+            }
         }
+        effects::show_weather(&mut self.renderer, &self.config);
 
         // Nobody sees the world behind the map, so the GPU has all of its time for that. Nor behind
         // the loading screen.

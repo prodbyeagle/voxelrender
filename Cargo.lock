@@ -11,6 +11,7 @@ dependencies = [
  "brick-gen",
  "brick-gpu",
  "brick-map",
+ "brick-particles",
  "brick-plants",
  "brick-render",
  "brick-sys",
@@ -67,6 +68,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "brick-particles"
+version = "26.12.1"
+dependencies = [
+ "brick-core",
+ "brick-world",
+]
+
+[[package]]
 name = "brick-plants"
 version = "26.12.2"
 dependencies = [
@@ -80,6 +89,7 @@ dependencies = [
  "brick-core",
  "brick-gen",
  "brick-gpu",
+ "brick-particles",
  "brick-plants",
  "brick-sys",
  "brick-world",

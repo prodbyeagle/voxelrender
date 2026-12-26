@@ -1,6 +1,7 @@
 //! Biomes, as described in `assets/biomes.cfg`.
 
 use crate::landmarks::LandmarkKind;
+use brick_core::config::{Entry, entries};
 use brick_core::{Mood, mood::parse_color};
 use brick_trees::Kind;
 use brick_world::{Voxel, find_material, materials};
@@ -234,24 +235,17 @@ pub fn included() -> (Vec<Biome>, Vec<Kind>) {
 /// there are.
 pub fn parse_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
     let mut biomes: Vec<Biome> = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
+    for (line, entry) in entries(text) {
+        let explain = |e: String| format!("line {line}: {e}");
+        match entry.map_err(explain)? {
+            Entry::Name(name) => biomes.push(Biome::new(name)),
+            Entry::Value(key, value) => {
+                let biome = biomes.last_mut();
+                let biome =
+                    biome.ok_or_else(|| explain("expected a name like [Forest] first".into()))?;
+                biome.set(key, value, trees).map_err(explain)?;
+            }
         }
-        let explain = |e: String| format!("line {}: {e}", index + 1);
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            biomes.push(Biome::new(name.trim()));
-            continue;
-        }
-        let biome = biomes.last_mut();
-        let biome = biome.ok_or_else(|| explain("expected a name like [Forest] first".into()))?;
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| explain("expected `key = value`".into()))?;
-        biome
-            .set(key.trim(), value.trim(), trees)
-            .map_err(explain)?;
     }
     if biomes.is_empty() {
         return Err("there are no biomes".into());

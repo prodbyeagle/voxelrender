@@ -1,4 +1,7 @@
 //! Settings: loaded from and saved to a `key = value` file, and shown in the in-game menu.
+//!
+//! [`settings!`](crate::settings) makes a struct of numbers together with a table that says all there
+//! is to know about them. Files, checks and sliders only need the table.
 
 use std::{fmt::Write, fs, io, path::Path};
 
@@ -20,8 +23,8 @@ pub enum Unit {
     Seconds,
 }
 
-/// How a setting is described, checked and displayed.
-pub struct Setting {
+/// How a setting is described, checked and displayed. `T` is what it is a part of.
+pub struct Setting<T: 'static = Config> {
     /// Name in the file.
     pub key: &'static str,
     /// Name in the menu. Empty for settings that no menu shows.
@@ -32,38 +35,42 @@ pub struct Setting {
     pub unit: Unit,
     /// Names for the values 0, 1, 2 and so on. Empty for plain numbers.
     pub names: &'static [&'static str],
-    get: fn(&Config) -> f32,
-    get_mut: fn(&mut Config) -> &mut f32,
+    pub get: fn(&T) -> f32,
+    pub get_mut: fn(&mut T) -> &mut f32,
 }
 
+/// Makes a struct of numbers, and a table that describes each of them.
+#[macro_export]
 macro_rules! settings {
-    ($($(#[$doc:meta])* $key:ident = $default:literal, $label:literal,
+    ($(#[$about:meta])* pub struct $name:ident, $table:ident;
+        $($(#[$doc:meta])* $key:ident = $default:literal, $label:literal,
         $min:literal..$max:literal / $step:literal, $unit:ident $(, $names:expr)?;)*) => {
+        $(#[$about])*
         #[derive(Clone, Debug, PartialEq)]
-        pub struct Config {
+        pub struct $name {
             $($(#[$doc])* pub $key: f32,)*
         }
 
-        impl Default for Config {
+        impl Default for $name {
             fn default() -> Self {
                 Self { $($key: $default),* }
             }
         }
 
-        pub const SETTINGS: &[Setting] = &[$(Setting {
+        pub const $table: &[$crate::config::Setting<$name>] = &[$($crate::config::Setting {
             key: stringify!($key),
             label: $label,
             min: $min,
             max: $max,
             step: $step,
-            unit: Unit::$unit,
+            unit: $crate::config::Unit::$unit,
             names: { #[allow(unused_mut, unused_assignments)] {
                 let mut names: &[&str] = &[];
                 $(names = $names;)?
                 names
             } },
-            get: |config| config.$key,
-            get_mut: |config| &mut config.$key,
+            get: |all| all.$key,
+            get_mut: |all| &mut all.$key,
         }),*];
     };
 }
@@ -72,6 +79,7 @@ macro_rules! settings {
 pub const SWITCH: &[&str] = &["Aus", "An"];
 
 settings! {
+    pub struct Config, SETTINGS;
     /// Initial window size in points, not pixels.
     width = 1280.0, "", 64.0..8192.0 / 1.0, None;
     height = 720.0, "", 64.0..8192.0 / 1.0, None;
@@ -91,6 +99,8 @@ settings! {
     /// Share of the sky that clouds cover. Storms bring more.
     clouds = 0.45, "Wolken", 0.0..1.0 / 0.05, Percent;
     wind = 3.0, "Wind", 0.0..30.0 / 0.5, MetersPerSecond;
+    /// How heavily it snows.
+    snow = 0.0, "Schnee", 0.0..1.0 / 0.05, Percent;
     sun = 1.0, "Sonne und Mond", 0.0..3.0 / 0.05, Percent;
     sky = 1.0, "Himmelslicht", 0.0..3.0 / 0.05, Percent;
     glow = 1.0, "Lava und Kristalle", 0.0..4.0 / 0.05, Percent;
@@ -165,6 +175,8 @@ settings! {
     antialiasing = 2.0, "Kantenglättung", 0.0..2.0 / 1.0, None, &["Aus", "FXAA", "TAA"];
     /// Light that spills over from bright spots, as in a camera.
     bloom = 1.0, "Leuchten (Bloom)", 0.0..4.0 / 0.1, Percent;
+    /// How many particles there are of all that has any. 1 is what effects were made for.
+    particles = 1.0, "Partikel", 0.0..8.0 / 0.1, Percent;
     sharpness = 0.0, "Schärfe", 0.0..1.0 / 0.05, Percent;
     /// How dark the corners of the image are, on top of the mood.
     vignette = 0.0, "Dunkle Ecken", 0.0..1.0 / 0.05, Percent;
@@ -189,6 +201,8 @@ settings! {
     /// Skips the waves and the shading of water surfaces. Water looks like plain voxels. For
     /// measuring what water costs.
     water_off = 0.0, "Wasser aus", 0.0..1.0 / 1.0, None, SWITCH;
+    /// A flat testing ground for particles in place of the world. See `stage` in `brick-gen`.
+    stage = 0.0, "Testgelände", 0.0..1.0 / 1.0, None, SWITCH;
     /// Whether the world has water at all. Without it, seas and lakes are bare ground under air.
     water_world = 1.0, "Wasser in der Welt", 0.0..1.0 / 1.0, None, SWITCH;
     /// Skips blurring the noise out of light. For measuring what it costs.
@@ -226,19 +240,19 @@ settings! {
     ui_scale = 1.0, "Menügröße", 0.8..2.0 / 0.1, Percent;
 }
 
-impl Setting {
-    pub fn get(&self, config: &Config) -> f32 {
-        (self.get)(config)
+impl<T> Setting<T> {
+    pub fn get(&self, all: &T) -> f32 {
+        (self.get)(all)
     }
 
     /// Sets a value, rounded to the nearest step and limited to the allowed range.
-    pub fn set(&self, config: &mut Config, value: f32) {
+    pub fn set(&self, all: &mut T, value: f32) {
         let steps = ((value - self.min) / self.step).round();
-        *(self.get_mut)(config) = (self.min + steps * self.step).clamp(self.min, self.max);
+        *(self.get_mut)(all) = (self.min + steps * self.step).clamp(self.min, self.max);
     }
 
-    pub fn display(&self, config: &Config) -> String {
-        let value = self.get(config);
+    pub fn display(&self, all: &T) -> String {
+        let value = self.get(all);
         if let Some(name) = self.names.get(value as usize) {
             return (*name).into();
         }
@@ -260,6 +274,59 @@ impl Setting {
             Unit::Seconds => format!("{value:.2} s").replace('.', ","),
         }
     }
+}
+
+/// Gives a value from a file to the setting with that key.
+pub fn assign<T>(
+    settings: &[Setting<T>],
+    all: &mut T,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    let setting = settings
+        .iter()
+        .find(|s| s.key == key)
+        .ok_or_else(|| format!("unknown key `{key}`"))?;
+    let number = match value {
+        "true" => 1.0,
+        "false" => 0.0,
+        _ => value
+            .parse()
+            .map_err(|_| format!("invalid value `{value}` for `{key}`"))?,
+    };
+    let (min, max) = (setting.min, setting.max);
+    if !(min..=max).contains(&number) {
+        return Err(format!("`{key}` must be between {min} and {max}"));
+    }
+    *(setting.get_mut)(all) = number;
+    Ok(())
+}
+
+/// What a line says in a file whose parts start with their name in brackets.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Entry<'a> {
+    Name(&'a str),
+    Value(&'a str, &'a str),
+}
+
+/// Reads such a file, line by line, with the number of each. Lines that start with `#` are comments,
+/// and so is what follows after two spaces and a `#`. A single space leaves room for colors.
+pub fn entries(text: &str) -> impl Iterator<Item = (usize, Result<Entry<'_>, String>)> {
+    let lines = text.lines().enumerate();
+    lines.filter_map(|(index, line)| {
+        let line = line.split("  #").next().unwrap_or(line).trim();
+        if line.is_empty() || line.starts_with('#') {
+            return None;
+        }
+        let entry = match line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+            Some(name) => Ok(Entry::Name(name.trim())),
+            None => line
+                .split_once('=')
+                .map(|(key, value)| Entry::Value(key.trim(), value.trim()))
+                .ok_or_else(|| "expected `key = value`".into()),
+        };
+        Some((index + 1, entry))
+    })
 }
 
 impl Config {
@@ -307,28 +374,12 @@ impl Config {
     pub fn assign(&mut self, line: &str) -> Result<(), String> {
         let (key, value) = line.split_once('=').ok_or("expected `key = value`")?;
         let (key, value) = (key.trim(), value.trim());
-        let setting = SETTINGS
-            .iter()
-            .find(|s| s.key == key)
-            .ok_or_else(|| format!("unknown key `{key}`"))?;
-        let number = match value {
-            "true" => 1.0,
-            "false" => 0.0,
-            _ => value
-                .parse()
-                .map_err(|_| format!("invalid value `{value}` for `{key}`"))?,
-        };
         // Files from before MetalFX was removed may still ask for it. TAA is closest to it.
-        let number = match (key, number) {
-            ("antialiasing", 3.0) => 2.0,
-            _ => number,
+        let value = match (key, value.parse()) {
+            ("antialiasing", Ok(3.0_f32)) => "2",
+            _ => value,
         };
-        let (min, max) = (setting.min, setting.max);
-        if !(min..=max).contains(&number) {
-            return Err(format!("`{key}` must be between {min} and {max}"));
-        }
-        *(setting.get_mut)(self) = number;
-        Ok(())
+        assign(SETTINGS, self, key, value)
     }
 }
 
@@ -392,6 +443,18 @@ mod tests {
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), Ok(config));
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn files_with_names_are_read_line_by_line() {
+        let text = "# hi\n[a b]\ncolor = #ff8040 #000000  # orange\n\nnonsense";
+        let entries: Vec<_> = entries(text).collect();
+        let expected = [
+            (2, Ok(Entry::Name("a b"))),
+            (3, Ok(Entry::Value("color", "#ff8040 #000000"))),
+            (5, Err("expected `key = value`".into())),
+        ];
+        assert_eq!(entries, expected);
     }
 
     #[test]

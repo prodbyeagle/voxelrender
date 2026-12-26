@@ -5,6 +5,7 @@ mod camera;
 mod clouds;
 mod coverage;
 mod mesh;
+mod particles;
 mod rings;
 mod shaders;
 mod sky;
@@ -20,6 +21,8 @@ pub use waves::force as wind_force;
 use brick_core::trace::{self, Lane};
 use brick_core::{Config, Mood, Pod, error, info};
 use brick_gpu::{Buffer, Commands, Device, Format, Math, Texture};
+use brick_particles::Effect;
+pub use brick_particles::{Place, SourceId};
 use brick_world::{
     DEFAULT_MATERIALS, Material, RING_CELLS, RING_LEVELS, RingUpdate, Scale, Voxel, is_plant,
     materials, parse_materials,
@@ -27,6 +30,7 @@ use brick_world::{
 use camera::View;
 use coverage::{Counter, HolesStep};
 use mesh::Meshes;
+use particles::{Particles, Starting};
 use shaders::{Pipelines, Watcher};
 use sky::{Air, Light};
 use waves::{LAYERS, Waves};
@@ -144,7 +148,9 @@ struct Frame {
     water_off: u32,
     /// Rays from before this frame went to where the sun no longer is.
     sun_since: u32,
-    spare: [u32; 2],
+    /// What particles that glow are multiplied by.
+    dimmed: f32,
+    spare: u32,
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -202,6 +208,30 @@ struct Finish {
 }
 
 unsafe impl Pod for Finish {}
+
+/// `ParticleFinish` in `shaders/present.metal`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ParticleFinish {
+    frame: Frame,
+    finish: Finish,
+}
+
+// SAFETY: `repr(C)` around two structures that are `Pod` and come in whole vectors of four.
+unsafe impl Pod for ParticleFinish {}
+
+/// `ParticleBloom` in `shaders/post.metal`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ParticleBloom {
+    frame: Frame,
+    screen: [u32; 2],
+    is_toned: f32,
+    spare: f32,
+}
+
+// SAFETY: `repr(C)` with `Frame` (itself `Pod`) and four 4-byte values after it, so there is no padding.
+unsafe impl Pod for ParticleBloom {}
 
 /// How traced pixels become screen pixels. The order is that of the `antialiasing` setting.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -261,6 +291,9 @@ struct Targets {
     blurred: Texture,
     /// The image with a beacon in it. Only there once one was shown.
     marked: Option<Texture>,
+    /// Which particle covers each pixel of the screen, all 0 between two frames. Only there once there
+    /// were any.
+    dots: Option<Buffer>,
 }
 
 impl Targets {
@@ -301,6 +334,7 @@ impl Targets {
             finished: texture(Format::Rgba16Float, screen),
             blurred: texture(Format::Rgba16Float, screen),
             marked: None,
+            dots: None,
         }
     }
 }
@@ -374,11 +408,13 @@ pub struct Renderer {
     /// Seconds between frames, smoothed.
     pace: f32,
     beacon: Option<Beacon>,
+    particles: Particles,
 }
 
 impl Renderer {
     pub fn new(device: &Device) -> Result<Self, String> {
         let (wave_picture, wave_height) = waves::picture();
+        let materials = parse_materials(DEFAULT_MATERIALS)?;
         Ok(Self {
             pipelines: Pipelines::new(&compile_embedded(device, Math::Fast)?)?,
             watcher: Watcher::default(),
@@ -387,7 +423,8 @@ impl Renderer {
             holes: Counter::new(device),
             cache: Cache::new(device),
             sun_fields: device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES),
-            materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
+            materials: device.new_buffer(&materials),
+            particles: Particles::new(device, materials),
             plants: device.new_buffer(&brick_plants::library().shader_data()),
             cloud_pattern: device.new_buffer(&clouds::pattern()),
             wave_picture: device.new_picture(&wave_picture),
@@ -430,6 +467,9 @@ impl Renderer {
     pub fn set_materials(&mut self, table: &[Material]) {
         // A new buffer, as the GPU may still be reading the old one.
         self.materials = self.device.new_buffer(table);
+        if let Err(e) = self.particles.set_materials(&self.device, table) {
+            error!("particles keep their colors: {e}");
+        }
         self.settled = 0;
         self.unchanged = 0;
         self.unchanged_but_time = 0;
@@ -440,13 +480,50 @@ impl Renderer {
         self.beacon = beacon;
     }
 
-    /// Lets the wind blow for some seconds.
+    /// Replaces all effects. Those that keep their place in the list also keep how much there is of them.
+    pub fn set_effects(&mut self, effects: Vec<Effect>) -> Result<(), String> {
+        self.particles.set_effects(&self.device, effects)
+    }
+
+    pub fn effects(&self) -> &[Effect] {
+        &self.particles.effects
+    }
+
+    /// Fills the air around the camera with an effect, by its place in the list. 1 is as much as it was
+    /// made for, and 0 is none.
+    pub fn set_air(&mut self, effect: usize, amount: f32) {
+        self.particles.set_air(effect, amount);
+    }
+
+    /// Lets everything of an effect start at once that is made for that.
+    pub fn burst(&mut self, effect: usize, place: &Place, config: &Config) {
+        self.particles.burst(effect, place, config);
+    }
+
+    /// The same for something that goes on, like a torch, until it is stopped.
+    pub fn start(&mut self, effect: usize, place: &Place, config: &Config) -> SourceId {
+        self.particles.start(effect, place, config)
+    }
+
+    /// Says where a source is now. Particles start all along the way there.
+    pub fn move_to(&mut self, source: SourceId, place: &Place) {
+        self.particles.move_to(source, place);
+    }
+
+    /// Nothing new starts. Particles that are there live on.
+    pub fn stop(&mut self, source: SourceId) {
+        self.particles.stop(source);
+    }
+
+    /// Lets the wind blow for some seconds, and particles fly.
     pub fn blow(&mut self, seconds: f32, config: &Config) {
         self.pace += (seconds - self.pace) * 0.1;
         self.wind.seconds += f64::from(seconds);
         self.wind.blown += f64::from(seconds * config.wind);
         let pace = waves::pace(self.wind.over_water(config));
         self.wind.drift += f64::from(seconds * pace);
+        let wind = Wind::TOWARDS.map(|share| share * config.wind_speed());
+        self.particles.advance(config, seconds, wind, self.scale);
     }
 
     /// Empties the world, to fill it with another one whose voxels are of some size.
@@ -457,6 +534,7 @@ impl Renderer {
         self.cache = Cache::new(&self.device);
         self.sun_fields = self.device.new_zeroed_buffer(SUN_SLOTS * SUN_FIELD_BYTES);
         self.previous = None;
+        self.particles.clear();
     }
 
     /// Whether [`Renderer::apply`] can take another ring before the next frame is drawn.
@@ -577,6 +655,14 @@ impl Renderer {
                 self.device
                     .new_texture(Format::Rgba16Float, screen.0, screen.1)
             });
+        }
+        let mut starting = Starting::default();
+        if let (true, Some(targets)) = (self.particles.shows(config), &mut self.targets) {
+            starting = self.particles.prepare(camera, self.scale);
+            let bytes = screen.0 * screen.1 * 4;
+            targets
+                .dots
+                .get_or_insert_with(|| self.device.new_zeroed_buffer(bytes));
         }
         let targets = self.targets.as_ref().expect("just created");
 
@@ -718,7 +804,8 @@ impl Renderer {
             show_all_levels: u32::from(config.lod_off > 0.0),
             water_off: u32::from(water_off),
             sun_since,
-            spare: [0; 2],
+            dimmed: 1.0 / light.adaptation(),
+            spare: 0,
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -1093,6 +1180,19 @@ impl Renderer {
         } else {
             (image, is_toned)
         };
+        // They only go into what comes behind the upscaler, which would turn small things that move into
+        // trails.
+        let dots = targets.dots.as_ref();
+        let dots = dots.filter(|_| self.particles.shows(config));
+        if let Some(dots) = dots {
+            commands.step("Partikel");
+            // Rain and snow do not fall in water.
+            let view = (config, camera, self.scale, !submerged);
+            let pixels = (dots, &targets.depth[new], screen);
+            let world = (&frame, &self.rings, starting);
+            self.particles
+                .find(commands, pipelines, view, world, pixels);
+        }
         commands.step("Bloom");
         if bloom > 0.0 {
             let levels = &targets.bloom;
@@ -1103,6 +1203,21 @@ impl Renderer {
                 };
                 let size = bloom_size(screen, level);
                 let textures = [source, small];
+                if let (0, Some(dots), true) = (level, dots, self.particles.glows(config)) {
+                    commands.dispatch(
+                        &pipelines.bloom_particles,
+                        size,
+                        &[dots, &self.particles.colors],
+                        &[source, small, &targets.depth[new]],
+                        &ParticleBloom {
+                            frame,
+                            screen: [screen.0 as u32, screen.1 as u32],
+                            is_toned,
+                            spare: 0.0,
+                        },
+                    );
+                    continue;
+                }
                 if level > 0 {
                     commands.barrier();
                 }
@@ -1128,37 +1243,44 @@ impl Renderer {
             output
         };
         commands.step("Abschluss");
-        commands.dispatch(
-            &pipelines.finish,
-            screen,
-            &[],
-            &[image, finished, &targets.bloom[0][1]],
-            &Finish {
-                grade: [
-                    config.exposure * light.adaptation(),
-                    config.saturation * mood.saturation,
-                    is_toned,
-                    0.0,
-                ],
-                tint: [
-                    mood.tint[0],
-                    mood.tint[1],
-                    mood.tint[2],
-                    (mood.vignette + effect(config.vignette)).min(1.0),
-                ],
-                effects: [
-                    bloom * BLOOM_SHARE,
-                    effect(config.fringes),
-                    effect(config.grain),
-                    // Standing grain uses the same seed in every frame.
-                    if config.grain_still > 0.0 {
-                        0.0
-                    } else {
-                        f32::from_bits(self.index)
-                    },
-                ],
-            },
-        );
+        let finish = Finish {
+            grade: [
+                config.exposure * light.adaptation(),
+                config.saturation * mood.saturation,
+                is_toned,
+                0.0,
+            ],
+            tint: [
+                mood.tint[0],
+                mood.tint[1],
+                mood.tint[2],
+                (mood.vignette + effect(config.vignette)).min(1.0),
+            ],
+            effects: [
+                bloom * BLOOM_SHARE,
+                effect(config.fringes),
+                effect(config.grain),
+                // Standing grain uses the same seed in every frame.
+                if config.grain_still > 0.0 {
+                    0.0
+                } else {
+                    f32::from_bits(self.index)
+                },
+            ],
+        };
+        let bloomed = &targets.bloom[0][1];
+        if let Some(dots) = dots {
+            commands.dispatch(
+                &pipelines.finish_particles,
+                screen,
+                &[dots, &self.particles.colors],
+                &[image, finished, bloomed, &targets.depth[new]],
+                &ParticleFinish { frame, finish },
+            );
+        } else {
+            let textures = [image, finished, bloomed];
+            commands.dispatch(&pipelines.finish, screen, &[], &textures, &finish);
+        }
         if needs_polish {
             let constants = [f32::from(smooths), sharpness];
             let textures = [&targets.finished, output];
@@ -1185,6 +1307,8 @@ struct Wind {
 impl Wind {
     /// Wind speed that bends plants as far as they go.
     const STRONGEST: f32 = 14.0;
+    /// Where it blows: towards positive x, like the clouds, and a little to the side.
+    const TOWARDS: [f32; 2] = [0.95, 0.31];
 
     /// In m/s. There is none before it has started to blow.
     fn speed(&self, config: &Config) -> f32 {
@@ -1207,9 +1331,9 @@ impl Wind {
     /// As shaders need it.
     fn of(&self, config: &Config) -> [f32; 4] {
         let strength = (self.speed(config) / Self::STRONGEST).min(1.0).sqrt();
-        // Towards positive x, like the clouds, and a little to the side. Starts over every hour, to
-        // stay exact.
-        [0.95, 0.31, strength, (self.seconds % 3600.0) as f32]
+        let [x, z] = Self::TOWARDS;
+        // Starts over every hour, to stay exact.
+        [x, z, strength, (self.seconds % 3600.0) as f32]
     }
 }
 

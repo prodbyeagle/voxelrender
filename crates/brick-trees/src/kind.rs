@@ -1,5 +1,6 @@
 //! Kinds of trees, as described in `assets/trees.cfg`.
 
+use brick_core::config::{Entry, entries};
 use brick_world::{Voxel, find_material, materials};
 
 /// The kinds that come with the game.
@@ -187,36 +188,29 @@ pub fn find(kinds: &[Kind], name: &str) -> Result<usize, String> {
 /// from one before it.
 pub fn parse_trees(text: &str) -> Result<Vec<Kind>, String> {
     let mut kinds: Vec<Kind> = Vec::new();
-    for (index, line) in text.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let explain = |e: String| format!("line {}: {e}", index + 1);
-        if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
-            let name = name.trim();
-            if find(&kinds, name).is_ok() {
-                return Err(explain(format!("there are two trees `{name}`")));
+    for (line, entry) in entries(text) {
+        let explain = |e: String| format!("line {line}: {e}");
+        let (key, value) = match entry.map_err(explain)? {
+            Entry::Name(name) => {
+                if find(&kinds, name).is_ok() {
+                    return Err(explain(format!("there are two trees `{name}`")));
+                }
+                kinds.push(Kind::new(name));
+                continue;
             }
-            kinds.push(Kind::new(name));
-            continue;
-        }
-        let (key, value) = line
-            .split_once('=')
-            .ok_or_else(|| explain("expected `key = value`".into()))?;
-        // Comments may follow after two spaces.
-        let value = value.split("  #").next().unwrap_or(value).trim();
+            Entry::Value(key, value) => (key, value),
+        };
         let Some((kind, others)) = kinds.split_last_mut() else {
             return Err(explain("expected a name like [oak] first".into()));
         };
-        if key.trim() == "like" {
+        if key == "like" {
             let other = others[find(others, value).map_err(explain)?].clone();
             *kind = Kind {
                 name: std::mem::take(&mut kind.name),
                 ..other
             };
         } else {
-            kind.set(key.trim(), value).map_err(explain)?;
+            kind.set(key, value).map_err(explain)?;
         }
     }
     if kinds.is_empty() {

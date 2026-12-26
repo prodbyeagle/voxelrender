@@ -11,6 +11,7 @@ use crate::biome::{
 use crate::land::{COOLS_FROM, FROST, Land, Landform, Slow};
 use crate::landmarks::{Landmark, LandmarkKind, layer};
 use crate::noise::{gradient, perlin};
+use crate::stage::Stage;
 use crate::trees::Tree;
 use brick_core::math::{hash, smoothstep};
 use brick_core::{Config, Mood};
@@ -101,23 +102,28 @@ pub struct WorldSettings {
     pub plants: f32,
     pub biome_size: f32,
     pub scale: Scale,
+    /// Whether this is the testing ground, see `stage`, and not a world.
+    pub stage: bool,
 }
 
 /// The part of the settings that decides what the world is like.
 impl From<&Config> for WorldSettings {
     fn from(config: &Config) -> Self {
+        let stage = config.stage > 0.0;
+        let grows = |share: f32| if stage { 0.0 } else { share };
         Self {
             seed: config.seed as u32,
             shape: Landform::from(config),
-            caves: config.caves,
+            caves: grows(config.caves),
             cave_size: config.cave_size,
             crystals: config.crystals,
-            trees: config.trees,
+            trees: grows(config.trees),
             water: config.water_world > 0.0,
-            landmarks: config.landmarks,
-            plants: config.plants,
+            landmarks: grows(config.landmarks),
+            plants: grows(config.plants),
             biome_size: config.biome_size,
             scale: Scale::from_centimeters(config.voxel_size),
+            stage,
         }
     }
 }
@@ -135,6 +141,7 @@ pub struct Terrain {
     /// Of all biomes, first of those without magic and then of those with it.
     zones: [Vec<Zone>; 2],
     scale: Scale,
+    stage: Option<Stage>,
     sizes: Sizes,
     footprints: Footprints,
     library: Arc<Library>,
@@ -198,6 +205,7 @@ pub struct Column {
     trees: Vec<Tree>,
     landmarks: Vec<Landmark>,
     plants: Vec<Plant>,
+    has_stage: bool,
 }
 
 struct Plant {
@@ -531,6 +539,7 @@ impl Terrain {
             biomes,
             zones,
             scale,
+            stage: settings.stage.then(Stage::new),
             sizes: Sizes {
                 cave_bottom: scale.size(CAVE_BOTTOM),
                 lava_level: scale.size(LAVA_LEVEL),
@@ -649,6 +658,10 @@ impl Terrain {
 
     /// Climate on the ground at some height, in voxels. It gets colder higher up.
     fn climate(&self, slow: &Slow, height: f32) -> Climate {
+        if self.stage.is_some() {
+            // The first biome is a meadow, whose light has no color of its own.
+            return self.biomes[0].climate;
+        }
         let meters = height * self.scale.meters();
         Climate {
             temperature: slow.temperature - (meters - COOLS_FROM).max(0.0) / self.land.lapse(),
@@ -660,6 +673,9 @@ impl Terrain {
     /// Ground height in voxels, leaving out features smaller than `detail` voxels.
     fn surface(&self, slow: &Slow, x: i32, z: i32, detail: f64) -> f32 {
         let meters = self.scale.meters();
+        if self.stage.is_some() {
+            return Stage::height(x as f32 * meters, z as f32 * meters) / meters;
+        }
         let [x, z, detail] = [f64::from(x), f64::from(z), detail].map(|c| c * f64::from(meters));
         self.land.surface(slow, x, z, detail) / meters
     }
@@ -1123,7 +1139,13 @@ impl Terrain {
         let samples: [(Slow, f32); EDGE * EDGE] = std::array::from_fn(|i| {
             let (dx, dz) = ((i % EDGE) as i32, (i / EDGE) as i32);
             let slow = slow_at(dx, dz);
-            (slow, self.land.finish(&slow, rough[i]) / meters)
+            let height = if self.stage.is_some() {
+                let [x, z] = [x + dx * voxel + middle, z + dz * voxel + middle];
+                Stage::height(x as f32 * meters, z as f32 * meters)
+            } else {
+                self.land.finish(&slow, rough[i])
+            };
+            (slow, height / meters)
         });
         std::array::from_fn(|i| {
             let (dx, dz) = (i % BRICK_SIZE, i / BRICK_SIZE);
@@ -1198,6 +1220,11 @@ impl Terrain {
         let ground_top = grown.fold((highest + 1).max(SEA_LEVEL), i32::max);
         let top = trees.iter().map(|tree| tree.top).fold(ground_top, i32::max);
         let top = landmarks.iter().map(Landmark::top).fold(top, i32::max);
+        let meters = self.scale.meters();
+        let corners = [from, to].map(|corner| corner.map(|c| c as f32 * meters));
+        let stage = self.stage.as_ref();
+        let stage = stage.and_then(|_| Stage::top(corners[0], corners[1]));
+        let top = stage.map_or(top, |stage| top.max((stage / meters) as i32));
         Column {
             level,
             x,
@@ -1210,6 +1237,7 @@ impl Terrain {
             trees,
             landmarks,
             plants,
+            has_stage: stage.is_some(),
         }
     }
 
@@ -1544,6 +1572,26 @@ impl Terrain {
     /// The voxels of one brick. `brick_y` counts bricks of the
     /// column's level.
     pub fn brick(&self, grounds: &Grounds, column: &Column, brick_y: i32) -> Filling {
+        let land = self.land_brick(grounds, column, brick_y);
+        let Some(stage) = self.stage.as_ref().filter(|_| column.has_stage) else {
+            return land;
+        };
+        let low = (brick_y * SIZE) << column.level;
+        // The ground around it goes much deeper.
+        if low + (SIZE << column.level) <= -2 * SIZE || low >= column.top {
+            return land;
+        }
+        let mut voxels = match land {
+            Filling::Uniform(material) => Box::new([material; _]),
+            Filling::Mixed(voxels) => voxels,
+        };
+        let meters = self.scale.meters();
+        let corner = [column.x, low, column.z].map(|c| c as f32 * meters);
+        stage.build(corner, meters * (1 << column.level) as f32, &mut voxels);
+        Filling::Mixed(voxels)
+    }
+
+    fn land_brick(&self, grounds: &Grounds, column: &Column, brick_y: i32) -> Filling {
         let voxel = 1 << column.level;
         let low = brick_y * SIZE * voxel;
         if low >= column.top {

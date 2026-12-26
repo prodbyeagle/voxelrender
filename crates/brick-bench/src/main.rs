@@ -11,6 +11,8 @@ const USAGE: &str = "usage: cargo run --release -p brick-bench -- [options] [-- 
   --generation  measure CPU world generation instead of GPU rendering
   --flights     fly fast in real time and count pixels that miss land, for the working tree only
   --base REF    commit to compare with (default HEAD)
+  --against KEY=VALUE  compare the working tree with itself, with this setting changed, to see what
+                something costs. Adds views with weather
   --rounds N    how often both versions render each view (default 5)
   --view NAME   measure only this view";
 
@@ -40,6 +42,15 @@ const VIEWS: &[(&str, &[&str])] = &[
     ),
     ("high", &["--biome", "wald", "--above", "900"]),
     ("flight", &["--camera", "136,700,-1478,30,0", "--fly", "40"]),
+];
+
+/// Views for settings that the commit to compare with may not know, only for `--against`.
+const WEATHER: &[(&str, &[&str])] = &[
+    ("snow", &["--biome", "taiga", "--set", "snow=1"]),
+    (
+        "sprint in the snow",
+        &["--biome", "taiga", "--walk", "10", "--set", "snow=1"],
+    ),
 ];
 
 /// Fast ways through the world, to see whether it keeps up: with a long view, in a dense forest, and
@@ -76,6 +87,7 @@ struct Args {
     generation: bool,
     flights: bool,
     base: String,
+    against: Option<String>,
     rounds: usize,
     view: Option<String>,
     /// Passed on to both versions of the game.
@@ -87,6 +99,7 @@ fn parse_args() -> Result<Args, String> {
         generation: false,
         flights: false,
         base: "HEAD".into(),
+        against: None,
         rounds: 5,
         view: None,
         game: Vec::new(),
@@ -98,6 +111,7 @@ fn parse_args() -> Result<Args, String> {
             "--generation" => parsed.generation = true,
             "--flights" => parsed.flights = true,
             "--base" => parsed.base = value()?,
+            "--against" => parsed.against = Some(value()?),
             "--rounds" => {
                 let rounds = value()?.parse().ok().filter(|n| *n > 0);
                 parsed.rounds = rounds.ok_or("--rounds needs a number above 0")?;
@@ -108,7 +122,9 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     if let Some(view) = &parsed.view
-        && !VIEWS.iter().chain(FLIGHTS).any(|(name, _)| name == view)
+        && ![VIEWS, WEATHER, FLIGHTS]
+            .iter()
+            .any(|list| list.iter().any(|(name, _)| name == view))
     {
         return Err(format!("unknown view `{view}`"));
     }
@@ -246,8 +262,16 @@ fn fly(args: &Args) -> Result<bool, String> {
 fn compare(args: &Args) -> Result<bool, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = root.join("target/bench");
-    let old = build_commit(&root, &scratch, &args.base)?;
     let new = build(&root, &root.join("target"))?;
+    let (old, weather) = match &args.against {
+        Some(_) => (new.clone(), WEATHER),
+        None => (build_commit(&root, &scratch, &args.base)?, &[][..]),
+    };
+    // Last, as the game takes the last of several values for a setting.
+    let mut changed = args.game.clone();
+    if let Some(setting) = &args.against {
+        changed.extend(["--set".into(), setting.clone()]);
+    }
 
     // An empty directory, so that nobody's settings apply.
     let empty = scratch.join("run");
@@ -256,25 +280,27 @@ fn compare(args: &Args) -> Result<bool, String> {
     println!("{:<20} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
     let mut fast_enough = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
-    for (name, view) in VIEWS.iter().filter(|(name, _)| chosen(name)) {
+    let views = VIEWS.iter().chain(weather);
+    for (name, view) in views.filter(|(name, _)| chosen(name)) {
         let (mut a, mut b) = (f64::INFINITY, f64::INFINITY);
         for round in 0..args.rounds {
             // Take turns in going first, too.
-            let measure = |game| measure(game, &empty, view, &args.game);
+            let measure = |game, extra: &[String]| measure(game, &empty, view, extra);
             let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
             for version in order {
                 // The fastest run is the one that other apps disturbed least.
                 if version == 0 {
-                    a = a.min(measure(&old)?);
+                    a = a.min(measure(&old, &changed)?);
                 } else {
-                    b = b.min(measure(&new)?);
+                    b = b.min(measure(&new, &args.game)?);
                 }
             }
         }
         let change = (b / a - 1.0) * 100.0;
         let note = match () {
             _ if b > BUDGET => "  over budget",
-            _ if change > LIMIT => "  slower",
+            // What a setting costs is no regression.
+            _ if change > LIMIT && args.against.is_none() => "  slower",
             _ => "",
         };
         fast_enough &= note.is_empty();

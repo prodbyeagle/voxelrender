@@ -1,43 +1,60 @@
 //! Shader loading, with hot reload while the source tree is around.
 
 use brick_gpu::{Device, Format, Library, Math, MeshPipeline, Pipeline};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant, SystemTime};
 use std::{fs, io};
 
-/// In the order they are joined: later files use what earlier ones define.
-const FILES: [(&str, &str); 15] = [
-    ("common.metal", include_str!("../shaders/common.metal")),
-    ("plants.metal", include_str!("../shaders/plants.metal")),
-    ("tracer.metal", include_str!("../shaders/tracer.metal")),
-    ("mesh.metal", include_str!("../shaders/mesh.metal")),
+const FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/shaders");
+
+/// A file of this crate.
+macro_rules! own {
+    ($name:literal) => {
+        (FOLDER, $name, include_str!(concat!("../shaders/", $name)))
+    };
+}
+
+/// Folder, name and contents, in the order they are joined: later files use what earlier ones define.
+const FILES: [(&str, &str, &str); 17] = [
+    own!("common.metal"),
+    own!("plants.metal"),
+    own!("tracer.metal"),
+    own!("mesh.metal"),
+    own!("plant_mesh.metal"),
+    own!("sky.metal"),
+    own!("cache.metal"),
+    own!("water.metal"),
+    own!("sun.metal"),
+    own!("trace.metal"),
+    own!("coverage.metal"),
+    own!("denoise.metal"),
+    own!("upscale.metal"),
     (
-        "plant_mesh.metal",
-        include_str!("../shaders/plant_mesh.metal"),
+        brick_particles::SHADER_FOLDER,
+        "particles.metal",
+        brick_particles::SHADER,
     ),
-    ("sky.metal", include_str!("../shaders/sky.metal")),
-    ("cache.metal", include_str!("../shaders/cache.metal")),
-    ("water.metal", include_str!("../shaders/water.metal")),
-    ("sun.metal", include_str!("../shaders/sun.metal")),
-    ("trace.metal", include_str!("../shaders/trace.metal")),
-    ("coverage.metal", include_str!("../shaders/coverage.metal")),
-    ("denoise.metal", include_str!("../shaders/denoise.metal")),
-    ("upscale.metal", include_str!("../shaders/upscale.metal")),
-    ("present.metal", include_str!("../shaders/present.metal")),
-    ("post.metal", include_str!("../shaders/post.metal")),
+    own!("show_particles.metal"),
+    own!("present.metal"),
+    own!("post.metal"),
 ];
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Compiles the shaders built into the binary.
 pub fn compile_embedded(device: &Device, math: Math) -> Result<Library, String> {
-    device.compile(&join(FILES.map(|(name, text)| (name, text.into()))), math)
+    device.compile(
+        &join(FILES.map(|(_, name, text)| (name, text.into()))),
+        math,
+    )
 }
 
 /// Joins the files into one source, keeping file names and line numbers in error messages.
 fn join(files: [(&str, String); FILES.len()]) -> String {
-    files
+    let texts = files
         .iter()
-        .map(|(name, text)| format!("#line 1 \"{name}\"\n{text}\n"))
+        .map(|(name, text)| format!("#line 1 \"{name}\"\n{text}\n"));
+    std::iter::once(brick_particles::numbers_struct())
+        .chain(texts)
         .collect()
 }
 
@@ -69,6 +86,13 @@ pub struct Pipelines {
     pub polish: Pipeline,
     pub motion_blur: Pipeline,
     pub show_beacon: Pipeline,
+    pub fly_air: Pipeline,
+    pub start_particles: Pipeline,
+    pub fly_stored: Pipeline,
+    pub prepare_large: Pipeline,
+    pub draw_large: Pipeline,
+    pub bloom_particles: Pipeline,
+    pub finish_particles: Pipeline,
     pub shore_land: Pipeline,
     pub shore_rows: Pipeline,
     pub water_columns: Pipeline,
@@ -111,6 +135,13 @@ impl Pipelines {
             polish: library.pipeline("polish")?,
             motion_blur: library.pipeline("motion_blur")?,
             show_beacon: library.pipeline("show_beacon")?,
+            fly_air: library.pipeline("fly_air")?,
+            start_particles: library.pipeline("start_particles")?,
+            fly_stored: library.pipeline("fly_stored")?,
+            prepare_large: library.pipeline("prepare_large")?,
+            draw_large: library.pipeline("draw_large")?,
+            bloom_particles: library.pipeline("bloom_particles")?,
+            finish_particles: library.pipeline("finish_particles")?,
             shore_land: library.pipeline("shore_land")?,
             shore_rows: library.pipeline("shore_rows")?,
             water_columns: library.pipeline("water_columns")?,
@@ -123,17 +154,14 @@ impl Pipelines {
 
 /// Watches the shader sources by modification time.
 pub struct Watcher {
-    directory: PathBuf,
     seen: Option<SystemTime>,
     next_poll: Instant,
 }
 
 impl Default for Watcher {
     fn default() -> Self {
-        let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("shaders");
         Self {
-            seen: modified(&directory).ok(),
-            directory,
+            seen: modified().ok(),
             next_poll: Instant::now(),
         }
     }
@@ -148,24 +176,24 @@ impl Watcher {
             return None;
         }
         self.next_poll = now + POLL_INTERVAL;
-        let newest = modified(&self.directory).ok()?;
+        let newest = modified().ok()?;
         if self.seen == Some(newest) {
             return None;
         }
-        let mut files = FILES.map(|(name, _)| (name, String::new()));
-        for (name, text) in &mut files {
+        let mut files = FILES.map(|(_, name, _)| (name, String::new()));
+        for ((_, text), (folder, name, _)) in files.iter_mut().zip(FILES) {
             // Editors may replace a file in two steps. Try again at the next poll.
-            *text = fs::read_to_string(self.directory.join(name)).ok()?;
+            *text = fs::read_to_string(Path::new(folder).join(name)).ok()?;
         }
         self.seen = Some(newest);
         Some(join(files))
     }
 }
 
-fn modified(directory: &Path) -> io::Result<SystemTime> {
+fn modified() -> io::Result<SystemTime> {
     let mut newest = SystemTime::UNIX_EPOCH;
-    for (name, _) in FILES {
-        newest = newest.max(fs::metadata(directory.join(name))?.modified()?);
+    for (folder, name, _) in FILES {
+        newest = newest.max(fs::metadata(Path::new(folder).join(name))?.modified()?);
     }
     Ok(newest)
 }
