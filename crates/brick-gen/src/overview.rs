@@ -37,9 +37,6 @@ pub struct Spot {
 /// Something that stands on the ground, such as a tree or an arch. In voxels above the ground.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Crown {
-    /// Where it stands, seen from the ground here. All parts of a tree have the same foot, also on
-    /// a slope.
-    pub foot: [i32; 3],
     /// 0 where it comes out of the ground, as a trunk does. One can walk under it elsewhere.
     pub low: i32,
     /// Up to here it is bark, of a trunk or a branch, and from here on `material`.
@@ -117,7 +114,6 @@ impl Terrain {
             () => main,
         };
         Some(Crown {
-            foot: [0; 3],
             low: 0,
             stem: 0,
             high: ((meters * FLAT / self.settings().scale.meters()) as i32).max(1),
@@ -215,9 +211,7 @@ impl Thing {
                 if high <= 0 || spot.crown.is_some_and(|old| old.high >= high) {
                     continue;
                 }
-                let [foot_x, foot_y, foot_z] = self.foot;
                 spot.crown = Some(Crown {
-                    foot: [foot_x - x, foot_y - spot.height, foot_z - z],
                     low: if found.is_rooted { 0 } else { low },
                     stem,
                     high,

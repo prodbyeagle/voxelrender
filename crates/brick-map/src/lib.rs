@@ -8,12 +8,10 @@
 //! - `tiles` works out squares of land on background threads.
 //! - `store` keeps them for the GPU, and changes between levels without anyone seeing a jump: the
 //!   cells of a level start in the shape of the coarser one, and then take their own.
-//! - `bend` lets mountains duck where they would hide what one looks at.
 //! - `explored` remembers which land the player has seen. The rest can lie under fog.
 //! - `shaders/map.metal` draws them. Every cell is a column with a top and two sides at most, as the
 //!   others face away.
 
-mod bend;
 mod explored;
 mod levels;
 mod light;
@@ -27,7 +25,6 @@ pub use explored::Explored;
 pub use light::Light;
 pub use view::{Lens, View};
 
-use bend::Bend;
 use brick_core::{Pod, math::smoothstep};
 use brick_gen::Terrain;
 use brick_gpu::{
@@ -99,7 +96,6 @@ struct Constants {
     near: [f32; 4],
     far: [f32; 4],
     size: [f32; 4],
-    toward: [f32; 4],
     fog: [f32; 4],
     fog_size: [i32; 4],
 }
@@ -203,8 +199,8 @@ pub struct Map {
     field: Buffer,
     /// For rectangles, four corners each.
     indices: Buffer,
-    /// How land is bent for the last view.
-    bend: Option<Bend>,
+    /// How high the fog lies in the last view, in meters of the map.
+    fog_level: f32,
     /// Which land the player has seen, and whether the rest is hidden.
     pub explored: Explored,
     hides: bool,
@@ -216,7 +212,7 @@ const _: () = assert!(materials::AIR == 0 && materials::ICE == 12);
 const _: () = assert!(materials::NAMES.len() <= 256);
 
 /// Bytes of a `Field` in `shaders/map.metal`.
-const FIELD_BYTES: usize = 24;
+const FIELD_BYTES: usize = 20;
 /// The fog is known this many squares further than needed, or it would be looked up all the time.
 const FOG_MARGIN: f64 = 24.0;
 
@@ -232,7 +228,7 @@ impl Map {
             materials: device.new_buffer(&parse_materials(DEFAULT_MATERIALS)?),
             field: device.new_zeroed_buffer(FIELD * FIELD * FIELD_BYTES),
             indices: device.new_buffer(&indices),
-            bend: None,
+            fog_level: 0.0,
             explored: Explored::default(),
             hides: false,
             fog: None,
@@ -267,7 +263,7 @@ impl Map {
     /// Loads the land that a view shows, and what `goal` will show, where the view is heading.
     pub fn update(&mut self, view: &View, goal: &View, seconds: f32) {
         self.store.update(disc(view), disc(goal), seconds);
-        self.bend = Some(Bend::new(view));
+        self.fog_level = view.height + (view.width * 0.5) as f32 * FOG_TOP;
     }
 
     pub fn status(&self) -> Status {
@@ -295,20 +291,15 @@ impl Map {
         self.store.height(at).unwrap_or(0.0)
     }
 
-    /// The same as it is shown in the last view, where mountains may duck and fog may lie on top.
+    /// The same as it is shown in the last view, where fog may lie on top.
     pub fn height(&self, at: [f64; 2]) -> f32 {
         self.shown_height(at).unwrap_or(0.0)
     }
 
     fn shown_height(&self, at: [f64; 2]) -> Option<f32> {
         let ground = self.store.height(at)?;
-        let Some(bend) = &self.bend else {
-            return Some(ground);
-        };
         let clear = smoothstep(0.12, 0.96, self.known(at));
-        let top = bend.apply(at, ground);
-        let fog = bend.base + bend.radius() * FOG_TOP;
-        Some(fog + (top - fog) * clear)
+        Some(self.fog_level + (ground - self.fog_level) * clear)
     }
 
     /// The place that is seen in a point of the picture. `None` beside the land.
@@ -317,10 +308,9 @@ impl Map {
         if ray[1] > -0.02 {
             return None;
         }
-        // Nothing on the map is higher than this.
-        let top = view.width * 0.4 + f64::from(view.height);
         let step = f64::from(self.store.levels.cell(self.store.level)) * 0.4;
-        let mut t = ((lens.eye[1] - top) / -ray[1]).max(0.0);
+        // From the eye on, as a mountain may reach as high as that.
+        let mut t = 0.0;
         let bottom = f64::from(view.height).min(0.0) - step;
         let end = (lens.eye[1] - bottom) / -ray[1];
         while t <= end + step {
@@ -365,7 +355,6 @@ impl Map {
             |[x, y, z]: [f64; 3]| [(x - corner[0]) as f32, y as f32, (z - corner[1]) as f32];
         let lens = scene.view.lens(size.0 as f32 / size.1 as f32);
         let light = &scene.light;
-        let bend = Bend::new(&scene.view);
         let [x, y, z] = from_corner(lens.eye);
         let focus = from_corner([
             scene.view.focus[0],
@@ -388,7 +377,6 @@ impl Map {
             near: light.near.extend(light.stars),
             far: light.far.extend(scene.seconds % 3600.0),
             size: [size.0 as f32, size.1 as f32, scene.backdrop, 0.0],
-            toward: [bend.toward[0], bend.toward[1], bend.slope, 0.0],
             fog: match &self.fog {
                 Some(fog) => {
                     let width = Explored::width(fog.level);

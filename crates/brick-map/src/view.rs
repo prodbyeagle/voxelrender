@@ -20,8 +20,7 @@ const NEARER: f64 = 0.042;
 pub struct View {
     /// The place in the middle, along x and z.
     pub focus: [f64; 2],
-    /// Height that the eye looks at there, about that of the surface. Higher land comes down to it
-    /// towards the edge.
+    /// Height that the eye looks at there, about that of the surface.
     pub height: f32,
     /// How many meters of land there are from one side to the other.
     pub width: f64,
