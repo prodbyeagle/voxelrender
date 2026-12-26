@@ -40,7 +40,7 @@ Together, that is about 240 MB of bricks and 255 MB of cells. From ring 1 on, a 
 - **Keep:** rings instead of chunks. Memory is the same everywhere, the coarse rings are always there as a fallback, and moving a ring costs 30 to 50 ms. No measurement here speaks for chunks.
 - **Keep:** swapping whole versions of a ring, and handing work to the GPU in equal parts per frame.
 - **Improved here:** the condition for the fallback, and when rings are asked for. See below.
-- **Reconsider later:** every ring is stored in full, although the finer one covers an eighth of it. `PLAN.md` 3b has that idea. It saves memory and building, not holes.
+- **Reconsider later:** every ring is stored in full, although the finer one covers an eighth of it. `PLAN.md` has that idea under Later. It saves memory and building, not holes.
 
 ## 2. Holes and cracks are two problems
 

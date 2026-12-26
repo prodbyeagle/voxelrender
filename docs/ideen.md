@@ -1,6 +1,6 @@
 # Was noch stört, und Ideen
 
-*Stand 25. Dezember 2026. Hier steht, was am Spiel noch nicht zufriedenstellt, und was daraus werden könnte. Was beschlossen und geplant ist, steht in [PLAN.md](../PLAN.md).*
+*Stand 26. Dezember 2026. Hier steht, was am Spiel noch nicht zufriedenstellt, und was daraus werden könnte. Was beschlossen und geplant ist, steht in [PLAN.md](../PLAN.md). Was schon gebaut ist, steht in [history.md](history.md).*
 
 ## Der Eindruck
 
@@ -48,7 +48,7 @@ Die Liste wirkt größer, als sie ist. Manches ist schnell fertig, anderes friss
 
 - Ein Branch, eine Sache. Am Ende steht ein Bild vorher und nachher.
 - Ist die Ursache nach dem ersten Versuch nicht klar, wird aufgeschrieben, was bekannt ist, und entschieden, ob es sich lohnt.
-- Neue Ideen kommen in diese Datei und nicht in den laufenden Branch.
+- Neue Ideen kommen in diese Datei und nicht in den laufenden Branch. Was als Nächstes drankommt, steht in [PLAN.md](../PLAN.md).
 - Stört etwas, ohne dass klar ist, was: Screenshot machen (P) und hier mit einem Satz ablegen.
 
 ## Ideen

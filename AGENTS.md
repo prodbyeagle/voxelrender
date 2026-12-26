@@ -52,7 +52,8 @@ cannot load skills read the `SKILL.md` instead.
 
 | Path | Role |
 |---|---|
-| `PLAN.md` | Design, performance numbers, next steps |
+| `PLAN.md` | What is open, planned, and broken. Performance numbers and the 3 % rule |
+| `docs/history.md` | What was built, and how it works today |
 | `scripts/check.sh` | `scripts/lint.sh`, tests, release build. Needs a Mac |
 | `scripts/lint.sh` | Format, Clippy, zero crates. Runs anywhere |
 | `scripts/format.sh` | `cargo fmt` and `clang-format` for `*.metal` |

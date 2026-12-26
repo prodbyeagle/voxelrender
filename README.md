@@ -2,7 +2,7 @@
 
 # voxelrender
 
-Brickstorm, a path-traced voxel renderer in Rust for Macs with Apple silicon. It has no dependencies: not one crate, only macOS's own frameworks. [PLAN.md](PLAN.md) covers the design and what comes next.
+Brickstorm, a path-traced voxel renderer in Rust for Macs with Apple silicon. It has no dependencies: not one crate, only macOS's own frameworks. [PLAN.md](PLAN.md) covers what is still open. [docs/history.md](docs/history.md) covers what was built.
 
 ```
 cargo run --release
