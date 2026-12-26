@@ -61,7 +61,13 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
     if (mode == MODE_REFERENCE) {
         sum = reference_light(world, materials, from, n, surface.level, sky_light, seed);
     } else if (mode == MODE_SIMPLE) {
-        sum = ambient(frame.shadows ? n : float3(0.0, 1.0, 0.0), sky_light);
+        // Sky light only reaches surfaces with open space in front of them. One short probe
+        // along the normal tells a cave ceiling or side pocket from open ground.
+        float reach = NEAR_FIELD * float(1 << surface.level);
+        Hit hit = trace(world, from, n, 0.0, reach, surface.level, 0.0);
+        open = hit.material == 0 ? 1.0 : 0.0;
+        sum = ambient(frame.shadows ? n : float3(0.0, 1.0, 0.0), sky_light) *
+              mix(NEAR_SHADE, 1.0, open);
     } else {
         sum = cached_light(cache, world, surface.level, position, surface.face, open, seed);
         float pixel_size = pixel_width(frame, surface.t) * float(frame.light_step);
