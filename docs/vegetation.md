@@ -1,6 +1,6 @@
 # Vegetation: dense, natural forests
 
-*As of 2026-12-24, for [issue #23](https://github.com/prodbyeagle/voxelrender/issues/23). Trees, bushes and where they grow are built (steps 2 to 4 and 6). What is left is in section 7.*
+*As of 2026-12-24, for [issue #23](https://github.com/prodbyeagle/voxelrender/issues/23). Trees, bushes and where they grow are built (steps 2 to 4 and 6). What is left is in section 7. The plan of what comes next is [`PLAN.md`](../PLAN.md).*
 
 **In short:** trees are models that are grown once, like plants already are, instead of formulas that are worked out for every voxel. They are stamped into the rings, so light, shadows and fallback work as before. Only if wind asks for it are trees nearby drawn as instances.
 

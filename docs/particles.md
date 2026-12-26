@@ -140,7 +140,7 @@ then = ash
 | Healing | A box around a body, negative gravity, glow |
 | Waterfall | A line, per second, gravity, then spray |
 
-**What it cannot do,** and would need work of its own: ribbons and lightning in one piece, light that falls on what is around (the small lights of `PLAN.md`), particles that push each other, and sparks that hurt somebody. The last one belongs into the game, not here.
+**What it cannot do,** and would need work of its own: ribbons and lightning in one piece, light that falls on what is around (the small lights in `PLAN.md`), particles that push each other, and sparks that hurt somebody. The last one belongs into the game, not here.
 
 ### How the game uses it
 
@@ -322,7 +322,7 @@ As in section 7. Still to do with it: more of the effects of the table in sectio
 
 ### Step 4: snow and rain: snow is done
 
-The maps of roofs and "below certain materials" are done, see step 5. Left are splashes and rain. Rain itself already works as a file, with tall boxes. Those close to the camera take 0.6 ms, as every row of their pixels is as wide as the box is long. It only has to be as wide as the box. A slider "Regen" next to "Schnee". Which one falls where and when, and thunderstorms, are a matter of the weather (`PLAN.md`, 5.5), which only has to set these two.
+The maps of roofs and "below certain materials" are done, see step 5. Left are splashes and rain. Rain itself already works as a file, with tall boxes. Those close to the camera take 0.6 ms, as every row of their pixels is as wide as the box is long. It only has to be as wide as the box. A slider "Regen" next to "Schnee". Which one falls where and when, and thunderstorms, are a matter of the weather (`PLAN.md`, Later), which only has to set these two.
 
 - **Look:** nothing falls below trees and arches. The taiga at night stays spooky, now with snow.
 
@@ -354,7 +354,7 @@ The maps of roofs and "below certain materials" are done, see step 5. Left are s
 
 ### Later, without changes to the system
 
-The sword, once there is a hand (`PLAN.md`, 6). Pieces of what is mined, once there is building ([#11](https://github.com/prodbyeagle/voxelrender/issues/11)). Animals and fights, spray on waves, bubbles, waterfalls, and the gas planet of `PLAN.md`.
+The sword, once there is a hand (`PLAN.md`, Later). Pieces of what is mined, once there is building ([#11](https://github.com/prodbyeagle/voxelrender/issues/11)). Animals and fights, spray on waves, bubbles, waterfalls, and the gas planet of `PLAN.md`.
 
 ## 10. Budget
 
