@@ -3,9 +3,9 @@
 
 use brick_core::Config;
 use brick_core::math::smoothstep;
-use brick_gen::stage;
+use brick_gen::{Terrain, stage};
 use brick_particles::Effect;
-use brick_render::{Place, Renderer, SourceId};
+use brick_render::{Camera, Place, Renderer, SourceId};
 use brick_world::{Scale, Voxel, materials};
 
 /// Names and contents of all effects, in the order of their names.
@@ -16,10 +16,63 @@ fn find(effects: &[Effect], name: &str) -> Option<usize> {
     effects.iter().position(|effect| effect.name == name)
 }
 
-/// Fills the air with what the weather brings.
-pub fn show_weather(renderer: &mut Renderer, config: &Config) {
-    if let Some(snow) = find(renderer.effects(), "snow") {
-        renderer.set_air(snow, config.snow);
+/// How quickly the air changes from one biome to the next, per second.
+const CHANGE: f32 = 0.5;
+/// What belongs to a biome is close to its ground: from this far above it on, there is less and less, in
+/// meters. The same for caves.
+const ABOVE: (f32, f32) = (18.0, 34.0);
+const BELOW: (f32, f32) = (1.5, 4.0);
+
+/// What is in the air of the place where the camera is.
+#[derive(Default)]
+pub struct Wild {
+    /// How much there is of every effect. Empty before the first look.
+    amounts: Vec<f32>,
+}
+
+impl Wild {
+    /// Everything that biomes have, and what the weather brings on top. The testing ground only has the
+    /// weather.
+    pub fn update(
+        &mut self,
+        renderer: &mut Renderer,
+        (terrain, camera, config): (&Terrain, &Camera, &Config),
+        seconds: f32,
+    ) {
+        let effects = renderer.effects();
+        let mut goals = vec![0.0; effects.len()];
+        if !terrain.settings().stage {
+            let [x, y, z] = camera.voxel();
+            let above =
+                (y - terrain.height(x, z).max(0)) as f32 * terrain.settings().scale.meters();
+            let near = smoothstep(ABOVE.1, ABOVE.0, above) * smoothstep(-BELOW.1, -BELOW.0, above);
+            for (biome, share) in terrain.biomes_at(x, z) {
+                for (name, amount) in &terrain.biomes()[biome].particles {
+                    if let Some(effect) = find(effects, name) {
+                        goals[effect] += share * amount * near;
+                    }
+                }
+            }
+        }
+        if let Some(snow) = find(effects, "snow") {
+            goals[snow] = goals[snow].max(config.snow);
+        }
+        if self.amounts.len() == goals.len() {
+            let share = 1.0 - (-CHANGE * seconds).exp();
+            for (amount, goal) in self.amounts.iter_mut().zip(goals) {
+                *amount += (goal - *amount) * share;
+            }
+        } else {
+            self.amounts = goals;
+        }
+        for (effect, amount) in self.amounts.iter().enumerate() {
+            renderer.set_air(effect, *amount);
+        }
+    }
+
+    /// For when the camera is somewhere else at once.
+    pub fn forget(&mut self) {
+        self.amounts.clear();
     }
 }
 
@@ -217,10 +270,20 @@ mod tests {
         let find = |name| find(&effects, name);
         assert!(find("snow").is_some());
         assert!(find("nonsense").is_none());
-        // Every one of them has a stand.
+        // Every one with a source has a stand, as long as there are enough.
         let stands = stage::stands().len();
-        assert!(effects.iter().filter(|effect| !effect.is_air()).count() <= stands);
-        assert_eq!(Show::default().set_up(&effects).len(), effects.len() - 1);
+        let sources = effects.iter().filter(|effect| !effect.is_air()).count();
+        let shown = Show::default().set_up(&effects).len();
+        assert_eq!(shown, sources.min(stands));
+        let (biomes, _) = brick_gen::included();
+        for biome in &biomes {
+            for (name, _) in &biome.particles {
+                let effect = find(name).map(|i| &effects[i]);
+                let is_air = effect.is_some_and(|effect| effect.is_air());
+                assert!(is_air, "{} has no `{name}` in its air", biome.name);
+            }
+            assert!(!biome.particles.is_empty(), "{}", biome.name);
+        }
         assert_eq!(
             Act::of(&effects[find("burning_sword").unwrap()]),
             Act::Swing

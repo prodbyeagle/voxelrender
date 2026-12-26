@@ -22,6 +22,13 @@ settings! {
     reach = 0.0, "Ausdehnung", 0.0..8.0 / 0.05, Meters;
     /// In the air: share of the particles there is room for.
     amount = 1.0, "Menge", 0.0..1.0 / 0.05, Percent;
+    /// In the air: which places have any. See [`WORDS`].
+    within = 0.0, "Wo", 0.0..2.0 / 1.0, None, &["Überall", "Im Freien", "Unter Laub"];
+    /// In the air: how far above the ground they go. At 0, there is no end.
+    over_ground = 0.0, "Höhe über Boden", 0.0..20.0 / 0.1, Meters;
+    /// In the air: how many there are while the sun shines, and at night.
+    by_day = 1.0, "Am Tag", 0.0..1.0 / 0.05, Percent;
+    by_night = 1.0, "In der Nacht", 0.0..1.0 / 0.05, Percent;
     per_second = 0.0, "Je Sekunde", 0.0..200_000.0 / 1.0, Count;
     /// For every meter that the source moves.
     per_meter = 0.0, "Je Meter", 0.0..5000.0 / 1.0, Count;
@@ -73,6 +80,7 @@ settings! {
 pub const WORDS: &[(&str, &[&str])] = &[
     ("from", &["air", "ball", "line", "box", "ring"]),
     ("on_contact", &["pass", "vanish", "bounce", "stay"]),
+    ("within", &["anywhere", "open", "leaves"]),
 ];
 
 /// How many numbers the shader gets, filled up to whole vectors of four.
@@ -124,6 +132,11 @@ impl Color {
     }
 }
 
+/// Without what comes from adding up steps, like the end of 3.9499998.
+fn short(number: f32) -> f32 {
+    (number * 1e4).round() / 1e4
+}
+
 /// How many steps of a life the shader knows.
 pub(crate) const STEPS: usize = 8;
 
@@ -164,7 +177,7 @@ impl Curve {
         };
         let numbers = (1..=STEPS).map(shorter).find(is_same);
         let numbers = numbers.unwrap_or_else(|| self.0.to_vec());
-        let words: Vec<_> = numbers.iter().map(f32::to_string).collect();
+        let words: Vec<_> = numbers.iter().map(|n| short(*n).to_string()).collect();
         words.join(" ")
     }
 
@@ -208,6 +221,16 @@ impl Layer {
         self.numbers.from == 0.0
     }
 
+    /// Whether particles in the air only are in some places, and those have to be known.
+    pub fn needs_ground(&self) -> bool {
+        self.is_air() && (self.numbers.within > 0.0 || self.numbers.over_ground > 0.0)
+    }
+
+    /// Whether something of a particle changes over its life. Those in the air then live again and again.
+    pub(crate) fn changes(&self) -> bool {
+        self.fades || self.size != Curve::FLAT
+    }
+
     /// How brightly a color glows, by its place in the list.
     pub(crate) fn glow(&self, color: usize) -> f32 {
         let share = if self.fades {
@@ -233,6 +256,7 @@ impl Layer {
                 .iter()
                 .find(|other| other.key.strip_suffix("_to") == Some(key));
             let high = partner.map_or(value, |partner| partner.get(&self.numbers));
+            let [value, high] = [value, high].map(short);
             let is_usual = value == number.get(&usual)
                 && partner.is_none_or(|partner| high == partner.get(&usual));
             if is_usual {
@@ -371,6 +395,7 @@ mod tests {
             let curve = Curve::parse("size", text).unwrap();
             assert_eq!(Curve::parse("size", &curve.write()), Ok(curve), "{text}");
         }
+        assert_eq!(short(3.949_999_8), 3.95);
         assert!(Curve::parse("size", "").is_err());
         assert!(Curve::parse("size", "1 1 1 1 1 1 1 1 1").is_err());
         assert!(Curve::parse("size", "-1").is_err());

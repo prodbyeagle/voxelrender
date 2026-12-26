@@ -41,6 +41,7 @@ impl Drift {
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct Air {
+    /// w: the seconds that have passed, starting over every hour.
     eye: [f32; 4],
     /// How far the slowest particles have come, and how much further the fastest.
     moved: [f32; 4],
@@ -50,6 +51,11 @@ pub struct Air {
 
 // SAFETY: `repr(C)`, and all of it is `f32`s in whole vectors of four, so there is no padding.
 unsafe impl Pod for Air {}
+
+/// Where something is within the part of the world that repeats, in meters.
+pub fn wrapped(place: [f64; 3]) -> [f32; 3] {
+    place.map(|c| c.rem_euclid(REPEAT) as f32)
+}
 
 impl Air {
     /// A layer as seen from a place, in meters.
@@ -65,7 +71,7 @@ impl Air {
                 wrap(eye[0], REPEAT),
                 wrap(eye[1], REPEAT),
                 wrap(eye[2], REPEAT),
-                0.0,
+                wrap(drift.seconds, 3600.0),
             ],
             moved: [x, wrap(fallen(numbers.fall), REPEAT), z, 0.0],
             // Each speed takes a whole number of 16ths of it, which then is a whole number of boxes, too.

@@ -12,17 +12,61 @@
 //!   burning sword. Their particles are stored, fly on their own and hit the world.
 //! - `pool` knows which part of that storage is in use.
 
+use brick_world::{Voxel, materials};
+
 mod air;
 mod effect;
 mod layer;
 mod pool;
 mod sources;
 
-pub use air::{AIR_BOXES, AIR_COUNT, Air, Drift};
+pub use air::{AIR_BOXES, AIR_COUNT, Air, Drift, wrapped};
 pub use effect::{Effect, LayerView, Paint, tables};
 pub use layer::{Color, Curve, Layer, NUMBERS, Numbers, WORDS, numbers_struct};
 pub use pool::POOL_ROOM;
 pub use sources::{MOST_ORDERS, OrderView, Place, SourceId, Sources};
+
+/// Materials of trees and giant mushrooms: what is under them is not ground, and leaves fall from the
+/// first list.
+pub const LEAVES: &[Voxel] = &[
+    materials::LEAVES,
+    materials::LEAVES_LIGHT,
+    materials::BIRCH_LEAVES,
+    materials::BIRCH_LIGHT,
+    materials::AUTUMN_RED,
+    materials::AUTUMN_ORANGE,
+    materials::AUTUMN_YELLOW,
+    materials::BLOSSOM,
+    materials::BLOSSOM_LIGHT,
+    materials::SAVANNA_LEAVES,
+    materials::SAVANNA_LIGHT,
+    materials::MAGIC_LEAVES,
+    materials::MAGIC_LIGHT,
+    materials::WILLOW_LEAVES,
+    materials::WILLOW_LIGHT,
+    materials::JUNGLE_LEAVES,
+    materials::JUNGLE_LIGHT,
+];
+pub const TREES: &[Voxel] = &[
+    materials::PINE_LEAVES,
+    materials::PINE_LIGHT,
+    materials::PALM_LEAVES,
+    materials::MAGIC_GLOW,
+    materials::WOOD,
+    materials::BIRCH_WOOD,
+    materials::DARK_WOOD,
+    materials::MAGIC_WOOD,
+    materials::PINE_WOOD,
+    materials::CHERRY_WOOD,
+    materials::PALM_WOOD,
+    materials::DEAD_WOOD,
+    materials::MUSHROOM_STEM,
+    materials::MUSHROOM_GILLS,
+    materials::MUSHROOM_RED,
+    materials::MUSHROOM_PURPLE,
+    materials::MUSHROOM_GLOW,
+    materials::BROWN_MUSHROOM,
+];
 
 /// The shader, which needs the others of `brick-render` and [`numbers_struct`] before it.
 pub const SHADER: &str = include_str!("../shaders/particles.metal");

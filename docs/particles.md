@@ -1,6 +1,6 @@
 # Particles: a million small cubes
 
-*As of 2026-12-25. Steps 1 to 3 are built: effects as files, everything in the air, everything that starts at a source, a testing ground, and the editor. The rest is a plan. `assets/particles/README.md` explains all keys, in German. Section 3 has numbers of the game and of the prototype before it.*
+*As of 2026-12-25. Steps 1 to 3 are built: effects as files, everything in the air, everything that starts at a source, a testing ground, and the editor. So is what belongs to the air of each biome, with the maps of roofs that it needs (step 5 and part of step 4). The rest is a plan. `assets/particles/README.md` explains all keys, in German. Section 3 has numbers of the game and of the prototype before it.*
 
 **In short:** a system for everything that is small and moves, from rain to a burning sword. An effect is a file made of building blocks, not code, and an editor in the game makes such files with a live view in the world. Particles are cubes made of the same materials as the world, on the grid of 1.25 cm that plants have. A crate of its own, `brick-particles`, says what they are and how they move. The GPU does everything else, without triangles: a compute shader writes them straight into an image. What fills the air has no memory at all, as the place of every particle follows from its number and the time. Everything else is stored and collides with the world.
 
@@ -194,11 +194,14 @@ particles.set_air(snow, 0.6);             // weather and biomes
 - **They belong to the world, not to the camera.** Who walks, walks through them. A particle that leaves the box on one side comes back in on the other, too far away to see.
 - **Wind and falling are added up on the CPU,** as `Wind::blown` does for clouds. A formula with the wind times the time would throw all flakes across the sky whenever the wind changes. They sway with the gusts that also bend the grass.
 
-**A roof over one's head.** For each box, a map of 256² places says how high the highest thing above is, and what it is made of. It comes from rays through the rings along the direction in which rain falls, a sixteenth of them per frame. With it:
+**A roof over one's head** (`find_roofs`). For each box, a map of 256² places says how high the highest thing above is, what it is made of, and how high the ground is, looking through branches and leaves. It comes from rays straight down through the rings, a 32nd of them per frame. Every place keeps its square in the map as the camera moves, and says which part of the world it is about, so that nothing old is taken for something new. With it:
 
-- It does not rain under trees, in caves or below an arch.
-- Where a drop meets the map, a splash of three or four small cubes shows for a moment. That is a formula, too, so a million drops with their splashes store nothing.
-- **Leaves and petals fall from where leaves are,** in their color: pink ones under cherry trees, red ones in the autumn forest. No list of trees is needed. The same map lets powder blow off snow, and sand off dunes.
+- `within = open`: it does not snow under trees, roofs or arches.
+- `within = leaves`: leaves and petals fall where leaves are, in their color. No list of trees is needed.
+- `over_ground`: pollen and fireflies stay close to the ground, also on slopes. The air is cut into layers of that height, of which only the lowest one is there, so none are worked out for nothing.
+- Still to do: where a drop of rain meets the map, a splash of three or four small cubes shows for a moment. That is a formula, too, so a million drops with their splashes store nothing.
+
+**Day and night:** `by_day` and `by_night` say how many there are, by the height of the sun. **Lives:** with `size` or `fade`, particles in the air live again and again, each at its own time, which is how fireflies blink.
 
 ### Stored
 
@@ -317,25 +320,33 @@ Stored particles with all blocks of section 4, `burst`, `start`, `move_to` and `
 
 As in section 7. Still to do with it: more of the effects of the table in section 4. Whatever cannot be made that way shows which block is missing, while adding one is still cheap.
 
-### Step 4: snow and rain
+### Step 4: snow and rain: snow is done
 
-The maps of roofs, splashes, and "below certain materials". Rain itself already works as a file, with tall boxes. Those close to the camera take 0.6 ms, as every row of their pixels is as wide as the box is long. It only has to be as wide as the box. A slider "Regen" next to "Schnee". Which one falls where and when, and thunderstorms, are a matter of the weather (`PLAN.md`, 5.5), which only has to set these two.
+The maps of roofs and "below certain materials" are done, see step 5. Left are splashes and rain. Rain itself already works as a file, with tall boxes. Those close to the camera take 0.6 ms, as every row of their pixels is as wide as the box is long. It only has to be as wide as the box. A slider "Regen" next to "Schnee". Which one falls where and when, and thunderstorms, are a matter of the weather (`PLAN.md`, 5.5), which only has to set these two.
 
 - **Look:** nothing falls below trees and arches. The taiga at night stays spooky, now with snow.
 
-### Step 5: the air of each biome
+### Step 5: the air of each biome: done, but for the light
 
-`particles = name amount, …` in `assets/biomes.cfg`, blended where biomes meet. The grid of light.
+`particles = name amount, …` in `assets/biomes.cfg`. Where biomes meet, both are there by their share, and the air changes over a few seconds when walking from one to the other.
+
+**Few of them.** The first version had hundreds in every view, which was far too many. They should be there for whoever looks, and not lie over the land like confetti. So every biome has one or two effects, with a tenth of what there was.
 
 | Biome | What |
 |---|---|
-| Meadow, flower field | Pollen by day, fireflies at night |
-| Forest, jungle | Dust in rays of sun, single leaves |
-| Cherry grove, autumn forest | Petals, leaves |
-| Swamp | Fireflies, gnats |
-| Magic forest, mushroom land | Glowing dots that rise, spores |
-| Desert, savanna | Sand close to the ground, with wind |
-| Mountains, snow | Powder from the ridges |
+| Meadow, flower field | Pollen and seeds by day, fireflies at night |
+| Forest, jungle | Falling leaves, fireflies |
+| Cherry grove, autumn forest | Petals and leaves, some blown away between the trees |
+| Taiga | Dust, a few fireflies |
+| Swamp | Gnats, fireflies |
+| Magic forest | Glowing dots that rise, glowing leaves |
+| Mushroom land | Spores |
+| Desert, savanna | Sand close to the ground, with the wind |
+| Snow, mountains | Single flakes |
+
+**It costs** about 0.14 ms at 2560×1440 and 100 %, and 0.25 where something glows, as in mushroom land and the magic forest, because bloom then looks at particles, too. The maps of roofs take 0.05 of that. High above the ground and in caves there is none of it, and it costs nothing.
+
+**Left:** the grid of light, so that dust glitters where the sun falls through the trees. Powder from ridges.
 
 ### Step 6: what the player sets off
 
@@ -352,7 +363,7 @@ At 2560×1440 and 100 %, on top of a frame without particles:
 | | Limit |
 |---|---|
 | Nothing to show | 0, and the same image |
-| The air of a biome | 0.3 ms |
+| The air of a biome | 0.3 ms, and 0.4 where it glows |
 | Heavy snow or rain | 0.6 ms |
 | A burning sword, a few hundred particles | 0.25 ms, of which 0.15 for showing, and bloom |
 | A million stored at once, which never happens in the game | 1.2 ms |
