@@ -45,10 +45,6 @@ pub struct Cell {
     bark: u8,
     /// `WET` and `COARSE_WET`.
     flags: u8,
-    /// Where the crown stands, seen from here: how much higher in steps, and how many cells away
-    /// along x and z.
-    foot: i16,
-    foot_cells: [i8; 2],
     /// How far bark reaches up in it. Leaves start there.
     stem: u8,
     /// Structures end on an even number of bytes.
@@ -144,8 +140,6 @@ fn cell(levels: &Levels, (level, own): (usize, &Spot), (next, coarse): (usize, &
     let [coarse_low, coarse_high] = ends(next, coarse);
     let crowns = [own.crown, coarse.crown].map(|crown| crown.map(|c| c.material));
     let crown = |i: usize| crowns[i].or(crowns[1 - i]).unwrap_or(AIR) as u8;
-    let [foot_x, foot, foot_z] = own.crown.map_or([0; 3], |c| c.foot);
-    let cells = |voxels: i32| (voxels >> levels.in_world(level)).clamp(-127, 127) as i8;
     let wet = u8::from(own.is_wet) * WET + u8::from(coarse.is_wet) * COARSE_WET;
     Cell {
         ground: height(ground(level, own)),
@@ -162,8 +156,6 @@ fn cell(levels: &Levels, (level, own): (usize, &Spot), (next, coarse): (usize, &
         coarse_crown: crown(1),
         bark: own.crown.map_or(AIR, |c| c.bark) as u8,
         flags: wet,
-        foot: height(levels.steps(level, foot).round() as i32),
-        foot_cells: [cells(foot_x), cells(foot_z)],
         stem: byte(
             own.crown
                 .map_or(0, |c| levels.steps(level, c.stem).round() as i32),

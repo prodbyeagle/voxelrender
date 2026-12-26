@@ -18,6 +18,10 @@ constant uint ICE = 12;
 
 // The surface of water lies this share of a step below the lowest land.
 constant float WATER_LOW = 0.35;
+// Where the land is cut off, as a share of its radius, and how far below the height that the eye
+// looks at the cut reaches.
+constant float EDGE = 0.97;
+constant float DEPTH = 0.12;
 // How far shadows reach, in cells.
 constant int SHADOW_CELLS = 44;
 
@@ -26,7 +30,7 @@ struct Scene {
     float4 right; // Reaches the right edge of the image at distance 1; `up` likewise.
     float4 up;
     float4 forward;
-    float4 focus; // The middle of the land, at the height that land comes down to. w: its radius.
+    float4 focus; // The middle of the land, at the height that the eye looks at. w: its radius.
     float4 cell;  // Width of a cell, height of a step, how far cells have their own shape, and how
                   // far the land has risen.
     int4 window;  // How many tiles there are along x and z, and how many cells.
@@ -38,7 +42,6 @@ struct Scene {
     float4 near;   // w: brightness of the stars.
     float4 far;    // w: time in seconds.
     float4 size;   // Of the image, in pixels. z: how much the background covers what is behind.
-    float4 toward; // xy: level direction from the middle to the eye, z: how steeply it looks down.
     float4 fog;    // Turns places into squares of what is known: xy is added, and z multiplied
                    // before. w: how far what is new has cleared up.
     int4 fog_size; // Of the window of those squares. z: 1 if there is fog at all.
@@ -61,10 +64,7 @@ struct Cell {
     uchar coarse_crown;
     uchar bark;
     uchar flags; // 1: water, 2: water in the coarser level.
-    short foot; // Where the crown stands, seen from here: how much higher, and how many cells away.
-    char foot_x;
-    char foot_z;
-    uchar stem; // How far bark reaches up in it. Leaves start there.
+    uchar stem;  // How far bark reaches up in it. Leaves start there.
     uchar spare;
 };
 
@@ -80,10 +80,9 @@ struct Field {
     float high;
     float shade; // Everything below this is in the shadow of other cells.
     float known; // How well the land is, from 0 to 1. See `clear_of`.
-    float there; // From 0 at the edge, where the land fades into the background, to 1.
 };
 
-constant Field NOTHING = {NOWHERE, NOWHERE, NOWHERE, NOWHERE, 0.0, 0.0};
+constant Field NOTHING = {NOWHERE, NOWHERE, NOWHERE, NOWHERE, 0.0};
 
 struct Material {
     packed_float3 albedo;
@@ -136,6 +135,11 @@ static float distance_from_middle(float2 at, constant Scene &scene) {
     return distance(at, scene.focus.xz) / scene.focus.w;
 }
 
+// How far a cell has come up while the land rises.
+static float risen_at(float away, int2 world, constant Scene &scene) {
+    return wave(scene.cell.w, away * 0.9 + random(world) * 0.1, 1.4);
+}
+
 static float own_shape(float away, constant Scene &scene) {
     return smoothstep(0.0, 1.0, wave(scene.cell.z, min(away, 1.0), 0.8));
 }
@@ -152,21 +156,6 @@ static const device Cell &cell_at(const device Cell *cells, const device TilePla
 static float settle(float t) {
     float u = t - 1.0;
     return 1.0 + 2.2 * u * u * u + 1.2 * u * u;
-}
-
-// Bends the land for the view. The same as `Bend::apply` in `src/bend.rs`.
-static float bent(float2 place, float top, constant Scene &scene) {
-    float over = top - scene.focus.y;
-    if (over <= 0.0) return top;
-    float2 at = (place - scene.focus.xz) / scene.focus.w;
-    over *= 1.0 - smoothstep(0.58, 0.94, length(at));
-    float near = dot(at, scene.toward.xy);
-    float limit =
-        scene.focus.w * (0.15 + (near > 0.0 ? 0.16 : -1.1) * near) * scene.toward.z / 0.71;
-    float excess = over - limit;
-    if (excess <= 0.0) return scene.focus.y + over;
-    float spring = limit * 0.3;
-    return scene.focus.y + limit + spring * (1.0 - exp(-excess / spring));
 }
 
 // How well a place is known, between the squares that say so.
@@ -209,14 +198,9 @@ prepare_field(const device Cell *cells [[buffer(0)]], const device TilePlace *pl
     if (place.slot == NO_TILE) return;
     float2 middle = (float2(at) + 0.5) * scene.cell.x;
     float away = distance_from_middle(middle, scene);
+    if (away >= EDGE) return;
     int2 world = at + scene.origin.xy;
-    float ragged = random(world);
-    // The land fades into the background, block by block.
-    float there =
-        1.0 - smoothstep(0.76, 0.985,
-                         away + (random(world >> 1, 3) - 0.5) * 0.05 + (ragged - 0.5) * 0.03);
-    if (there <= 0.0) return;
-    float risen = min(wave(scene.cell.w, away * 0.9 + ragged * 0.1, 1.4), place.risen);
+    float risen = min(risen_at(away, world, scene), place.risen);
     if (risen <= 0.0) return;
 
     const device Cell &cell = cell_at(cells, places, at, scene);
@@ -224,12 +208,7 @@ prepare_field(const device Cell *cells [[buffer(0)]], const device TilePlace *pl
     float shape = own_shape(away, scene);
     float2 grounds = float2(cell.ground, cell.coarse_ground);
     float2 tops = select(grounds, float2(-WATER_LOW), bool2(cell.flags & 1, cell.flags & 2));
-    float ground = mix(tops.y, tops.x, shape) * step;
-    float top = bent(middle, ground, scene);
-    // Trees stay upright where the ground bends: all of a crown moves with the ground at its foot.
-    float foot = float(cell.foot) * step;
-    float2 foot_place = middle + float2(cell.foot_x, cell.foot_z) * scene.cell.x;
-    float moved = bent(foot_place, ground + foot, scene) - foot - top;
+    float top = mix(tops.y, tops.x, shape) * step;
     float low = mix(float(cell.coarse_low), float(cell.low), shape) * step;
     float high = mix(float(cell.coarse_high), float(cell.high), shape) * step;
     // Things pop out of the ground once it is there.
@@ -242,10 +221,7 @@ prepare_field(const device Cell *cells [[buffer(0)]], const device TilePlace *pl
         grown *= smoothstep(0.5, 1.0, clear_of(clear, world));
     }
     top -= (1.0 - settle(risen)) * scene.focus.w * 0.45;
-    // Nothing of it is below the ground.
-    if (high > 0.0) high = max(high + moved, 0.0);
-    if (low > 0.0) low = clamp(low + moved, 0.0, high);
-    result = {top, top + low * grown, top + high * grown, NOWHERE, clear, there};
+    result = {top, top + low * grown, top + high * grown, NOWHERE, clear};
 }
 
 // Looks towards the sun. Whatever stands on the ground counts as if it reached down to it.
@@ -271,11 +247,12 @@ kernel void cast_shadows(device Field *field [[buffer(0)]], constant Scene &scen
 struct Corner {
     float4 position [[position]];
     float3 place;
-    float open;          // How much light from the sky gets there.
-    uint cell [[flat]];  // By its place in the window.
-    uint face [[flat]];  // 0 is the top, 1 faces along x, and 2 along z.
-    float base [[flat]]; // Where a side starts.
-    uint edges [[flat]]; // Of a top: one bit for each neighbor that is lower.
+    float open;           // How much light from the sky gets there.
+    uint cell [[flat]];   // By its place in the window.
+    uint face [[flat]];   // 0 is the top, 1 faces along x, and 2 along z.
+    float base [[flat]];  // Where a side starts.
+    uint edges [[flat]];  // Of a top: one bit for each neighbor that is lower.
+    uint is_cut [[flat]]; // Of a side: whether it is where the land is cut off.
 };
 
 static float4 on_screen(float3 place, constant Scene &scene) {
@@ -347,6 +324,7 @@ vertex Corner ground_vertex(uint vertex_id [[vertex_id]], uint instance [[instan
     out.face = place.quad;
     out.base = 0.0;
     out.edges = 0;
+    out.is_cut = 0;
     float step = scene.cell.y;
     if (place.quad == 0) {
         float2 at = (float2(place.at) + float2(place.corner)) * scene.cell.x;
@@ -364,8 +342,14 @@ vertex Corner ground_vertex(uint vertex_id [[vertex_id]], uint instance [[instan
     } else {
         int2 side = toward_eye(place, scene);
         float next = field_at(field, place.at + side, scene).top;
-        // Beyond the edge. Nobody sees much of that, as the land has faded there.
-        if (next == NOWHERE) next = own.top - step * 2.0;
+        if (next == NOWHERE) {
+            // At the edge, the side reaches all the way down, or one would look into mountains from
+            // below. Elsewhere, the neighbor is only not there yet.
+            float2 beyond = (float2(place.at + side) + 0.5) * scene.cell.x;
+            out.is_cut = distance_from_middle(beyond, scene) >= EDGE;
+            next = own.top - step * 2.0;
+            if (out.is_cut) next = min(next, scene.focus.y - scene.focus.w * DEPTH);
+        }
         if (next >= own.top) return nothing();
         out.place = side_corner(place, side, next, own.top, scene);
         out.base = next;
@@ -455,7 +439,7 @@ static float3 backdrop(float2 pixel, constant Scene &scene) {
     return color;
 }
 
-// Land that fades into the background towards its edge, over whatever is behind that.
+// Land that fades into the background where `there` is below 1, over whatever is behind that.
 static float4 finish_land(float3 color, float there, float2 pixel, constant Scene &scene) {
     float4 land = finish(color, pixel);
     if (there >= 1.0) return land;
@@ -564,10 +548,11 @@ fragment float4 ground_fragment(Corner in [[stage_in]], const device Cell *cells
         float3 top =
             mix(albedo_of(materials, cell.coarse_top), albedo_of(materials, cell.top), shape);
         float3 deep = albedo_of(materials, layer < 5 ? cell.soil : cell.rock);
-        // Where land comes down towards the edge or into the fog, it is not a cliff, and stays as
-        // green as above.
-        float slopes = max(smoothstep(0.50, 0.72, away), smoothstep(1.0, 0.9, own.known));
-        deep = mix(deep, top * 0.85, slopes);
+        // Where land comes down into the fog, it is not a cliff, and stays as green as above. So do
+        // blocks that are still on their way up.
+        float green = max(smoothstep(1.0, 0.9, own.known),
+                          smoothstep(1.0, 0.8, risen_at(away, world, scene)));
+        deep = mix(deep, top * 0.85, green);
         albedo = layer == 0 ? top : deep;
         // Every block has its own shade, and rock lies in layers.
         albedo *= 0.88 + 0.24 * random(world, layer);
@@ -602,7 +587,9 @@ fragment float4 ground_fragment(Corner in [[stage_in]], const device Cell *cells
             (uint4(in.edges) >> uint4(0, 1, 2, 3) & 1) != 0;
         if (any(at_edge)) color *= 1.0 + 0.45 * smoothstep(0.35, 0.12, line);
     }
-    return finish_land(color, own.there, in.position.xy, scene);
+    float there = 1.0;
+    if (in.is_cut) there = smoothstep(0.0, scene.focus.w * DEPTH, in.place.y - in.base);
+    return finish_land(color, there, in.position.xy, scene);
 }
 
 fragment float4 crown_fragment(Corner in [[stage_in]], const device Cell *cells [[buffer(0)]],
@@ -619,7 +606,7 @@ fragment float4 crown_fragment(Corner in [[stage_in]], const device Cell *cells 
     int layer = in.face == 0 ? 0 : int(floor((own.high - in.place.y) / step + 1e-3));
     float middle = in.face == 0 ? own.high : own.high - (float(layer) + 0.5) * step;
     uint material = shape > 0.5 ? cell.crown : cell.coarse_crown;
-    // Counted from the top, as all of a crown may have moved with the ground at its foot.
+    // Counted from the top, as the bottom may be where the trunk meets the ground.
     float leaves = own.high - float(cell.high - cell.stem) * step;
     if (cell.bark != AIR && in.face != 0 && middle < leaves) material = cell.bark;
     float3 albedo = albedo_of(materials, material);
@@ -632,7 +619,7 @@ fragment float4 crown_fragment(Corner in [[stage_in]], const device Cell *cells 
     float lit = smoothstep(-0.55, 0.55, (middle - own.shade) / step);
     float3 normal = normal_of(in.face, in.place, scene);
     float3 color = albedo * (light_on(normal, lit, open, in.place, scene) + emission * 0.6);
-    return finish_land(color, own.there, in.position.xy, scene);
+    return finish(color, in.position.xy);
 }
 
 struct Block {
