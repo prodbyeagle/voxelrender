@@ -9,7 +9,8 @@
 //! flat land keep their detail, which looks as if water had worn the land down.
 
 use crate::noise::Octaves;
-use brick_core::{Config, math::smoothstep};
+use brick_core::Config;
+use brick_core::math::{hash, smoothstep};
 
 /// Where it is colder than this, snow lies and water is frozen.
 pub const FROST: f32 = -0.78;
@@ -71,6 +72,14 @@ pub struct Landform {
     pub snow_line: f32,
     /// Height of dunes, where biomes have them.
     pub dunes: f32,
+    /// Heights of pillars of rock, of land between gorges, of round hills, and of columns in the ground,
+    /// where biomes have them.
+    pub towers: f32,
+    pub canyons: f32,
+    pub domes: f32,
+    pub columns: f32,
+    /// How soon weird land begins.
+    pub weirdness: f32,
 }
 
 impl From<&Config> for Landform {
@@ -105,6 +114,11 @@ impl From<&Config> for Landform {
             rock_slope: config.rock_slope,
             snow_line: config.snow_line,
             dunes: config.dunes,
+            towers: config.rock_towers,
+            canyons: config.gorges,
+            domes: config.round_hills,
+            columns: config.rock_columns,
+            weirdness: config.weirdness,
         }
     }
 }
@@ -144,6 +158,18 @@ mod size {
     pub const CLIFF: f64 = 120.0;
     pub const MESA: f64 = 110.0;
     pub const DUNE: f64 = 19.0;
+    /// Of the squares that hold one tower, one round hill or one column each.
+    pub const TOWERS: [f64; 2] = [38.0, 21.0];
+    pub const DOMES: [f64; 2] = [70.0, 31.0];
+    pub const COLUMN: f64 = 2.6;
+    /// Between neighboring gorges.
+    pub const GORGE: f64 = 260.0;
+    /// Weird land begins this far from the start of the world, and is as weird and as common as it gets
+    /// after so much more.
+    pub const WEIRD_FROM: f64 = 2500.0;
+    /// Magic begins between these.
+    pub const MAGIC_FROM: [f32; 2] = [1000.0, 2200.0];
+    pub const WEIRD_GROWS: f64 = 8000.0;
 
     /// Heights.
     pub const INLAND: f32 = 4.6;
@@ -154,6 +180,9 @@ mod size {
     pub const CLIFFS: f32 = 4.8;
     pub const MESAS: f32 = 10.5;
     pub const TERRACE: f32 = 2.4;
+    pub const TOWER: f32 = 30.0;
+    pub const PLATEAU: f32 = 17.0;
+    pub const COLUMNS: f32 = 1.5;
     pub const LAKE: f32 = 2.4;
     /// Rivers: half the width of the water, and the depth.
     pub const RIVER: f32 = 2.6;
@@ -187,6 +216,11 @@ pub struct Slow {
     /// Height of cliffs, and of mesas, in meters.
     pub cliffs: f32,
     pub mesas: f32,
+    /// As in [`Landform`].
+    pub towers: f32,
+    pub canyons: f32,
+    pub domes: f32,
+    pub columns: f32,
     /// Share of the steps, from 0 to 1.
     pub terraces: f32,
     pub temperature: f32,
@@ -194,6 +228,8 @@ pub struct Slow {
     pub magic: f32,
     /// The same as `magic`, but changing over a longer distance.
     pub soft_magic: f32,
+    /// As in [`crate::Climate`].
+    pub weirdness: f32,
     /// Caves are open to the surface where this is above 0.
     pub entrance: f32,
 }
@@ -211,11 +247,16 @@ impl Slow {
             dunes: mix(a.dunes, b.dunes),
             cliffs: mix(a.cliffs, b.cliffs),
             mesas: mix(a.mesas, b.mesas),
+            towers: mix(a.towers, b.towers),
+            canyons: mix(a.canyons, b.canyons),
+            domes: mix(a.domes, b.domes),
+            columns: mix(a.columns, b.columns),
             terraces: mix(a.terraces, b.terraces),
             temperature: mix(a.temperature, b.temperature),
             moisture: mix(a.moisture, b.moisture),
             magic: mix(a.magic, b.magic),
             soft_magic: mix(a.soft_magic, b.soft_magic),
+            weirdness: mix(a.weirdness, b.weirdness),
             entrance: mix(a.entrance, b.entrance),
         }
     }
@@ -278,6 +319,7 @@ impl Warped {
 
 /// Everything that does not change while a world exists.
 pub struct Land {
+    seed: u32,
     shape: Landform,
     /// Meters in the world per meter here.
     scale: f32,
@@ -303,11 +345,13 @@ pub struct Land {
     dunes: Octaves,
     cliffs: Octaves,
     mesas: Octaves,
+    gorges: Octaves,
     rivers: Option<Octaves>,
     bends: [[Octaves; 2]; 3],
     streams: Octaves,
     lakes: Octaves,
     climate: [Octaves; 3],
+    weirdness: Octaves,
     /// Meters per unit of temperature, higher up.
     lapse: f32,
 }
@@ -325,6 +369,7 @@ impl Land {
         let mountain = size(shape.mountain_size);
         let biome = size(biome_size);
         let mut land = Self {
+            seed,
             shape,
             scale: shape.land_size.max(0.05),
             warp: [
@@ -347,6 +392,7 @@ impl Land {
             dunes: octaves(0xD07E, size::DUNE, 2, 0.3),
             cliffs: octaves(0xC11F, size::CLIFF, 5, 0.45),
             mesas: octaves(0x3E5A, size::MESA, 5, 0.45),
+            gorges: octaves(0x60C6, size::GORGE, 3, 0.4),
             rivers: (shape.rivers > 0.01)
                 .then(|| octaves(0x7171, size::RIVERS / f64::from(shape.rivers), 1, 0.4)),
             bends: std::array::from_fn(|i| {
@@ -361,6 +407,7 @@ impl Land {
                 octaves(0x4D01, 2600.0 * biome, 2, 0.5),
                 octaves(0x3A61, 3200.0 * biome, 2, 0.5),
             ],
+            weirdness: octaves(0x57A6, 4600.0 * biome, 2, 0.35),
             lapse: (shape.snow_line - COOLS_FROM).max(1.0) / -FROST,
         };
         land.calibrate();
@@ -438,7 +485,12 @@ impl Land {
 
         let mountain_map = self.mountain_map(wx, wz);
         let [start, full] = self.mountain_threshold;
-        let rise = smoothstep(start, full, mountain_map);
+        // Without mountains, both are infinite.
+        let rise = if start.is_finite() {
+            smoothstep(start, full, mountain_map)
+        } else {
+            0.0
+        };
         let mountains = shape.mountain_height.max(0.0) * rise * smoothstep(-0.08, 0.22, inland);
 
         let hilly = self.hilly.sum(wx, wz, 0.0)[0];
@@ -476,6 +528,9 @@ impl Land {
 
         // Noise rarely gets past 0.6. Stretch it to about -1 to 1.
         let [temperature, moisture, magic] = self.climate.map(|map| map.sum(wx, wz, 0.0)[0] * 1.7);
+        // Nor does the world begin next to magic.
+        let away = (x.hypot(z) * f64::from(self.scale)) as f32;
+        let magic = magic - 1.6 * smoothstep(size::MAGIC_FROM[1], size::MAGIC_FROM[0], away);
         Slow {
             inland,
             mountains,
@@ -487,13 +542,40 @@ impl Land {
             // Not where the land sinks into the sea, or beaches would end at walls.
             cliffs: size::CLIFFS * shape.cliffs.max(0.0) * smoothstep(0.03, 0.14, inland),
             mesas: size::MESAS * shape.mesas.max(0.0) * smoothstep(0.03, 0.14, inland),
+            towers: shape.towers.max(0.0),
+            canyons: shape.canyons.max(0.0),
+            domes: shape.domes.max(0.0),
+            columns: shape.columns.max(0.0),
             terraces: shape.terraces,
             temperature,
             moisture,
             magic: smoothstep(0.34, 0.46, magic),
             soft_magic: smoothstep(0.1, 0.7, magic),
+            weirdness: self.weirdness_at([x, z], [wx, wz]),
             entrance: 0.0,
         }
+    }
+
+    /// Around the start, all land is usual. Further out, there are islands of weird land, rare at first,
+    /// and the further away, the weirder they can get. That is in their middle.
+    fn weirdness_at(&self, [x, z]: [f64; 2], warped: [f64; 2]) -> f32 {
+        let sooner = f64::from(self.scale) * f64::from(self.shape.weirdness.max(0.0));
+        let away = (x.hypot(z) * sooner / size::WEIRD_FROM) as f32;
+        if away <= 1.0 {
+            return -1.0;
+        }
+        let far = ((away - 1.0) * (size::WEIRD_FROM / size::WEIRD_GROWS) as f32).min(1.2);
+        let map = self.weirdness.sum(warped[0], warped[1], 0.0)[0] + 0.04 * far;
+        let island = smoothstep(0.17, 0.45, map);
+        if island <= 0.0 {
+            return -1.0;
+        }
+        // Not all islands get as weird as they could, or there would be only one kind of them far out.
+        let [x, z] = warped.map(|c| c * 0.45 + 70_000.0);
+        let kind = 0.45 + 0.55 * smoothstep(-0.2, 0.2, self.weirdness.sum(x, z, 0.0)[0]);
+        // Weird land begins a little above 0.25. That is where this starts, too.
+        let most = 0.25 + 0.75 * far * kind;
+        (island * (most + 1.0) - 1.0).min(1.0)
     }
 
     /// Height of the ground without rivers, lakes and beaches, which do not depend on it.
@@ -588,6 +670,9 @@ impl Land {
             let storeys = smoothstep(0.16, 0.185, mesa) * 0.6 + smoothstep(0.31, 0.335, mesa) * 0.4;
             raised += slow.mesas * storeys;
         }
+        if slow.weirdness > 0.0 {
+            raised += self.weird_forms(slow, [x, z], detail);
+        }
         let mut height = self.base(slow.inland) + raised;
         if shape.bumps > 0.0 {
             height += self.bumps.sum(x, z, detail)[0] * size::BUMPS * shape.bumps;
@@ -600,6 +685,120 @@ impl Land {
             height += smoothstep(1.0, 0.1, away) * slow.dunes;
         }
         height
+    }
+
+    /// What there is only in weird lands.
+    fn weird_forms(&self, slow: &Slow, [x, z]: [f64; 2], detail: f64) -> f32 {
+        // Not where the land sinks into the sea.
+        let inland = smoothstep(0.02, 0.16, slow.inland);
+        if inland <= 0.0 {
+            return 0.0;
+        }
+        // Rivers have room on both sides, instead of cutting through whatever stands there.
+        let dry = if self.rivers.is_some() {
+            smoothstep(12.0, 48.0, slow.river_distance()) * (1.0 - slow.lake)
+        } else {
+            1.0
+        };
+        let mut raised = 0.0;
+        if slow.canyons > 0.02 {
+            // Walls are never straight, and rubble lies at their foot.
+            let rough = self.crags.sum(x, z, detail)[0] * 0.016;
+            let line = self.gorges.sum(x, z, detail)[0].abs() + rough;
+            // Three steps down, with ledges between them.
+            let wall = smoothstep(0.02, 0.075, line) * 0.22
+                + smoothstep(0.075, 0.09, line) * 0.40
+                + smoothstep(0.13, 0.15, line) * 0.38;
+            raised += size::PLATEAU * slow.canyons * wall * (0.25 + 0.75 * dry);
+        }
+        if slow.domes > 0.02 && dry > 0.0 {
+            raised += self.domes(x, z, detail) * slow.domes * dry;
+        }
+        if slow.towers > 0.02 && dry > 0.0 {
+            raised += self.towers(x, z, detail) * slow.towers * dry;
+        }
+        if slow.columns > 0.02 && detail < size::COLUMN {
+            raised += self.columns(x, z) * slow.columns;
+        }
+        raised * inland
+    }
+
+    /// Asks for the squares of a grid around a place. `add` gets how far away the thing in a square is,
+    /// in meters, and four numbers from 0 to 1 that make it different from others.
+    fn things(&self, salt: u32, cell: f64, [x, z]: [f64; 2], mut add: impl FnMut(f32, [f32; 4])) {
+        let [cell_x, cell_z] = [x, z].map(|c| (c / cell).floor() as i32);
+        for i in 0..9 {
+            let [column, row] = [cell_x + i % 3 - 1, cell_z + i / 3 - 1];
+            let h = hash(self.seed ^ salt, column, 0, row);
+            let place = hash(h, 1, 0, 0);
+            let part = |h: u32, shift: u32| (h >> shift & 0xFF) as f32 / 255.0;
+            let middle = |c: i32, at: f32| (f64::from(c) + 0.2 + 0.6 * f64::from(at)) * cell;
+            let away = (x - middle(column, part(place, 0))).hypot(z - middle(row, part(place, 8)));
+            add(away as f32, [0, 8, 16, 24].map(|shift| part(h, shift)));
+        }
+    }
+
+    /// Pillars of rock that stand in groups. Water and wind have worked on them: their outline has
+    /// clefts, their sides have ledges where something grows, and rubble lies around them.
+    fn towers(&self, x: f64, z: f64, detail: f64) -> f32 {
+        let group = self.hilly.sum(x, z, 0.0)[0];
+        let clefts = self.crags.sum(x * 1.7, z * 1.7, detail)[0];
+        let grain = self.bumps.sum(x * 2.3, z * 2.3, detail)[0];
+        // Not the same as the clefts, or tops would be high where the outline reaches far.
+        let top = self.hills.sum(x * 2.0, z * 2.0, detail)[0];
+        let mut height = 0.0f32;
+        for (salt, cell) in (0x70E2..).zip(size::TOWERS) {
+            self.things(salt, cell, [x, z], |away, [is_there, wide, high, _]| {
+                if is_there > 0.40 + group * 0.9 {
+                    return;
+                }
+                let radius = cell as f32 * (0.15 + 0.17 * wide);
+                let share = away / radius + clefts * 0.30 + grain * 0.10;
+                if share > 1.9 {
+                    return;
+                }
+                let tall = size::TOWER * (0.3 + 0.7 * high) * (cell / size::TOWERS[0]) as f32;
+                // Three storeys, each with a ledge, the lowest one the widest.
+                let storeys = smoothstep(1.12, 0.98, share) * 0.38
+                    + smoothstep(0.90, 0.78, share) * 0.34
+                    + smoothstep(0.66, 0.54, share) * 0.18;
+                let rubble = smoothstep(1.9, 1.0, share) * 0.10;
+                height = height.max(tall * (storeys + rubble) * (1.0 + 0.18 * top));
+            });
+        }
+        height
+    }
+
+    /// Round, gentle hills that run into each other.
+    fn domes(&self, x: f64, z: f64, detail: f64) -> f32 {
+        let mut height = 0.0f32;
+        let uneven = self.hills.sum(x, z, detail)[0] * 0.25;
+        for (salt, cell) in (0xD03E..).zip(size::DOMES) {
+            if cell * 0.4 < detail {
+                break;
+            }
+            self.things(salt, cell, [x, z], |away, [is_there, wide, high, _]| {
+                let radius = cell as f32 * (0.28 + 0.26 * wide);
+                let share = away / radius + uneven;
+                if is_there < 0.75 && share < 1.0 {
+                    let bow = 1.0 - share.max(0.0) * share.max(0.0);
+                    height += bow * bow * radius * (0.16 + 0.16 * high);
+                }
+            });
+        }
+        height
+    }
+
+    /// The height of the column that a place belongs to: the one whose middle is the closest.
+    fn columns(&self, x: f64, z: f64) -> f32 {
+        let (mut closest, mut height) = (f32::INFINITY, 0.0);
+        self.things(0xBA5A, size::COLUMN, [x, z], |away, [_, _, high, _]| {
+            if away < closest {
+                (closest, height) = (away, high);
+            }
+        });
+        let area = self.hills.sum(x, z, 0.0)[0];
+        size::COLUMNS * height * smoothstep(-0.25, 0.35, area)
     }
 
     /// Adds lakes, rivers and beaches to the height from [`Land::rough`]. In meters.
@@ -738,5 +937,127 @@ mod tests {
                 / 4000.0;
             assert!((wet - ocean).abs() < 0.08, "{wet} instead of {ocean}");
         }
+    }
+
+    /// Land far away may look weird, but one has to be able to walk there. It once was full of
+    /// smooth walls, with rivers that cut through them like a knife.
+    #[test]
+    fn weird_land_is_mostly_gentle() {
+        let plain = Landform {
+            mountain_share: 0.0,
+            cliffs: 0.0,
+            mesas: 0.0,
+            towers: 0.0,
+            canyons: 0.0,
+            domes: 0.0,
+            columns: 0.0,
+            ..Landform::default()
+        };
+        for (name, shape) in [
+            (
+                "towers",
+                Landform {
+                    towers: 1.5,
+                    ..plain
+                },
+            ),
+            (
+                "canyons",
+                Landform {
+                    canyons: 1.1,
+                    ..plain
+                },
+            ),
+            (
+                "domes",
+                Landform {
+                    domes: 1.3,
+                    ..plain
+                },
+            ),
+            (
+                "columns",
+                Landform {
+                    columns: 1.2,
+                    ..plain
+                },
+            ),
+        ] {
+            let land = Land::new(3, shape, 1.0);
+            let (mut dry, mut steep, mut banks, mut walls) = (0, 0, 0, 0);
+            for i in 0..12_000 {
+                let [x, z] = [i % 109, i / 109].map(|c| f64::from(c) * 31.7 - 1700.0);
+                let weird = |x, z| Slow {
+                    weirdness: 1.0,
+                    ..land.slow(x, z)
+                };
+                let slow = weird(x, z);
+                if slow.inland < 0.1 {
+                    continue;
+                }
+                let height = |x, z| land.surface(&weird(x, z), x, z, 0.0);
+                let here = height(x, z);
+                assert!(here.is_finite(), "{name} at {x} {z}");
+                let slope = (height(x + 1.0, z) - here).hypot(height(x, z + 1.0) - here);
+                dry += 1;
+                steep += usize::from(slope > 1.2);
+                if (4.0..9.0).contains(&slow.river_distance()) {
+                    banks += 1;
+                    walls += usize::from(here > 9.0);
+                }
+            }
+            println!("{name}: {steep} of {dry} are steep, {walls} of {banks} banks are walls");
+            assert!(steep * 100 < dry * 18, "{name}: {steep} of {dry} are steep");
+            assert!(
+                walls * 100 <= banks * 10,
+                "{name}: {walls} of {banks} are walls"
+            );
+        }
+    }
+
+    /// Everyone gets to know the usual world first, and has to search for the weird one.
+    #[test]
+    fn weird_land_is_rare_and_far_away() {
+        let mut shares = [[0.0f32; 4]; 4];
+        let rings = [0.0, 3000.0, 6000.0, 12_000.0, 20_000.0];
+        for seed in 0..12 {
+            let land = Land::new(seed, Landform::default(), 1.0);
+            for (ring, ends) in rings.windows(2).enumerate() {
+                for i in 0..1500 {
+                    let part = (f64::from(i) * 0.618_034).fract();
+                    // As many everywhere in the ring.
+                    let away = (ends[0] * ends[0] * (1.0 - part) + ends[1] * ends[1] * part).sqrt();
+                    let (sin, cos) = (f64::from(i) * 0.37).sin_cos();
+                    let weirdness = land.slow(cos * away, sin * away).weirdness;
+                    assert!((-1.0..=1.0).contains(&weirdness));
+                    let step = [0.375, 0.625, 0.875]
+                        .iter()
+                        .filter(|s| weirdness > **s)
+                        .count();
+                    shares[ring][step] += 1.0 / (12.0 * 1500.0);
+                }
+            }
+        }
+        for (ring, share) in rings.iter().zip(shares) {
+            println!(
+                "from {ring} m: {:.1} % usual, then {:.1?} %",
+                share[0] * 100.0,
+                share[1..].iter().map(|s| s * 100.0).collect::<Vec<_>>()
+            );
+        }
+        let land = Land::new(1, Landform::default(), 1.0);
+        let near = |i: i32| land.slow(f64::from(i % 40 - 20) * 50.0, f64::from(i / 40 - 20) * 50.0);
+        assert!((0..1600).all(|i| near(i).magic < 0.5), "magic at the start");
+        assert_eq!(
+            shares[0][0],
+            shares[0].iter().sum::<f32>(),
+            "weird land at the start"
+        );
+        let weird = shares.map(|share| share[1..].iter().sum::<f32>());
+        assert!(weird.is_sorted(), "{weird:?}");
+        assert!(weird[1] > 0.005 && weird[1] < 0.08, "{weird:?}");
+        assert!(weird[3] > 0.1 && weird[3] < 0.25, "{weird:?}");
+        // Far out, there is some of every kind.
+        assert!(shares[3][1..].iter().all(|s| *s > 0.02), "{shares:?}");
     }
 }

@@ -228,7 +228,7 @@ impl Builder {
         let cell_size = (BRICK_SIZE as i32) << level;
         let old = self.rings[level].take();
         let terrain = &self.terrain;
-        terrain.grow_trees(level, self.threads);
+        terrain.grow_trees(level, origin, self.threads);
 
         let first = origin.map(|o| o / cell_size);
         let grounds = Grounds::new(terrain, level, [first[0], first[2]], CELLS);
@@ -555,7 +555,7 @@ mod tests {
         // If you changed the generator deliberately, update these values.
         assert_eq!(
             hash,
-            [0xbddb_560d_2cff_b604, 0x5b75_47a3_4a44_629c],
+            [0x96e5_a99f_1cb4_27f6, 0xc4cd_b7f7_b56e_49e7],
             "new hashes: {hash:#018x?}"
         );
     }

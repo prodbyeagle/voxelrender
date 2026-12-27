@@ -113,7 +113,20 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "water_world",
         ],
     ),
-    (LAND, "Boden", &["rock_slope", "snow_line", "dunes"]),
+    (
+        LAND,
+        "Boden",
+        &[
+            "rock_slope",
+            "snow_line",
+            "dunes",
+            "weirdness",
+            "rock_towers",
+            "gorges",
+            "round_hills",
+            "rock_columns",
+        ],
+    ),
     (LAND, "Höhlen", &["caves", "cave_size", "crystals"]),
     (
         SKY,
@@ -535,8 +548,8 @@ fn info_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) {
     ui.line(
         "Klima",
         &format!(
-            "Wärme {:+.2}  Nässe {:+.2}  Magie {:.2}",
-            climate.temperature, climate.moisture, climate.magic
+            "Wärme {:+.2}  Nässe {:+.2}  Magie {:.2}  Weirdness {:+.2}",
+            climate.temperature, climate.moisture, climate.magic, climate.weirdness
         ),
     );
     let ground = site.height as f32 * meters;

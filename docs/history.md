@@ -56,12 +56,27 @@ Maps of temperature, moisture and magic choose one of 14 biomes: meadow, flower 
 
 **Generating is faster.** The maps use 2D gradient noise, which brings its slope along and needs half the work of the 3D noise before. Mountains, hills and bumps are worked out every third of a meter, once for all bricks around, with smooth curves in between. Straight lines in between showed as a pattern of bare rock along the crests of dunes. Caves look up their two noises at the corners of a brick only and blend those, which also makes tunnels rounder. Trees are copied from models instead of worked out for every voxel.
 
+## 3a. Weird lands: done 2026-12-27
+
+For two days the world was a hundred planets instead of one without an end. That was given up, see [`ideen.md`](ideen.md), but its biomes stayed. There are 13 more, which only exist far from the start.
+
+- **Everyone starts in the usual world, and has to search for the weird one** (`Land::weirdness_at`). Every place has a weirdness from -1 to 1, and so has every biome (`weirdness` in `assets/biomes.cfg`). Up to 0.25 the land is usual. The weird biomes are at 0.5, 0.75 and 1. There is none within 3 km of the start. Magic forests and mushroom land begin at about 1.5 km, too. Up to 6 km it is 6 % of the land, up to 12 km 13 %, and further out 17 %. It comes as islands with the weirdest land in their middle, so one sees it coming. A test holds these shares.
+- **Biomes of different steps are chosen apart**, like those with magic. All 27 in one climate would have been one mix, as more than about 14 do not fit between hot and cold. The kind of land blends over a much wider band than the ground, or there would be walls.
+- **Forms of land that nothing else has:** towers of rock, gorges, round hills, and ground made of columns (`towers`, `canyons`, `domes`, `columns`). The first ones were pure formulas: smooth walls, and rivers that cut through them like a knife. Now outlines have clefts, sides have ledges, rubble lies at the foot, and all of it keeps away from rivers. A test counts how much of the land is steep.
+- **Only trees that are around get models** (`Terrain::grow_trees`). With all of them grown at the start, the world took 9 % longer to load. Now it is about 4 %.
+- **Landmarks** of their own: ribs of something huge, chimneys of lava, monoliths, claws and plates of rock.
+- **Lava is water** with a `water_glow` of 2.
+- **Dark lands glow.** `dark` takes away light of the sky, and `glow` makes crystals and plants brighter there, so that they light up the ground around them.
+- **Grass has 16 colors** instead of 8. For that, the voxel of a plant has one bit less for its shape. With 29 of 32 shapes, there is little room left.
+
 ## 3b. Light
 
 In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 2.1 ms: shadows 1.2 ms (sun fields 0.5 ms of that), light cache 0.5 ms, indirect light 0.3 ms, smoothing 0.1 ms. Measured with the switches: "Einfach" removes the light cache and indirect light (about 0.5 ms saved at 720p) and keeps shadows. Shadows off removes the sun-field search (about 0.2 ms). Both together save about 0.8 ms at 720p.
 
 - The light cache traces 320 × 180 paths per frame at up to 60 FPS, fewer at higher frame rates, and a quarter of them once the view has rested.
 - The sun-field search is the largest single light step.
+
+**The sky** (`brick-render/src/heaven.rs`, `heaven.metal`): the sun and the moon are balls of voxels, and other galaxies are discs of them. They are drawn once into small pictures, and the sun eight times a second, as its surface moves. Stars of three sizes twinkle and turn with the sky, a band of dust lies across it, and now and then a star falls. Compared with the square sun and plain stars before, it costs 1 to 2 % by day and 4 to 5 % at night, and 0.6 ms if the night sky fills the whole image.
 
 ## 4. A proper game around it: done
 

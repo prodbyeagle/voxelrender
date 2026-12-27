@@ -6,7 +6,8 @@
 //! at any level of detail, where a voxel is `1 << level` world voxels wide.
 
 use crate::biome::{
-    Biome, Climate, MOISTURE_WEIGHT, MOST_GIANT_REACH, MOST_REACH, MOST_SHRUB_REACH, included,
+    Biome, Climate, MOISTURE_WEIGHT, MOST_GIANT_REACH, MOST_REACH, MOST_SHRUB_REACH, WEIRD_STEPS,
+    included,
 };
 use crate::land::{COOLS_FROM, FROST, Land, Landform, Slow};
 use crate::landmarks::{Landmark, LandmarkKind, layer};
@@ -29,8 +30,7 @@ const SEA_LEVEL: i32 = 0;
 /// Caves reach down to this height, and are filled with lava up to another.
 const CAVE_BOTTOM: i32 = -320;
 const LAVA_LEVEL: i32 = -256;
-/// The open sea: its color, and how far one can see in it, in meters.
-const SEA_COLOR: [f32; 3] = [0.008, 0.075, 0.165];
+/// How far one can see in the open sea, in meters.
 const SEA_CLARITY: f32 = 2.0;
 /// Caves stay this far below the ground, except where there are entrances.
 const CAVE_COVER: i32 = 30;
@@ -79,6 +79,15 @@ const BLEND: f32 = 0.04;
 /// Magic lands blend with others where magic is this close to half. It rises quickly, within tens of
 /// meters, so nearly all of the way up is needed for that.
 const MAGIC_BLEND: f32 = 0.48;
+/// Biomes that are chosen apart from others: the usual ones, those with magic, and those of each step of
+/// weirdness.
+const GROUPS: usize = 2 + WEIRD_STEPS;
+/// Lands of two steps of weirdness blend this close to the middle between them.
+const WEIRD_BLEND: f32 = 0.018;
+/// The same for the light, the air and the water.
+const WEIRD_MOOD: f32 = 0.05;
+/// The shape of the land goes over from one to the other in a much wider band, or there would be walls.
+const WEIRD_SLOPE: f32 = 0.11;
 /// Snow gets thinner over this much temperature to either side of [`FROST`].
 const THAW: f32 = 0.035;
 /// How much the temperature varies from place to place for that. Climate changes slowly, so more
@@ -139,7 +148,7 @@ pub struct Terrain {
     settings: WorldSettings,
     biomes: Vec<Biome>,
     /// Of all biomes, first of those without magic and then of those with it.
-    zones: [Vec<Zone>; 2],
+    zones: [Vec<Zone>; GROUPS],
     scale: Scale,
     stage: Option<Stage>,
     sizes: Sizes,
@@ -523,9 +532,9 @@ impl Terrain {
         let voxels = |meters: f32| (meters / scale.meters()).ceil() as i32;
         let tree_levels = scale.levels(TREE_VOXELS);
         let canopies = biomes.iter().map(|biome| canopy(biome, trees)).collect();
-        let zones = [false, true].map(|has_magic| {
+        let zones = std::array::from_fn(|group| {
             let all = biomes.iter().enumerate();
-            let here = all.filter(|(_, biome)| (biome.climate.magic > 0.5) == has_magic);
+            let here = all.filter(|(_, biome)| group_of(&biome.climate) == group);
             here.map(|(i, biome)| Zone {
                 biome: i as u8,
                 temperature: biome.climate.temperature,
@@ -616,36 +625,64 @@ impl Terrain {
         let opening = perlin(self.seed ^ 0xE27, px, 0.5, pz);
         // Rare, or tunnels just under the ground would lie open as trenches all over mountains.
         slow.entrance = (opening - 0.55).min((slow.mountains - 25.0) / 25.0);
-        // Blend what biomes do to the ground, or there would be steps between them. Biomes with
-        // magic and those without are blended apart, and then over the wide edge of magic lands,
-        // as hills that shrink within a few meters would be cliffs.
-        let mut sums = [[0.0f32; 6]; 2];
-        for biome in &self.biomes {
-            let t = slow.temperature - biome.climate.temperature;
-            let m = (slow.moisture - biome.climate.moisture) * MOISTURE_WEIGHT;
-            let weight = (-(t * t + m * m) * 5.0).exp() + 1e-9;
-            let sum = &mut sums[usize::from(biome.climate.magic > 0.5)];
-            let factors = [
-                biome.hills,
-                biome.dunes,
-                biome.terraces,
-                biome.cliffs,
-                biome.mesas,
-                1.0,
-            ];
-            for (sum, value) in sum.iter_mut().zip(factors) {
-                *sum += value * weight;
+        // Blend what biomes do to the ground, or there would be steps between them. Each group of
+        // biomes is blended apart, and then over the wide edge of magic and of weird lands, as hills
+        // that shrink within a few meters would be cliffs.
+        let parts = group_parts(slow.soft_magic, slow.weirdness, WEIRD_SLOPE);
+        let mut factors = [0.0f32; 9];
+        let mut all = 0.0;
+        for (group, part) in parts.into_iter().enumerate() {
+            if part <= 0.0 || self.zones[group].is_empty() {
+                continue;
             }
+            let mut sum = [0.0f32; 9];
+            let mut total = 0.0;
+            for zone in &self.zones[group] {
+                let biome = &self.biomes[usize::from(zone.biome)];
+                let t = slow.temperature - zone.temperature;
+                let m = (slow.moisture - zone.moisture) * MOISTURE_WEIGHT;
+                let weight = (-(t * t + m * m) * 5.0).exp() + 1e-9;
+                let own = [
+                    biome.hills,
+                    biome.dunes,
+                    biome.terraces,
+                    biome.cliffs,
+                    biome.mesas,
+                    biome.towers,
+                    biome.canyons,
+                    biome.domes,
+                    biome.columns,
+                ];
+                for (sum, value) in sum.iter_mut().zip(own) {
+                    *sum += value * weight;
+                }
+                total += weight;
+            }
+            for (factor, value) in factors.iter_mut().zip(sum) {
+                *factor += value / total * part;
+            }
+            all += part;
         }
-        let [plain, magic] = sums
-            .map(|[factors @ .., total]| (total > 0.0).then(|| factors.map(|value| value / total)));
-        let [hills, dunes, terraces, cliffs, mesas] = match (plain, magic) {
-            (Some(plain), Some(magic)) => {
-                std::array::from_fn(|i| plain[i] + (magic[i] - plain[i]) * slow.soft_magic)
-            }
-            (Some(only), None) | (None, Some(only)) => only,
-            (None, None) => [1.0, 0.0, 0.0, 0.0, 0.0],
+        let factors = if all > 0.0 {
+            factors.map(|factor| factor / all)
+        } else {
+            [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
         };
+        let [
+            hills,
+            dunes,
+            terraces,
+            cliffs,
+            mesas,
+            towers,
+            canyons,
+            domes,
+            columns,
+        ] = factors;
+        slow.towers *= towers;
+        slow.canyons *= canyons;
+        slow.domes *= domes;
+        slow.columns *= columns;
         slow.hills *= hills;
         // Dunes have sharp crests. Low ones beyond deserts would run across the land as lines.
         slow.dunes *= dunes * smoothstep(0.25, 0.6, dunes);
@@ -667,6 +704,7 @@ impl Terrain {
             temperature: slow.temperature - (meters - COOLS_FROM).max(0.0) / self.land.lapse(),
             moisture: slow.moisture,
             magic: slow.magic,
+            weirdness: slow.weirdness,
         }
     }
 
@@ -696,19 +734,27 @@ impl Terrain {
     /// off linearly over `BLEND`. So the edge becomes a blend instead of a line. Those with magic and
     /// those without are chosen apart, and then share a place by how much magic there is.
     fn shares(&self, climate: &Climate) -> Shares {
-        let magic = match &self.zones {
-            [_, magic] if magic.is_empty() => 0.0,
-            [plain, _] if plain.is_empty() => 1.0,
-            _ => smoothstep(0.5 - MAGIC_BLEND, 0.5 + MAGIC_BLEND, climate.magic),
-        };
+        let magic = smoothstep(0.5 - MAGIC_BLEND, 0.5 + MAGIC_BLEND, climate.magic);
+        let parts = group_parts(magic, climate.weirdness, WEIRD_BLEND);
+        // Whoever has no biomes leaves the land to the others.
+        let all: f32 = (parts.iter().zip(&self.zones))
+            .map(|(part, zones)| if zones.is_empty() { 0.0 } else { *part })
+            .sum();
         let mut shares = Shares {
             biomes: [(0, 0.0); _],
             count: 0,
         };
-        for (zones, part) in self.zones.iter().zip([1.0 - magic, magic]) {
-            if part <= 0.0 {
+        for (group, zones) in self.zones.iter().enumerate() {
+            if zones.is_empty() || (parts[group] <= 0.0 && all > 0.0) {
                 continue;
             }
+            let part = if all > 0.0 {
+                parts[group] / all
+            } else if shares.count == 0 {
+                1.0
+            } else {
+                continue;
+            };
             let distance = |zone: &Zone| {
                 let temperature = climate.temperature - zone.temperature;
                 let moisture = (climate.moisture - zone.moisture) * MOISTURE_WEIGHT;
@@ -730,6 +776,30 @@ impl Terrain {
             }
         }
         shares
+    }
+
+    /// Tells how much each biome has to do with a place, for what changes over a longer distance than
+    /// the ground. All of it adds up to 1. The larger `sharp`, the shorter that distance.
+    fn blend(&self, climate: &Climate, sharp: f32, mut add: impl FnMut(&Biome, f32)) {
+        let magic = smoothstep(0.40, 0.60, climate.magic);
+        let parts = group_parts(magic, climate.weirdness, WEIRD_MOOD);
+        let there = |group: usize| !self.zones[group].is_empty() && parts[group] > 0.0;
+        let all: f32 = (0..GROUPS).filter(|g| there(*g)).map(|g| parts[g]).sum();
+        if all <= 0.0 {
+            return add(&self.biomes[usize::from(self.shares(climate).best())], 1.0);
+        }
+        for group in (0..GROUPS).filter(|g| there(*g)) {
+            let weight = |zone: &Zone| {
+                let t = climate.temperature - zone.temperature;
+                let m = (climate.moisture - zone.moisture) * MOISTURE_WEIGHT;
+                (-(t * t + m * m) * sharp).exp() + 1e-9
+            };
+            let total: f32 = self.zones[group].iter().map(weight).sum();
+            for zone in &self.zones[group] {
+                let share = parts[group] / all * weight(zone) / total;
+                add(&self.biomes[usize::from(zone.biome)], share);
+            }
+        }
     }
 
     /// One of the biomes for a climate. `dither` from 0 to 1 picks it by its share.
@@ -831,11 +901,12 @@ impl Terrain {
         let climate = self.climate(&self.slow(x, z), 0.0);
         let mut mood = Mood::default();
         let mut total = 0.0;
-        for biome in &self.biomes {
-            let weight = (-climate.distance(&biome.climate) * 9.0).exp() + 1e-9;
-            total += weight;
-            mood = mood.towards(&biome.mood, weight / total);
-        }
+        self.blend(&climate, 9.0, |biome, weight| {
+            if weight > 1e-6 {
+                total += weight;
+                mood = mood.towards(&biome.mood, weight / total);
+            }
+        });
         mood
     }
 
@@ -862,26 +933,25 @@ impl Terrain {
         let height = self.surface(&slow, x, z, detail);
         let climate = self.climate(&slow, 0.0);
         let mut water = Water::default();
-        let mut total = 0.0;
-        for biome in &self.biomes {
-            // Water mixes, so that its color changes over a longer distance than the ground.
-            let weight = (-climate.distance(&biome.climate) * 12.0).exp() + 1e-9;
-            for (sum, color) in water.color.iter_mut().zip(biome.water) {
-                *sum += color * weight;
+        let mut far_out = [0.0; 3];
+        // Water mixes, so that its color changes over a longer distance than the ground.
+        self.blend(&climate, 12.0, |biome, weight| {
+            for i in 0..3 {
+                water.color[i] += biome.water[i] * weight;
+                far_out[i] += biome.sea[i] * weight;
             }
             water.clarity += biome.clarity * weight;
             water.glow += biome.water_glow * weight;
-            total += weight;
-        }
+        });
         // Far out, the sea looks the same everywhere, with only a touch of the closest land.
         let open = smoothstep(-0.02, -0.25, slow.inland);
         let sea = |own: f32, sea: f32| own + (sea - own) * open * 0.85;
         Water {
-            color: std::array::from_fn(|i| sea(water.color[i] / total, SEA_COLOR[i])),
-            clarity: sea(water.clarity / total, SEA_CLARITY),
+            color: std::array::from_fn(|i| sea(water.color[i], far_out[i])),
+            clarity: sea(water.clarity, SEA_CLARITY),
             depth: -height * self.scale.meters(),
             open,
-            glow: water.glow / total,
+            glow: water.glow,
         }
     }
 
@@ -915,18 +985,20 @@ impl Terrain {
     /// A place in the climate of a biome. Best is one without any blending. If there is none close
     /// by, it only has to suit the biome best.
     fn find_biome(&self, from: [i32; 2], biome: usize) -> Option<[i32; 2]> {
+        let step = self.biomes[biome].climate.weird_step();
         let is_closest = |climate: &Climate| {
             let own = climate.distance(&self.biomes[biome].climate);
             let mut all = self.biomes.iter();
             all.all(|other| climate.distance(&other.climate) >= own)
         };
         self.find_unmixed(from, biome)
-            .or_else(|| self.find_climate(from, is_closest))
+            .or_else(|| self.find_climate(from, step, is_closest))
     }
 
     /// The closest place where a biome is without others, whatever the dither.
     fn find_unmixed(&self, from: [i32; 2], biome: usize) -> Option<[i32; 2]> {
-        self.find_climate(from, |climate| {
+        let step = self.biomes[biome].climate.weird_step();
+        self.find_climate(from, step, |climate| {
             [0.0, 1.0]
                 .iter()
                 .all(|&dither| self.pick_biome(climate, dither) as usize == biome)
@@ -934,9 +1006,19 @@ impl Terrain {
     }
 
     /// Looks in large steps for low land whose climate fits, also a little around it.
-    fn find_climate(&self, from: [i32; 2], fits: impl Fn(&Climate) -> bool) -> Option<[i32; 2]> {
-        ring_search(from, self.scale.size(700), 130, |x, z| {
+    fn find_climate(
+        &self,
+        from: [i32; 2],
+        weird_step: usize,
+        fits: impl Fn(&Climate) -> bool,
+    ) -> Option<[i32; 2]> {
+        // Weird lands are rare and far away.
+        let step = if weird_step > 0 { 4400 } else { 700 };
+        ring_search(from, self.scale.size(step), 130, |x, z| {
             let slow = self.slow(x, z);
+            if self.climate(&slow, 0.0).weird_step() != weird_step {
+                return false;
+            }
             let around = [(0, 0), (500, 0), (-500, 0), (0, 500), (0, -500)]
                 .map(|(dx, dz)| (self.scale.size(dx), self.scale.size(dz)));
             let ground = self.scale.size(60) as f32;
@@ -1007,15 +1089,31 @@ impl Terrain {
         level < self.sizes.tree_levels
     }
 
-    /// Gets the models of all trees ready that a level can show, on several threads.
-    pub(crate) fn grow_trees(&self, level: usize, threads: usize) {
+    /// Gets the models of the trees ready that a level can show in a ring with its lowest corner at
+    /// `origin`, on several threads. Weird land that it only has little of may be missed. Its trees
+    /// grow once they are needed.
+    pub(crate) fn grow_trees(&self, level: usize, origin: [i32; 3], threads: usize) {
         if !self.has_trees(level) {
             return;
         }
         let has_trees = self.settings.trees > 0.0;
         let has_shrubs = has_trees && level < self.sizes.shrub_levels;
+        const LOOKS: i32 = 12;
+        let step = (RING_VOXELS << level) / LOOKS;
+        let mut is_there = [false; GROUPS];
+        for i in 0..LOOKS * LOOKS {
+            let [x, z] = [i % LOOKS, i / LOOKS].map(|c| c * step + step / 2);
+            let slow = self.slow(origin[0] + x, origin[2] + z);
+            let parts = group_parts(slow.magic, slow.weirdness, WEIRD_BLEND);
+            for (is_there, part) in is_there.iter_mut().zip(parts) {
+                *is_there |= part > 0.0;
+            }
+        }
         let mut kinds = Vec::new();
         for biome in &self.biomes {
+            if !is_there[group_of(&biome.climate)] {
+                continue;
+            }
             if self.settings.landmarks > 0.0 {
                 kinds.push(biome.giant);
             }
@@ -2040,6 +2138,41 @@ impl Terrain {
         };
         (!far(0) && !far(1)).then_some(corners)
     }
+}
+
+/// The number of the group that a biome belongs to.
+fn group_of(climate: &Climate) -> usize {
+    match climate.weird_step() {
+        0 => usize::from(climate.magic > 0.5),
+        step => 1 + step,
+    }
+}
+
+/// How much each group of biomes has of a place. One step of weirdness turns into the next halfway
+/// between them, over `blend` to both sides.
+#[inline]
+fn group_parts(magic: f32, weirdness: f32, blend: f32) -> [f32; GROUPS] {
+    let mut parts = [0.0; GROUPS];
+    if weirdness < 0.375 - blend {
+        // Nearly everywhere.
+        (parts[0], parts[1]) = (1.0 - magic, magic);
+        return parts;
+    }
+    let past = |step: usize| {
+        let middle = (step as f32 + 0.5) / 4.0;
+        smoothstep(middle - blend, middle + blend, weirdness)
+    };
+    let usual = 1.0 - past(1);
+    (parts[0], parts[1]) = (usual * (1.0 - magic), usual * magic);
+    for step in 1..=GROUPS - 2 {
+        let next = if step < GROUPS - 2 {
+            past(step + 1)
+        } else {
+            0.0
+        };
+        parts[1 + step] = (past(step) - next).max(0.0);
+    }
+    parts
 }
 
 /// The colors of the leaves in a biome, each as often as fits its share.

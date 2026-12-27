@@ -58,6 +58,16 @@ materials! {
     ICE
     SAND
     RED_SAND
+    ASH
+    BASALT
+    RUST
+    SALT
+    SULFUR
+    TEAL_GRASS
+    RED_GRASS
+    GLACIER
+    CORAL_SAND
+    MOON_DUST
     WATER
     CRYSTAL
     LAVA
@@ -109,10 +119,26 @@ materials! {
     BLOSSOM_LIGHT
     SAVANNA_LIGHT
     MAGIC_LIGHT
+    MOLTEN
+    CHARRED_WOOD
+    ROSE_CRYSTAL
+    GREEN_CRYSTAL
+    PALE_WOOD
+    CORAL_RED
+    CORAL_YELLOW
+    CORAL_VIOLET
+    WHITE_LEAVES
+    WHITE_LIGHT
+    FLAME_LEAVES
+    FLAME_LIGHT
+    NIGHT_LEAVES
+    NIGHT_GLOW
+    FERN_LEAVES
+    FERN_LIGHT
 }
 
 /// Every two of the first so many materials, which are what the ground is made of, also come mixed.
-const MIXED: Voxel = materials::RED_SAND;
+const MIXED: Voxel = materials::MOON_DUST;
 /// Mixtures of two materials go from one to the other in so many steps.
 pub const MIX_STEPS: u8 = 8;
 

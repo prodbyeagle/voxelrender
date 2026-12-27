@@ -4,6 +4,7 @@
 mod camera;
 mod clouds;
 mod coverage;
+mod heaven;
 mod mesh;
 mod particles;
 mod rings;
@@ -29,6 +30,7 @@ use brick_world::{
 };
 use camera::View;
 use coverage::{Counter, HolesStep};
+use heaven::{Heaven, ORBS, OrbView};
 use mesh::Meshes;
 use particles::{Particles, Starting};
 use shaders::{Pipelines, Watcher};
@@ -120,7 +122,7 @@ impl Lighting {
 }
 
 /// The shaders count on this number.
-const _: () = assert!(materials::WATER == 15);
+const _: () = assert!(materials::WATER == 25);
 
 /// `Frame` in `shaders/common.metal`.
 #[repr(C)]
@@ -150,7 +152,7 @@ struct Frame {
     sun_since: u32,
     /// What particles that glow are multiplied by.
     dimmed: f32,
-    spare: u32,
+    orb_count: u32,
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -159,6 +161,9 @@ struct Frame {
     wave_places: [[f32; 4]; LAYERS],
     wave_sizes: [[f32; 4]; LAYERS],
     air: [f32; 4],
+    /// Sine and cosine of how far the sky has turned, and of the direction in which it does.
+    turn: [f32; 4],
+    orbs: [OrbView; ORBS],
     rings: [RingView; RING_LEVELS],
 }
 
@@ -409,6 +414,7 @@ pub struct Renderer {
     pace: f32,
     beacon: Option<Beacon>,
     particles: Particles,
+    heaven: Heaven,
 }
 
 impl Renderer {
@@ -459,6 +465,7 @@ impl Renderer {
             scale: Scale::default(),
             pace: 1.0 / 60.0,
             beacon: None,
+            heaven: Heaven::new(device),
             device: device.clone(),
         })
     }
@@ -793,6 +800,11 @@ impl Renderer {
         let smears = self.previous.is_some_and(|old| old != *camera)
             && config.motion_blur > 0.0
             && config.debug_view == 0.0;
+        // From the middle of the image to its corners.
+        let half = (camera.fov * 0.5).tan();
+        let reach = half.hypot(half * aspect).atan();
+        let sight = (camera.forward(), reach);
+        let (orbs, orb_count) = self.heaven.views(config.time, config.sun_angle, sight);
         let frame = Frame {
             camera: camera.view(base, aspect),
             previous: self.previous.unwrap_or(*camera).view(base, aspect),
@@ -825,7 +837,7 @@ impl Renderer {
             water_off: u32::from(water_off),
             sun_since,
             dimmed: 1.0 / light.adaptation(),
-            spare: 0,
+            orb_count: orb_count as u32,
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -851,10 +863,12 @@ impl Renderer {
             wave_sizes: waves.sizes,
             air: [
                 air.fog,
-                f32::from(air.is_night),
+                air.clear,
                 f32::from(upscaling == Antialiasing::Temporal),
                 if smears { config.motion_blur } else { 0.0 },
             ],
+            turn: sky::turn(config.time, config.sun_angle),
+            orbs,
             rings: self.rings.views(base, rings_for(config, self.scale)),
         };
         let shows_holes = frame.view == VIEW_HOLES;
@@ -865,6 +879,8 @@ impl Renderer {
         let fresh = std::mem::take(&mut self.rings.fresh);
         let missing = self.rings.missing_meshes();
         let next = self.rings.next_mesh();
+        let drawing = (&self.pipelines.draw_heaven, &self.pipelines.draw_band);
+        self.heaven.draw(commands, drawing, self.wind.seconds);
         let Self {
             pipelines,
             rings:
@@ -885,6 +901,11 @@ impl Renderer {
             water_columns,
             wave_tops,
             wave_highest,
+            heaven:
+                Heaven {
+                    pictures: sky_pictures,
+                    ..
+                },
             ..
         } = &*self;
         let half_surfaces = &targets.half_surfaces[new];
@@ -958,7 +979,7 @@ impl Renderer {
                 cloud_pattern,
                 plants,
             ],
-            &[half_surfaces, &targets.light, &targets.images],
+            &[half_surfaces, &targets.light, &targets.images, sky_pictures],
             &frame,
         );
         commands.dispatch(
@@ -1070,6 +1091,7 @@ impl Renderer {
                 sun,
                 water_columns,
                 &targets.wave_hits,
+                sky_pictures,
             ],
             &frame,
         );

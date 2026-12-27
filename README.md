@@ -22,6 +22,10 @@ cargo run --release
 | H | Toggle the statistics |
 | P | Save a screenshot |
 
+### The world
+
+It has no end, and every seed makes another one. Around the start there are meadows, forests, deserts and snow. Go further, and you may find weird land: turquoise groves between towers of rock, red steppe, glaciers. It is rare, so you have to search for it. The further out, the weirder it can get, up to seas of lava and a jungle that glows in the dark. **Weirdness** in the debug menu sets how soon that begins.
+
 ### The map
 
 A round piece of the world as a model made of blocks, from 45 m to 14 km wide. The closer you look, the finer it gets, down to single trees. It has the light of the time of day.

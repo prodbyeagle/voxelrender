@@ -10,7 +10,7 @@ use crate::trees::Tree;
 use brick_core::math::hash;
 use brick_world::{
     Scale, Voxel,
-    materials::{AIR, CRYSTAL, ICE},
+    materials::{AIR, BASALT, CRYSTAL, ICE, MOLTEN, NIGHT_GLOW, SALT},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +31,16 @@ pub enum LandmarkKind {
     Ice,
     /// Glowing crystals.
     Crystals,
+    /// What is left of something huge: ribs that rise out of the ground.
+    Ribs,
+    /// A chimney with a glowing throat.
+    Vent,
+    /// A slab that somebody must have put there, with lines of light in it.
+    Monolith,
+    /// Bent spikes around a middle, like a claw.
+    Claw,
+    /// Flat plates of rock on top of each other, each on a thin neck.
+    Plates,
 }
 
 impl LandmarkKind {
@@ -44,6 +54,11 @@ impl LandmarkKind {
             "log" => Self::Log,
             "ice" => Self::Ice,
             "crystals" => Self::Crystals,
+            "ribs" => Self::Ribs,
+            "vent" => Self::Vent,
+            "monolith" => Self::Monolith,
+            "claw" => Self::Claw,
+            "plates" => Self::Plates,
             _ => return None,
         })
     }
@@ -52,7 +67,7 @@ impl LandmarkKind {
     pub fn slack(self) -> f32 {
         match self {
             Self::Circle | Self::Log => 0.8,
-            Self::Arch | Self::GiantTree => 1.6,
+            Self::Arch | Self::GiantTree | Self::Ribs => 1.6,
             _ => 2.5,
         }
     }
@@ -116,6 +131,11 @@ impl Landmark {
             LandmarkKind::Log => (2.4, 1.0),
             LandmarkKind::Ice => (3.2, 3.5 + 4.0 * a),
             LandmarkKind::Crystals => (1.8, 1.4 + 1.4 * b),
+            LandmarkKind::Ribs => (5.6, 3.0 + 2.2 * a),
+            LandmarkKind::Vent => (3.2, 2.6 + 3.2 * a),
+            LandmarkKind::Monolith => (1.9, 4.2 + 4.0 * a),
+            LandmarkKind::Claw => (3.2, 3.2 + 2.6 * a),
+            LandmarkKind::Plates => (3.3, 3.4 + 3.2 * a),
         };
         let voxel = scale.meters();
         Self {
@@ -217,6 +237,32 @@ impl Landmark {
             }
             LandmarkKind::Ice => self.spikes(at, grow, ICE),
             LandmarkKind::Crystals => self.spikes(at, grow, CRYSTAL),
+            LandmarkKind::Ribs => {
+                if self.ribs(at) + noise(0.6, 1) * 0.05 > grow {
+                    AIR
+                } else {
+                    SALT
+                }
+            }
+            LandmarkKind::Vent => self.vent(at, grow, noise(1.1, 1)),
+            LandmarkKind::Monolith => self.monolith(at, grow),
+            LandmarkKind::Claw => {
+                if self.claw(at) + noise(0.7, 1) * 0.08 > grow {
+                    return AIR;
+                }
+                layer(&self.layers, y as f32 * self.voxel)
+            }
+            LandmarkKind::Plates => {
+                let body = self.plates(at) + noise(1.0, 1) * 0.12;
+                if body > grow {
+                    return AIR;
+                }
+                let above = self.plates([at[0], at[1] + 0.13, at[2]]) + noise(1.0, 1) * 0.12;
+                if above > grow && noise(1.1, 2) > -0.2 {
+                    return self.moss;
+                }
+                layer(&self.layers, y as f32 * self.voxel)
+            }
         }
     }
 
@@ -288,6 +334,108 @@ impl Landmark {
         edge(out, 0.2)
             .max(edge(side, 0.42 - 0.05 * y))
             .max(y - height)
+    }
+
+    /// Pairs of ribs along a spine, the ones in the middle the largest.
+    fn ribs(&self, [x, y, z]: [f32; 3]) -> f32 {
+        const PAIRS: f32 = 3.0;
+        const APART: f32 = 1.25;
+        let height = self.height as f32 * self.voxel - 0.4;
+        let pair = (x / APART).round().clamp(-PAIRS, PAIRS);
+        let size = 1.0 - 0.16 * pair.abs() * (0.8 + 0.4 * self.vary[1]);
+        let along = x - pair * APART - (y / height).max(0.0).powi(2) * 0.5 * (self.vary[2] - 0.3);
+        // Half a circle, open at the top.
+        let (wide, tall) = (height * 0.62 * size, height * size);
+        let up = (y + 0.3) / tall;
+        let out = z.abs() / wide;
+        let ring = (up * up + (out * 0.96).powi(2)).sqrt() - 0.9;
+        // Broken off before both sides meet.
+        let gap = (0.22 + 0.3 * self.vary[3]) - out;
+        let thick = 0.24 - 0.10 * up.clamp(0.0, 1.0);
+        let rib = (ring * wide).hypot(along) - thick;
+        let spine = (y + 0.05).hypot(z) - 0.32;
+        let end = x.abs() - (PAIRS * APART + 0.6);
+        rib.max(gap * wide).min(spine.max(end))
+    }
+
+    /// A cone with a hole in it, which something glows in.
+    fn vent(&self, [x, y, z]: [f32; 3], grow: f32, rough: f32) -> Voxel {
+        let height = self.height as f32 * self.voxel - 0.3;
+        let lean = (self.vary[1] - 0.5) * 0.5 * (y / height).max(0.0);
+        let away = (x - lean).hypot(z);
+        let up = (y / height).clamp(0.0, 1.0);
+        let side = 2.5 - 1.75 * up.powf(0.55) + rough * 0.2;
+        if y > height || away > side + grow {
+            return AIR;
+        }
+        let throat = 0.42 + 0.12 * self.vary[2];
+        if away < throat {
+            return if y > height - 0.55 { AIR } else { MOLTEN };
+        }
+        // It has run down on one side.
+        let run = (z - 0.25 * (y * 2.0).sin()).abs() < 0.13 && x > 0.0;
+        if run && away > side - 0.22 {
+            return MOLTEN;
+        }
+        self.rock
+    }
+
+    fn monolith(&self, [x, y, z]: [f32; 3], grow: f32) -> Voxel {
+        let height = self.height as f32 * self.voxel - 0.4;
+        let [_, b, c, d] = self.vary;
+        let x = x - y * (b - 0.5) * 0.22;
+        let wide = 0.95 - 0.35 * (y / height).clamp(0.0, 1.0);
+        let deep = 0.42 - 0.12 * (y / height).clamp(0.0, 1.0);
+        // The top is cut at an angle.
+        let top = height - 0.4 + x * (c - 0.5) * 0.8;
+        let outside = (x.abs() - wide).max(z.abs() - deep).max(y - top);
+        if outside > grow {
+            return AIR;
+        }
+        let line = |at: f32, every: f32| (at / every - (at / every).round()).abs() * every < 0.07;
+        let is_line = z.abs() > deep - 0.16
+            && y > 0.6
+            && (line(y + d, 1.3) && x.abs() < wide * 0.6 || line(x, 1.1) && x.abs() < 0.2);
+        if is_line { NIGHT_GLOW } else { BASALT }
+    }
+
+    fn claw(&self, [x, y, z]: [f32; 3]) -> f32 {
+        let height = self.height as f32 * self.voxel - 0.3;
+        let count = 3 + (self.vary[1] * 2.99) as i32;
+        let up = (y / height).clamp(0.0, 1.0);
+        let distance = |i: i32| {
+            let h = hash(self.seed, i, 21, 0);
+            let [tall, wide] = [h, h >> 8].map(|h| (h & 0xFF) as f32 / 255.0);
+            let turn = (i as f32 + 0.3 * wide) * std::f32::consts::TAU / count as f32;
+            let (sin, cos) = turn.sin_cos();
+            let tall = 0.65 + 0.35 * tall;
+            let part = up / tall;
+            // Out first, and back in towards the tip.
+            let out = 1.15 + 0.95 * (part * 2.4).sin().max(-0.2);
+            let thick = (0.52 + 0.14 * wide) * (1.0 - part).max(0.0).sqrt();
+            let away = (x - cos * out).hypot(z - sin * out) - thick;
+            away.max((part - 1.0) * height)
+        };
+        (0..count).map(distance).fold(f32::INFINITY, f32::min)
+    }
+
+    fn plates(&self, [x, y, z]: [f32; 3]) -> f32 {
+        let height = self.height as f32 * self.voxel - 0.4;
+        let count = 2.0 + (self.vary[1] * 2.0).round();
+        let every = height / count;
+        let neck = x.hypot(z) - (0.5 + 0.3 * (1.0 - y / height));
+        let mut body = neck.max(y - height + 0.2);
+        for i in 1..=count as i32 {
+            let h = hash(self.seed, i, 33, 0);
+            let [a, b, wide] = [h, h >> 8, h >> 16].map(|h| (h & 0xFF) as f32 / 255.0);
+            let away = (x - (a - 0.5) * 0.9).hypot(z - (b - 0.5) * 0.9);
+            let radius = 1.25 + 1.1 * wide;
+            let middle = every * i as f32 - 0.3;
+            // Thinner towards the rim.
+            let thick = 0.36 * (1.0 - (away / radius).powi(2) * 0.55).max(0.1);
+            body = body.min((away - radius).max((y - middle).abs() - thick));
+        }
+        body
     }
 
     /// A bundle of pointed prisms that lean outwards.

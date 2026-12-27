@@ -4,7 +4,7 @@
 constant uint PLANT = 1u << 15; // Set in materials that are plants.
 constant uint UP_FACE = 2;
 constant uint PLANT_TINT = 0xFF; // Stands for the color of the ground.
-constant uint PLANT_TINTS = 8;
+constant uint PLANT_TINTS = 16;
 constant uint PLANT_HEADER = 12;
 constant uint PLANT_MIPS = 4;
 constant int PLANT_WIDTH = 32; // Of the models, in tiny voxels.
@@ -88,7 +88,7 @@ static float3 turn_back(float3 v, uint turn) {
 // `end`.
 static bool hit_plant(World world, uint id, int level, int3 corner, float3 from, float3 d, float t,
                       float end, thread Hit &hit) {
-    uint shape = id >> 9 & 63;
+    uint shape = id >> 10 & 31;
     float section = float(id & 15);
     int parts = world.parts;
     // Integers are slow to divide. Counted from the base, numbers are small enough for floats.
@@ -162,7 +162,7 @@ static bool hit_plant(World world, uint id, int level, int3 corner, float3 from,
         int3 in = cell & 3;
         uint bit = in.x + 4 * in.z + 16 * in.y;
         if (mask[bit >> 5] >> (bit & 31) & 1) {
-            uint2 voxel = plant_voxel(world.plants, header, mip, cell, id >> 6 & 7, axis);
+            uint2 voxel = plant_voxel(world.plants, header, mip, cell, id >> 6 & 15, axis);
             hit.t = t;
             hit.material = voxel.x;
             hit.face = PLANT_FACE;

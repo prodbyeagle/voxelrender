@@ -16,7 +16,7 @@ struct WaterLook {
     float clarity; // In meters.
     float depth;   // In meters, smooth but rough.
     float open;    // How much room waves have: 0 in narrow rivers, 1 at sea.
-    float glow;
+    float glow;    // Of its foam up to 1, and of all of it up to 2.
 };
 
 // Reads the map of a ring, see `brick-world/src/water.rs`.
@@ -33,7 +33,8 @@ static WaterLook water_look(const device packed_uint2 *map, constant Ring &ring,
                        mix(unpack_unorm4x8_to_float(c.x), unpack_unorm4x8_to_float(d.x), f.x), f.y);
     float4 rest = mix(mix(unpack_unorm4x8_to_float(a.y), unpack_unorm4x8_to_float(b.y), f.x),
                       mix(unpack_unorm4x8_to_float(c.y), unpack_unorm4x8_to_float(d.y), f.x), f.y);
-    return {color.rgb * color.rgb, color.w * color.w * 8.0, rest.x * rest.x * 8.0, rest.y, rest.z};
+    return {color.rgb * color.rgb, color.w * color.w * 8.0, rest.x * rest.x * 8.0, rest.y,
+            rest.z * 2.0};
 }
 
 struct Waves {
@@ -124,7 +125,7 @@ static float3 plain_sky(float3 d, constant Frame &frame) {
 // and 2 where it is the sky.
 static float4 mirrored_image(Cache cache, World world, const device Material *materials,
                              const device uchar *cloud_pattern, constant Frame &frame, float3 from,
-                             float3 d, int level) {
+                             float3 d, int level, texture2d<float, access::sample> pictures) {
     constant Light &light = frame.light;
     if (frame.mode != MODE_SIMPLE) {
         Hit hit = trace(world, from, d, 0.0, INFINITY, level, COARSEN * 2.0);
@@ -141,9 +142,7 @@ static float4 mirrored_image(Cache cache, World world, const device Material *ma
             return float4(mix(air_color(d, light), image, clear_air(from, d, hit.t, frame)), 1.0);
         }
     }
-    // The sun is drawn as the same square pixels as in the sky, so that its mirror image looks the
-    // same at every height.
-    float3 image = visible_sky(d, frame) + sun_disk(d, frame);
+    float3 image = visible_sky(d, frame, pictures);
     image =
         mix(air_color(d, light), image, clear_air(from, d, 5e3 / voxel_meters(frame), frame, true));
     float far = INFINITY;
@@ -621,6 +620,14 @@ static float3 water_surface(World world, const device Material *materials,
     float3 toward_middle = normalize(float3(at.x, position.y, at.y) - frame.camera.position.xyz);
     color += glitter(toward_middle, float3(0, 1, 0), tilt * 0.4 * breeze, rough * 0.25, light) *
              image.w * lit * float(!is_side);
+    if (look.glow > 1.0) {
+        // Lava: bright cracks between darker crusts, which drift with the waves.
+        float hot = look.glow - 1.0;
+        float crust = smoothstep(-0.2, 0.9, crest * 0.6 + bubbles * 0.7);
+        float3 light_of =
+            look.color * mix(3.4, 1.0, crust) + float3(0.5, 0.16, 0.0) * (1.0 - crust);
+        return mix(color, light_of * light.glow.w, hot);
+    }
     color = mix(color, arriving * 0.85, foam * 0.9);
     if (look.glow > 0.0) {
         // Tiny things in it light up where it moves.

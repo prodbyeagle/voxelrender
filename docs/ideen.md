@@ -53,12 +53,21 @@ Die Liste wirkt größer, als sie ist. Manches ist schnell fertig, anderes friss
 
 ## Ideen
 
+### Das Spiel
+
+*Entschieden am 27. Dezember 2026.* Ein Survival-Spiel in einer offenen, endlosen Welt. Jeder Seed ist eine eigene Welt. Es gibt keine Geschichte, keine Planeten und kein Raumschiff.
+
+- **Licht ist das Thema.** Tagsüber erkunden und sammeln, nachts wird es dunkel, und man braucht Licht: Lagerfeuer, Laterne, Leuchtpilze, Kristalle. Das beleuchtete Zuhause ist der sichere Ort. Ein bisschen unheimlich, aber kein Horror.
+- **Je weiter weg, desto seltsamer.** Rund um den Start ist normales Land, damit man die Welt erst einmal kennenlernt. Seltsame Biome sind selten, man muss sie suchen, zu Fuß und irgendwann vielleicht im Flug. Es gibt sie schon, siehe `weirdness` in `assets/biomes.cfg`.
+- **Funde, die es nur dort gibt:** Erze und Materialien, die man noch nie gesehen hat und mitnehmen will. Das ist der Grund, auf die Jagd zu gehen.
+- **Ausrüstung öffnet Biome.** Im Lavaland ist es zu heiß, um lange zu bleiben, man schmilzt. Eine Rüstung oder ein Anzug hilft, länger auszuhalten. Genauso bei Eis, und unter Wasser beim Atmen.
+- **Leben:** Tiere und andere Einwohner. Dörfer, vielleicht kleine Städte.
+- **Trampelpfade und Händler.** Ab und zu sieht man einen Pfad, und darauf Händler, die gerade irgendwohin unterwegs sind. Sie erscheinen nicht neben einem, man erwischt sie: hinlaufen, kurz reden, etwas kaufen.
+- **Gold** ist die Währung. Man baut es in Minen ab, verdient es mit Arbeit für Dorfbewohner oder mit Aufgaben. Dafür werden die Höhlen wieder wichtig.
+- **Aufgaben sind wohl die Hauptsache.** Es sollen sehr viele sein, zum Teil zufällig erzeugt, denn tausend von Hand sind keine Lösung.
+
+**Offen:** Erzeugte Aufgaben fühlen sich mit der Zeit gleich an. Ein Weg könnte sein, sie aus dem zu machen, was in der Welt wirklich los ist: Dem Dorf fehlt Holz, weil kein Wald in der Nähe ist. Ein Händler ist nicht angekommen, und er liegt wirklich irgendwo auf seinem Pfad. Dann hat jede Aufgabe einen Grund, einen Ort und eine Folge.
+
 ### Planeten statt einer endlosen Welt
 
-Man fliegt in den Himmel, kommt irgendwann im Weltraum an und reist zu anderen Planeten.
-
-**Dafür:** ein Ziel und ein Grund zum Erkunden. Jeder Planet könnte eigenes Licht, eigene Farben und Pflanzen haben, so wie heute die Biome.
-
-**Dagegen:** Es braucht eine Geschichte, Raketen und einen Grund für die Reise. Das ist im Moment zu viel. Und die endlose Welt sieht gut aus und soll bleiben.
-
-**Stand:** nicht geplant. Falls doch, gibt es einen kleineren Weg: Jeder Planet bleibt eine endlose, flache Welt mit eigenem Startwert und eigener Auswahl an Biomen. Der Weltraum wäre ein Übergang zwischen zwei Welten, der zugleich das Laden verdeckt. Runde Planeten bräuchten dagegen ein neues Raster für Voxel, Ringe und Schatten.
+Am 26. und 27. Dezember 2026 ausprobiert und verworfen: Galaxien mit über hundert runden Planeten und einer Rakete. Es sah gut aus, nahm der Welt aber das Unendliche, und zusammen mit Survival wäre es ein Spiel über das Raumschiff geworden. Geblieben sind die fremden Biome und der Himmel.

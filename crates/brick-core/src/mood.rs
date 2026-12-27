@@ -15,6 +15,10 @@ pub struct Mood {
     /// How much the corners darken, from 0 to 1.
     pub vignette: f32,
     pub saturation: f32,
+    /// How much of the light of the sky is missing, from 0 to 1.
+    pub dark: f32,
+    /// How brightly lava, crystals and plants glow. 1 is normal.
+    pub glow: f32,
 }
 
 impl Default for Mood {
@@ -28,6 +32,8 @@ impl Default for Mood {
             tint: [1.0; 3],
             vignette: 0.0,
             saturation: 1.0,
+            dark: 0.0,
+            glow: 1.0,
         }
     }
 }
@@ -56,6 +62,8 @@ impl Mood {
             tint: std::array::from_fn(|i| mix(self.tint[i], other.tint[i])),
             vignette: mix(self.vignette, other.vignette),
             saturation: mix(self.saturation, other.saturation),
+            dark: mix(self.dark, other.dark),
+            glow: mix(self.glow, other.glow),
         }
     }
 }

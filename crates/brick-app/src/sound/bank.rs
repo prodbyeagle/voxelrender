@@ -196,23 +196,25 @@ fn prepare_all(files: &[PathBuf]) -> Vec<Vec<Vec<f32>>> {
 /// What a step on a material sounds like. `None` for what nobody can stand on.
 pub fn step_on(voxel: Voxel) -> Option<Sound> {
     Some(match main_material(voxel) {
-        GRASS | FOREST_GRASS | DRY_GRASS | COLD_GRASS | AUTUMN_GRASS | MAGIC_GRASS => {
-            Sound::StepGrass
-        }
+        GRASS | FOREST_GRASS | DRY_GRASS | COLD_GRASS | AUTUMN_GRASS | MAGIC_GRASS | TEAL_GRASS
+        | RED_GRASS => Sound::StepGrass,
         MYCELIUM | DIRT => Sound::StepDirt,
-        STONE | RED_STONE | LAVA => Sound::StepStone,
+        STONE | RED_STONE | LAVA | BASALT | MOLTEN => Sound::StepStone,
         SNOW => Sound::StepSnow,
-        ICE => Sound::StepIce,
-        SAND | RED_SAND => Sound::StepSand,
-        CRYSTAL => Sound::StepCrystal,
+        ICE | GLACIER => Sound::StepIce,
+        SAND | RED_SAND | ASH | RUST | SALT | SULFUR | CORAL_SAND | MOON_DUST => Sound::StepSand,
+        CRYSTAL | ROSE_CRYSTAL | GREEN_CRYSTAL => Sound::StepCrystal,
         WOOD | BIRCH_WOOD | DARK_WOOD | MAGIC_WOOD | DEAD_WOOD | PINE_WOOD | CHERRY_WOOD
-        | PALM_WOOD | CACTUS | CACTUS_LIGHT => Sound::StepWood,
+        | PALM_WOOD | CHARRED_WOOD | PALE_WOOD | CORAL_RED | CORAL_YELLOW | CORAL_VIOLET
+        | CACTUS | CACTUS_LIGHT => Sound::StepWood,
         MUSHROOM_STEM | MUSHROOM_GILLS | MUSHROOM_RED | MUSHROOM_PURPLE | MUSHROOM_GLOW
         | BROWN_MUSHROOM => Sound::StepMushroom,
         LEAVES | LEAVES_LIGHT | BIRCH_LEAVES | BIRCH_LIGHT | PINE_LEAVES | PINE_LIGHT
         | WILLOW_LEAVES | WILLOW_LIGHT | JUNGLE_LEAVES | JUNGLE_LIGHT | PALM_LEAVES
         | AUTUMN_RED | AUTUMN_ORANGE | AUTUMN_YELLOW | BLOSSOM | BLOSSOM_LIGHT | SAVANNA_LEAVES
-        | SAVANNA_LIGHT | MAGIC_LEAVES | MAGIC_LIGHT | MAGIC_GLOW | LILY_PAD => Sound::StepLeaves,
+        | SAVANNA_LIGHT | MAGIC_LEAVES | MAGIC_LIGHT | MAGIC_GLOW | LILY_PAD | WHITE_LEAVES
+        | WHITE_LIGHT | FLAME_LEAVES | FLAME_LIGHT | NIGHT_LEAVES | NIGHT_GLOW | FERN_LEAVES
+        | FERN_LIGHT => Sound::StepLeaves,
         _ => return None,
     })
 }

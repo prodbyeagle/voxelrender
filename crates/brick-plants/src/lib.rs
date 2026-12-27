@@ -25,7 +25,7 @@ const MOST_ACROSS: usize = 9;
 const MIPS: usize = 4;
 
 /// Colors that grass can take on. The last one is for plants on any other ground.
-const TINTS: [Voxel; 8] = [
+const TINTS: [Voxel; 16] = [
     materials::GRASS,
     materials::FOREST_GRASS,
     materials::DRY_GRASS,
@@ -33,8 +33,19 @@ const TINTS: [Voxel; 8] = [
     materials::AUTUMN_GRASS,
     materials::MAGIC_GRASS,
     materials::MYCELIUM,
+    materials::TEAL_GRASS,
+    materials::RED_GRASS,
+    // Free.
+    materials::STEM,
+    materials::STEM,
+    materials::STEM,
+    materials::STEM,
+    materials::STEM,
+    materials::STEM,
     materials::STEM,
 ];
+/// A voxel has five bits for the shape of its plant.
+const _: () = assert!(SHAPES.len() <= 32);
 
 /// Finds a plant by its name.
 pub fn find(name: &str) -> Option<usize> {
@@ -52,7 +63,7 @@ fn tint_on(ground: Voxel) -> usize {
 pub fn voxel(shape: usize, ground: Voxel, beyond: [i32; 2], section: i32) -> Voxel {
     let tint = tint_on(ground) as u16;
     let beyond = (beyond[0] | beyond[1] << 1) as u16;
-    PLANT | (shape as u16) << 9 | tint << 6 | beyond << 4 | section as u16
+    PLANT | (shape as u16) << 10 | tint << 6 | beyond << 4 | section as u16
 }
 
 /// Width of the squares that have room for one plant each, in voxels. As small as possible, while

@@ -27,8 +27,8 @@ pub(crate) struct Air {
     pub fog: f32,
     /// Share of the sky.
     pub clouds: f32,
-    /// Whether it is the moon that shines.
-    pub is_night: bool,
+    /// How much of the sun and the moon storms leave.
+    pub clear: f32,
 }
 
 impl Air {
@@ -43,7 +43,7 @@ impl Air {
             } else {
                 0.0
             },
-            is_night: !is_day(height),
+            clear: 1.0 - 0.95 * config.storm,
         }
     }
 }
@@ -130,15 +130,18 @@ impl Light {
         let tint = |color: Vec3| vec3(color.x * warm.x, color.y * warm.y, color.z * warm.z);
         let sunlight =
             dye(gray(sunlight, 0.5), mood.light) * (strength * (1.0 - 0.94 * storm) * config.sun);
+        // Some lands hardly get any light.
+        let sunlight = sunlight * (1.0 - 0.75 * mood.dark);
+        let sky = config.sky * (1.0 - 0.6 * mood.dark);
         let haze = HAZE * config.haze * mood.haze * (1.0 + 14.0 * storm);
         Self {
             sun: direction.extend(SUN_TANGENT * config.sun_size * (1.0 + 4.0 * storm)),
             sunlight: tint(sunlight).extend(haze),
-            zenith: tint(dye(gray(blend(|m| m.zenith), 0.75), mood.sky) * config.sky)
+            zenith: tint(dye(gray(blend(|m| m.zenith), 0.75), mood.sky) * sky)
                 .extend(night * (1.0 - storm) * 1.5),
-            horizon: tint(dye(gray(blend(|m| m.horizon), 0.42), mood.horizon) * config.sky)
-                .extend(0.0),
-            glow: tint(blend(|m| m.glow) * ((1.0 - storm) * config.sun)).extend(config.glow),
+            horizon: tint(dye(gray(blend(|m| m.horizon), 0.42), mood.horizon) * sky).extend(0.0),
+            glow: tint(blend(|m| m.glow) * ((1.0 - storm) * config.sun))
+                .extend(config.glow * mood.glow),
         }
     }
 }
@@ -187,9 +190,21 @@ impl Light {
 
 /// Towards the sun. It rises at 6 and sets at 18. `angle` turns its path, in degrees.
 pub fn sun_direction(time: f32, angle: f32) -> Vec3 {
+    turned(vec3(1.0, 0.0, 0.5).normalized(), time, angle)
+}
+
+/// Sine and cosine of how far the sky has turned since the sun rose, and of the direction in which it
+/// does.
+pub(crate) fn turn(time: f32, angle: f32) -> [f32; 4] {
     let (sin, cos) = ((time - 6.0) / 12.0 * std::f32::consts::PI).sin_cos();
-    let path = vec3(cos, sin, 0.5).normalized();
     let (turn_sin, turn_cos) = angle.to_radians().sin_cos();
+    [sin, cos, turn_sin, turn_cos]
+}
+
+/// Where a direction points at a time of day that points towards `at` when the sun rises.
+pub(crate) fn turned(at: Vec3, time: f32, angle: f32) -> Vec3 {
+    let [sin, cos, turn_sin, turn_cos] = turn(time, angle);
+    let path = vec3(at.x * cos - at.y * sin, at.x * sin + at.y * cos, at.z);
     vec3(
         path.x * turn_cos - path.z * turn_sin,
         path.y,
