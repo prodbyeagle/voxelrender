@@ -80,21 +80,20 @@ First, the land that is over the budget of 7.2 ms:
 
 0. **Plants get cheaper where they grow thick.** `brick-bench` has shown it since 2026-12-27, when it got views of the flower field, the savanna and the jungle, and of a day that passes. A sunset in the flower field takes 7.5 ms, after 9.4 before, as shadows are now looked at less often while the sun is slow. Of what is left, drawing plants costs more than anything else that sets this land apart.
 
-These three show in every picture:
+These two show in every picture:
 
 1. **Clouds cast shadows.** [#6](https://github.com/prodbyeagle/voxelrender/issues/6)
-2. **Dark corners lie on the grid of voxels.** Today they are soft across voxels. [`docs/ideen.md`](docs/ideen.md)
-3. **Distant trees stay solid when the level of detail changes.** [#8](https://github.com/prodbyeagle/voxelrender/issues/8)
+2. **Distant trees stay solid when the level of detail changes.** [#8](https://github.com/prodbyeagle/voxelrender/issues/8)
 
 Then the far land, which the long view still lacks:
 
-4. **Forests keep their height up to 3 km.** Ring 6 gets tree tops of one voxel. [`docs/world.md`](docs/world.md), section 3.
+3. **Forests keep their height up to 3 km.** Ring 6 gets tree tops of one voxel. [`docs/world.md`](docs/world.md), section 3.
 
 Then the rest of what already bothers, if it still does after a walk through the world:
 
-5. The picture goes soft in fast motion. [#5](https://github.com/prodbyeagle/voxelrender/issues/5)
-6. Sunlight can stay where it was after the time of day jumps. See **Bugs**.
-7. Measure generation and rendering of the rebuilt land with `brick-bench`, if that has not been done since 2026-12-22.
+4. The picture goes soft in fast motion. [#5](https://github.com/prodbyeagle/voxelrender/issues/5)
+5. Sunlight can stay where it was after the time of day jumps. See **Bugs**.
+6. Measure generation and rendering of the rebuilt land with `brick-bench`, if that has not been done since 2026-12-22.
 
 ## Open decisions
 
