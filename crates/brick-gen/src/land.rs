@@ -939,6 +939,24 @@ mod tests {
         }
     }
 
+    #[test]
+    fn land_without_mountains_keeps_its_lakes() {
+        let shape = Landform {
+            mountain_share: 0.0,
+            ..Landform::default()
+        };
+        let land = Land::new(2, shape, 1.0);
+        let mut lakes = 0;
+        for i in 0..4000 {
+            let [x, z] = [i % 63, i / 63].map(|c| f64::from(c) * 997.0 - 30_000.0);
+            let slow = land.slow(x, z);
+            assert_eq!(slow.mountains, 0.0, "at {x} {z}");
+            assert!(slow.lake.is_finite(), "{} at {x} {z}", slow.lake);
+            lakes += usize::from(slow.lake > 0.0);
+        }
+        assert!(lakes > 0);
+    }
+
     /// Land far away may look weird, but one has to be able to walk there. It once was full of
     /// smooth walls, with rivers that cut through them like a knife.
     #[test]
