@@ -34,7 +34,8 @@ pub enum Feedback {
     Pressed,
     SwitchedOn,
     SwitchedOff,
-    /// Moved a slider by at least a step.
+    /// Moved a slider or a curve, and let go of it. Not for every step on the way, as that would
+    /// rattle.
     Moved,
 }
 
@@ -119,10 +120,17 @@ pub struct Ui {
     /// Whether something was shown whose size is not known yet. See `layout.rs`.
     pub(crate) is_unknown: bool,
     feedback: Option<Feedback>,
+    /// Whether the mouse has moved a value since it was pressed.
+    has_moved: bool,
+    /// How many seconds ago a value was last moved without the mouse.
+    since_move: f32,
     /// The name of what the mouse is over, and the middle of its lower edge.
     pub(crate) tip: Option<(String, Vec2)>,
 }
 
+/// Whoever holds an arrow key goes on moving a value. After so many seconds without a step, it is
+/// a new movement.
+const PAUSE: f32 = 0.5;
 /// How quickly things light up and slide, per second.
 const SPEED: f32 = 20.0;
 /// Forgets what is no longer shown when there is more than this.
@@ -161,6 +169,8 @@ impl Ui {
             last_area: Rect::default(),
             is_unknown: false,
             feedback: None,
+            has_moved: false,
+            since_move: PAUSE,
             tip: None,
         })
     }
@@ -181,6 +191,10 @@ impl Ui {
         self.clock += seconds;
         self.tip = None;
         self.is_unknown = false;
+        self.since_move += seconds;
+        if !self.input.pressed && std::mem::take(&mut self.has_moved) {
+            self.answer(Feedback::Moved);
+        }
         if !self.input.pressed && !self.last.pressed {
             // Also if what it was is gone.
             self.active = None;
@@ -244,6 +258,19 @@ impl Ui {
 
     pub(crate) fn answer(&mut self, feedback: Feedback) {
         self.feedback = Some(feedback);
+    }
+
+    /// Answers that a value was moved by a step, but only once for a whole movement: when the
+    /// mouse lets go, or at the first step without it.
+    pub(crate) fn answer_move(&mut self) {
+        if self.input.pressed {
+            self.has_moved = true;
+            return;
+        }
+        if self.since_move >= PAUSE {
+            self.answer(Feedback::Moved);
+        }
+        self.since_move = 0.0;
     }
 
     /// Records drawing the interface over `target`.

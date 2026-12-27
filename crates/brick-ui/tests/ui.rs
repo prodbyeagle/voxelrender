@@ -159,6 +159,35 @@ fn handles_stay_put_when_grabbed_and_at_the_ends() {
 }
 
 #[test]
+fn a_movement_is_answered_once_and_not_at_every_step() {
+    let _pool = AutoreleasePool::new();
+    let mut ui = new_ui();
+    let mut values = START;
+    let mut answers = |inputs: &[Input]| -> Vec<bool> {
+        let mut answer = |input: &Input| {
+            frame(&mut ui, *input, |ui| controls(ui, &mut values));
+            ui.take_feedback() == Some(Feedback::Moved)
+        };
+        inputs.iter().map(&mut answer).collect()
+    };
+    let drag = |share| press(handle(share), row(0));
+    let let_go = at(handle(0.9), row(0));
+    let dragged = [AWAY, drag(0.5), drag(0.6), drag(0.9), let_go, let_go];
+    let expected = [false, false, false, false, true, false];
+    assert_eq!(answers(&dragged), expected);
+    // Nothing was moved.
+    assert_eq!(answers(&[drag(0.9), let_go]), [false; 2]);
+    // An arrow key that is held, and then again after a while. A frame takes 0.01 seconds.
+    let step = key(0, -1);
+    assert_eq!(
+        answers(&[key(1, 0), step, step, step]),
+        [false, true, false, false]
+    );
+    assert_eq!(answers(&[AWAY; 50]), [false; 50]);
+    assert_eq!(answers(&[step]), [true]);
+}
+
+#[test]
 fn bent_sliders_reach_small_and_large_numbers() {
     let slide = |inputs: &[Input], start: f32| {
         let mut value = start;

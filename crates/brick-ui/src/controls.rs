@@ -227,7 +227,7 @@ impl<'a> Slider<'a> {
             let steps = ((wanted - min) / step).round();
             let before = std::mem::replace(self.value, (min + steps * step).clamp(min, max));
             if *self.value != before {
-                ui.answer(Feedback::Moved);
+                ui.answer_move();
             }
         }
         let share = self.share(*self.value);
@@ -468,7 +468,7 @@ impl<'a> Curve<'a> {
         let [x, y] = ui.input.cursor;
         if response.wants_reset {
             self.values.fill(self.usual);
-            ui.answer(Feedback::Moved);
+            ui.answer_move();
         } else if response.is_held
             && (response.is_clicked || ui.input.cursor != ui.last.cursor)
             && (x >= groove.x || !response.is_clicked)
@@ -489,7 +489,7 @@ impl<'a> Curve<'a> {
             for bar in &mut self.values[a.min(b)..=a.max(b)] {
                 if *bar != value {
                     *bar = value;
-                    ui.answer(Feedback::Moved);
+                    ui.answer_move();
                 }
             }
         }
