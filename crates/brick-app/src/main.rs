@@ -13,6 +13,7 @@ mod place;
 mod player;
 mod presets;
 mod relief;
+mod saves;
 mod screens;
 mod sound;
 mod stats;
@@ -24,7 +25,7 @@ mod zoom;
 use args::{Args, USAGE};
 use assets::{Assets, Nature};
 use brick_core::trace::{self, Lane};
-use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png};
+use brick_core::{Config, FrameStats, Mood, Vec3, error, info, math::vec3, png, warn};
 use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings, stage};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction};
@@ -41,7 +42,8 @@ use map::{MapScreen, Request};
 use menu::{Action, Menu};
 use player::{Body, Controls, Player};
 use presets::Preset;
-use screens::{Choice, Screen};
+use saves::{Place, Saves, Stay, World};
+use screens::{Choice, Listed, Screen};
 use sound::{Moment, Sounds};
 use stats::Stats;
 use std::collections::VecDeque;
@@ -53,7 +55,6 @@ use waypoints::Waypoints;
 use window::Window;
 use zoom::Zoom;
 
-const CONFIG_PATH: &str = "brickstorm.cfg";
 /// How much faster flying is with shift.
 const BOOST: f32 = 8.0;
 /// How long the keys are explained at the start, and how long that takes to fade, in seconds.
@@ -65,6 +66,8 @@ const MOOD_SPEED: f32 = 1.0;
 const REBUILD_DELAY: f32 = 0.4;
 /// Frames the GPU may still be working on when the next one starts.
 const MAX_IN_FLIGHT: usize = 2;
+/// Seconds between saves of where the player is, while they play.
+const SAVE_EVERY: f32 = 60.0;
 /// Seconds that macOS takes to bring a window to full screen, with room to spare.
 const FULL_SCREEN_SECONDS: f32 = 4.0;
 const RADIANS_PER_POINT: f32 = 0.0025;
@@ -107,7 +110,17 @@ fn main() -> ExitCode {
 
 fn run(args: &Args) -> Result<(), String> {
     let _pool = AutoreleasePool::new();
-    let mut config = Config::load(Path::new(CONFIG_PATH))?;
+    let saves = Saves::for_args(args)?;
+    let mut config = Config::default();
+    let mut world = None;
+    let mut stay = Stay::default();
+    if let Some(saves) = &saves {
+        config = saves.settings()?;
+        let last = world.insert(saves.last_world()?);
+        last.apply(&mut config);
+        stay = last.load_stay();
+        config.time = stay.time;
+    }
     for setting in &args.settings {
         config.assign(setting)?;
     }
@@ -124,9 +137,15 @@ fn run(args: &Args) -> Result<(), String> {
         Some(name) => Some(find_biome(&terrain, name)?),
         None => None,
     };
-    let mut camera = args
-        .camera
-        .unwrap_or_else(|| starting_camera(&terrain, [0, 0], biome));
+    let is_at_home = world
+        .as_ref()
+        .is_some_and(|world| world.has_land(terrain.settings()));
+    let place = stay.place.filter(|_| is_at_home && biome.is_none());
+    let mut camera = match (args.camera, place) {
+        (Some(camera), _) => camera,
+        (None, Some(place)) => camera_at(&terrain, &config, place),
+        (None, None) => starting_camera(&terrain, [0, 0], biome),
+    };
     camera.move_by(vec3(0.0, args.above, 0.0));
     camera.fov = config.fov.to_radians();
     // `--fly` looks straight ahead, while the standing view looks a little down.
@@ -144,6 +163,7 @@ fn run(args: &Args) -> Result<(), String> {
             &device,
             &config,
             (map, &terrain, &camera, width),
+            world.as_ref(),
             path,
         );
     }
@@ -152,11 +172,13 @@ fn run(args: &Args) -> Result<(), String> {
     match &args.screenshot {
         Some(path) => {
             let scene = (&mut renderer, &streamer, &terrain, camera);
-            render_to_file(args, &device, &config, (scene, &materials), path)
+            let land = (scene, &*materials, world.as_ref());
+            render_to_file(args, &device, &config, land, path)
         }
         None => {
-            let world = (assets, terrain, streamer);
-            let session = Session::new(&device, config, (renderer, materials), world, camera)?;
+            let land = (assets, terrain, streamer);
+            let look = (renderer, materials);
+            let session = Session::new(&device, config, look, land, (saves, world), camera)?;
             session.run(args)
         }
     }
@@ -220,6 +242,29 @@ fn starting_camera(terrain: &Terrain, from: [i32; 2], biome: Option<usize>) -> C
     }
 }
 
+/// The view from where the player was the last time.
+fn camera_at(terrain: &Terrain, config: &Config, place: Place) -> Camera {
+    let meters = f64::from(terrain.settings().scale.meters());
+    let mut camera = Camera {
+        position: place.at.map(|c| c / meters),
+        yaw: place.yaw,
+        pitch: place.pitch,
+        fov: 1.2,
+    };
+    // The player may have grown, or the game may make other land now. Below is only rock.
+    if terrain.settings().caves == 0.0 {
+        let [x, _, z] = camera.voxel();
+        let eyes = f64::from(terrain.height(x, z).max(0)) + body(config, terrain).eyes();
+        camera.position[1] = camera.position[1].max(eyes);
+    }
+    camera
+}
+
+/// The waypoints of a world, or none.
+fn waypoints_of(world: Option<&World>) -> Waypoints {
+    world.map_or_else(Waypoints::default, |world| Waypoints::load(world.folder()))
+}
+
 /// What there is to render without a window.
 type Scene<'a> = (&'a mut Renderer, &'a Streamer, &'a Arc<Terrain>, Camera);
 
@@ -228,7 +273,11 @@ fn render_to_file(
     args: &Args,
     device: &Device,
     config: &Config,
-    ((renderer, streamer, terrain, mut camera), materials): (Scene, &[Material]),
+    ((renderer, streamer, terrain, mut camera), materials, world): (
+        Scene,
+        &[Material],
+        Option<&World>,
+    ),
     path: &Path,
 ) -> Result<(), String> {
     if let Some(folder) = &args.film {
@@ -254,7 +303,7 @@ fn render_to_file(
     };
     let presets = presets::parse(presets::INCLUDED)?;
     let mut sounds = (args.screen.as_deref() == Some("hearing")).then(Sounds::silent);
-    let mut points = Waypoints::load(terrain.settings().seed);
+    let mut points = waypoints_of(world);
     let mut guide = (args.screen.as_deref() == Some("guide")).then(Guide::default);
     if let Some(guide) = &mut guide {
         guide.update(terrain, &camera, &mut points, 0.0);
@@ -379,6 +428,7 @@ fn render_to_file(
                         coverage: 1.0,
                         rings: &renderer.ring_states(camera.voxel()),
                         holes: renderer.holes(),
+                        is_draft: world.is_some_and(|w| !w.has_land(terrain.settings())),
                         presets: [&presets, &[]],
                     };
                     menu::show(
@@ -437,16 +487,17 @@ fn map_to_file(
     device: &Device,
     config: &Config,
     (mut map, terrain, camera, width): (MapScreen, &Arc<Terrain>, &Camera, f64),
+    world: Option<&World>,
     path: &Path,
 ) -> Result<(), String> {
-    let points = &mut Waypoints::load(terrain.settings().seed);
+    let points = &mut waypoints_of(world);
     let around = map::Around {
         terrain: terrain.clone(),
         camera: *camera,
         sun: sun_direction(config.time, config.sun_angle),
         is_creative: config.map_mode > 0.0,
     };
-    map.set_world(terrain.settings().seed);
+    map.set_world(world.map(World::folder));
     map.follow_player(&around, 0.0);
     let scale = Ui::sharp_scale(config.ui_scale);
     let size = [args.size.0, args.size.1].map(|side| side as f32 / scale);
@@ -500,6 +551,10 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, place: &str) -> Result<
     let mut screen = match name {
         "title" => Screen::Title,
         "pause" => Screen::Pause,
+        "worlds" | "delete" => Screen::Worlds {
+            picked: 1,
+            is_deleting: name == "delete",
+        },
         "graphics" => settings(0),
         "image" => settings(1),
         "sound" => settings(2),
@@ -514,7 +569,19 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, place: &str) -> Result<
         }
         _ => return Err(format!("there is no screen `{name}`")),
     };
-    screens::show(ui, &mut screen, &mut config.clone(), place);
+    let example = |(name, folder): (&str, &str)| Listed {
+        name: name.into(),
+        folder: folder.into(),
+        is_open: false,
+    };
+    let worlds = [
+        ("Welt 830215", "welt-830215"),
+        ("Welt 311464", "welt-311464"),
+        ("Welt 311464", "welt-311464-2"),
+        ("Die Insel hinter dem großen Gebirge im Norden", "insel"),
+    ];
+    let worlds = worlds.map(example);
+    screens::show(ui, &mut screen, &mut config.clone(), (place, &worlds));
     Ok(())
 }
 
@@ -584,6 +651,18 @@ struct Session {
     /// When the last frame was due, if there is a limit.
     due: Option<Instant>,
     config: Config,
+    /// `None` when nothing is kept, as with most options.
+    saves: Option<Saves>,
+    /// The one that is played.
+    world: Option<World>,
+    /// Of which land the waypoints and the map are: the folder that keeps them, and its seed. There
+    /// is no folder for land that is not the one of the world, such as after a change in the debug
+    /// menu. `None` before any was built.
+    home: Option<(Option<PathBuf>, u32)>,
+    /// Seconds since the place of the player was saved.
+    unsaved_for: f32,
+    /// All worlds, for the menu.
+    worlds: Vec<World>,
     ui: Ui,
     gallery: gallery::Gallery,
     /// What the interface looks like in which biome, and the colors it takes that from.
@@ -633,6 +712,7 @@ impl Session {
         config: Config,
         (renderer, materials): (Renderer, Vec<Material>),
         (mut assets, terrain, streamer): (Assets, Arc<Terrain>, Streamer),
+        (saves, world): (Option<Saves>, Option<World>),
         camera: Camera,
     ) -> Result<Self, String> {
         let surface = Surface::new(device, config.vsync > 0.0);
@@ -642,7 +722,7 @@ impl Session {
         let mut map = MapScreen::new(device)?;
         map.set_materials(&materials);
         let editor = Editor::new(assets.effects());
-        Ok(Self {
+        let mut session = Self {
             queue: device.new_queue(),
             window: Window::open("Brickstorm", width, height, surface.layer()),
             surface,
@@ -650,7 +730,12 @@ impl Session {
             mood: mood_at(&terrain, &camera, &config),
             look: Look::of(&camera),
             presets: assets.presets(),
-            own_presets: presets::load_own(),
+            own_presets: Vec::new(),
+            saves,
+            world,
+            home: None,
+            unsaved_for: 0.0,
+            worlds: Vec::new(),
             assets,
             terrain,
             streamer,
@@ -681,7 +766,7 @@ impl Session {
             arrow_repeat: Repeat::default(),
             stats: Stats::default(),
             map,
-            waypoints: Waypoints::load(config.seed as u32),
+            waypoints: Waypoints::default(),
             guide: Guide::default(),
             show: Show::default(),
             wild: Wild::default(),
@@ -690,7 +775,13 @@ impl Session {
             hint_left: HINT_SECONDS,
             config,
             device: device.clone(),
-        })
+        };
+        if let Some(saves) = &session.saves {
+            session.own_presets = presets::load_own(&saves.presets_path());
+        }
+        session.check_version();
+        session.go_home();
+        Ok(session)
     }
 
     fn run(mut self, args: &Args) -> Result<(), String> {
@@ -709,7 +800,6 @@ impl Session {
             self.cover = 0.0;
         } else {
             self.sounds = Some(Sounds::new());
-            self.map.set_world(self.config.seed as u32);
         }
         if args.gpu_steps {
             trace::measure_gpu_steps(true);
@@ -750,6 +840,7 @@ impl Session {
             ..
         } = running;
         self.map.save_explored();
+        self.save_player();
         if let Some(e) = failed {
             return Err(e);
         }
@@ -965,6 +1056,16 @@ impl Session {
                 }
                 Screen::Settings { .. } => self.close_settings(),
                 Screen::Components => self.go_to_screen(Screen::Game),
+                Screen::Worlds {
+                    picked,
+                    is_deleting: true,
+                } => {
+                    self.screen = Screen::Worlds {
+                        picked,
+                        is_deleting: false,
+                    };
+                }
+                Screen::Worlds { .. } => self.go_to_screen(Screen::Title),
                 Screen::Title => {}
             }
         }
@@ -1037,6 +1138,9 @@ impl Session {
         if self.screen == Screen::Map && screen != Screen::Map {
             self.map.close();
         }
+        if screen != Screen::Game {
+            self.save_player();
+        }
         self.screen = screen;
         self.menu_open = false;
         self.ui.forget_focus();
@@ -1053,9 +1157,136 @@ impl Session {
     }
 
     fn save_settings(&self) {
-        if let Err(e) = self.config.save(Path::new(CONFIG_PATH)) {
+        if let Some(saves) = &self.saves
+            && let Err(e) = saves.save_settings(&self.config)
+        {
             error!("settings not saved: {e}");
         }
+    }
+
+    /// Continues with what is kept of this land. Only that of the world has a place for it. Other
+    /// land is to try out, and what happens there must not end up in the world.
+    fn go_home(&mut self) {
+        let settings = self.terrain.settings();
+        let is_whole = !self.biomes_on.contains(&false);
+        let world = self.world.as_ref();
+        let folder = world
+            .filter(|world| is_whole && world.has_land(settings))
+            .map(|world| world.folder().to_path_buf());
+        let home = Some((folder.clone(), settings.seed));
+        if self.home == home {
+            return;
+        }
+        self.home = home;
+        let folder = folder.as_deref();
+        let is_map_kept = self.map.set_world(folder);
+        self.waypoints = folder.map_or_else(Waypoints::default, Waypoints::load);
+        if folder.is_some() && !(is_map_kept && self.waypoints.are_kept()) {
+            let text = "Karte oder Wegpunkte sind nicht lesbar. Neues wird nicht gespeichert.";
+            self.guide.tell(text.into());
+        }
+    }
+
+    fn is_at_home(&self) -> bool {
+        matches!(self.home, Some((Some(_), _)))
+    }
+
+    /// Whether this is other land than that of the world.
+    fn is_draft(&self) -> bool {
+        self.world.is_some() && !self.is_at_home()
+    }
+
+    fn save_player(&mut self) {
+        self.unsaved_for = 0.0;
+        let Some(world) = self.world.as_ref().filter(|_| self.is_at_home()) else {
+            return;
+        };
+        let meters = f64::from(self.terrain.settings().scale.meters());
+        world.save_stay(&Stay {
+            place: Some(Place {
+                at: self.camera.position.map(|c| c * meters),
+                yaw: self.camera.yaw,
+                pitch: self.camera.pitch,
+            }),
+            time: self.config.time,
+        });
+    }
+
+    /// Warns if the world was made by another version of the game.
+    fn check_version(&mut self) {
+        if let Some(world) = &self.world
+            && world.version != saves::VERSION
+        {
+            let (name, made, now) = (&world.name, &world.version, saves::VERSION);
+            warn!("{name} was made with version {made}. In {now}, its land may be different");
+            let text = format!("{name} ist aus Version {made}. Das Land kann jetzt anders sein.");
+            self.guide.tell(text);
+        }
+    }
+
+    /// Leaves the world, and goes on in another one, where the player was the last time.
+    fn open_world(&mut self, mut world: World) -> Result<(), String> {
+        self.save_player();
+        self.map.save_explored();
+        self.home = None;
+        world.apply(&mut self.config);
+        let stay = world.load_stay();
+        self.config.time = stay.time;
+        self.biomes_on.fill(true);
+        self.world = Some(world);
+        self.check_version();
+        self.build_world(None)?;
+        let camera = match stay.place {
+            Some(place) => camera_at(&self.terrain, &self.config, place),
+            None => starting_camera(&self.terrain, [0, 0], None),
+        };
+        self.arrive(camera);
+        // Now it is the one that was played last.
+        self.save_player();
+        Ok(())
+    }
+
+    /// Shows the list of worlds, with the one that is played picked.
+    fn list_worlds(&mut self) {
+        self.worlds = self.saves.as_ref().map_or(Vec::new(), |saves| {
+            saves.worlds().unwrap_or_else(|e| {
+                error!("no list of worlds: {e}");
+                Vec::new()
+            })
+        });
+        let is_played = |world: &World| self.is_played(world);
+        let picked = self.worlds.iter().position(is_played).unwrap_or(0);
+        self.go_to_screen(Screen::Worlds {
+            picked,
+            is_deleting: false,
+        });
+    }
+
+    fn is_played(&self, world: &World) -> bool {
+        let played = self.world.as_ref().map(World::folder);
+        played == Some(world.folder())
+    }
+
+    /// Deletes a world with everything in it. If it is the one that is played, the game goes on in
+    /// the last one before it.
+    fn delete_world(&mut self, world: World) -> Result<(), String> {
+        let is_played = self.is_played(&world);
+        if is_played {
+            // Nothing is left to be saved there.
+            self.map.set_world(None);
+            self.waypoints = Waypoints::default();
+            self.home = None;
+            self.world = None;
+        }
+        if let Err(e) = world.delete() {
+            error!("the world was not deleted: {e}");
+        }
+        if is_played && let Some(saves) = &self.saves {
+            let next = saves.last_world()?;
+            self.open_world(next)?;
+        }
+        self.list_worlds();
+        Ok(())
     }
 
     /// Does what the player chose on one of the screens around the game.
@@ -1064,8 +1295,17 @@ impl Session {
             Choice::Play => self.go_to_screen(Screen::Game),
             Choice::NewWorld => {
                 self.new_world()?;
-                self.save_settings();
                 self.go_to_screen(Screen::Game);
+            }
+            Choice::OpenWorlds => self.list_worlds(),
+            Choice::PlayWorld(i) => {
+                let world = self.worlds.swap_remove(i);
+                self.open_world(world)?;
+                self.go_to_screen(Screen::Game);
+            }
+            Choice::DeleteWorld(i) => {
+                let world = self.worlds.swap_remove(i);
+                self.delete_world(world)?;
             }
             Choice::OpenSettings => {
                 let from_title = self.screen == Screen::Title;
@@ -1082,10 +1322,27 @@ impl Session {
         Ok(())
     }
 
+    /// Makes a world with another seed, from the land that the settings ask for.
     fn new_world(&mut self) -> Result<(), String> {
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let time = time.map_or(0, |t| t.as_millis());
-        self.config.seed = (time % 1_000_000) as f32;
+        let seed = (time % 1_000_000) as f32;
+        if let Some(saves) = &self.saves {
+            let land = Config {
+                seed,
+                ..self.config.clone()
+            };
+            match saves.create(&land) {
+                Ok(world) => self.open_world(world)?,
+                Err(e) => {
+                    error!("no new world: {e}");
+                    self.guide
+                        .tell("Die neue Welt lässt sich nicht speichern.".into());
+                }
+            }
+            return Ok(());
+        }
+        self.config.seed = seed;
         self.build_world(None)?;
         self.go_to([0, 0], None);
         Ok(())
@@ -1094,7 +1351,7 @@ impl Session {
     /// Whether the main menu is open, or the settings that were opened from there.
     fn is_at_title(&self) -> bool {
         match self.screen {
-            Screen::Title => true,
+            Screen::Title | Screen::Worlds { .. } => true,
             Screen::Settings { from_title, .. } => from_title,
             _ => false,
         }
@@ -1202,8 +1459,15 @@ impl Session {
         } else {
             String::new()
         };
-        if let Some(choice) =
-            screens::show(&mut self.ui, &mut self.screen, &mut self.config, &place)
+        let worlds = self.worlds.iter().map(|world| Listed {
+            name: world.name.clone(),
+            folder: (world.folder().file_name())
+                .map_or_else(String::new, |name| name.to_string_lossy().into()),
+            is_open: self.is_at_home() && self.is_played(world),
+        });
+        let worlds: Vec<_> = worlds.collect();
+        let seen = (&*place, &*worlds);
+        if let Some(choice) = screens::show(&mut self.ui, &mut self.screen, &mut self.config, seen)
         {
             self.choose(choice)?;
         }
@@ -1255,6 +1519,7 @@ impl Session {
         }
         if self.menu_open {
             let mut flying = self.player.is_none();
+            let is_draft = self.is_draft();
             let coverage = self.coverage();
             let mut silent = sound::Debug::default();
             let sound = self.sounds.as_mut().map_or(&mut silent, |s| &mut s.debug);
@@ -1269,6 +1534,7 @@ impl Session {
                 coverage,
                 rings: &renderer.ring_states(self.camera.voxel()),
                 holes: renderer.holes(),
+                is_draft,
                 presets: [&self.presets, &self.own_presets],
             };
             let action = menu::show(
@@ -1308,6 +1574,12 @@ impl Session {
                 Some(Action::OpenEditor) => self.open_editor(),
                 Some(Action::ShowComponents) => self.go_to_screen(Screen::Components),
                 Some(Action::ResetSettings) => self.reset_settings(),
+                Some(Action::RestoreLand) => {
+                    self.biomes_on.fill(true);
+                    if let Some(world) = &self.world {
+                        world.apply(&mut self.config);
+                    }
+                }
                 Some(Action::ApplyPreset(i)) => {
                     let mut presets = self.presets.iter().chain(&self.own_presets);
                     if let Some(preset) = presets.nth(i) {
@@ -1315,10 +1587,15 @@ impl Session {
                     }
                 }
                 Some(Action::SavePreset) => {
-                    if let Err(e) = presets::save_own(&self.config) {
-                        error!("{e}");
+                    if let Some(saves) = &self.saves {
+                        let path = saves.presets_path();
+                        if let Err(e) = presets::save_own(&path, &self.config) {
+                            error!("the preset was not saved: {e}");
+                        }
+                        self.own_presets = presets::load_own(&path);
+                    } else {
+                        warn!("the preset was not saved: with options, nothing is kept");
                     }
-                    self.own_presets = presets::load_own();
                 }
                 None => {}
             }
@@ -1398,6 +1675,9 @@ impl Session {
     /// Builds the world anew from the settings, and from other biomes and trees if there are any.
     /// Biomes switched off in the debug menu stay off.
     fn build_world(&mut self, nature: Option<Nature>) -> Result<(), String> {
+        // Before this land is gone.
+        self.save_player();
+        let was_draft = self.is_draft() && self.home.is_some();
         let mut trees = self.terrain.trees().to_vec();
         if let Some((biomes, kinds)) = nature {
             trees = kinds;
@@ -1416,10 +1696,7 @@ impl Session {
         self.debug.forget_map();
         self.debug.frozen = false;
         self.guide.forget_land();
-        let seed = self.config.seed as u32;
-        if self.waypoints.set_world(seed) {
-            self.map.set_world(seed);
-        }
+        self.go_home();
         let scale = self.terrain.settings().scale;
         self.rebuild_in = None;
         self.renderer.forget_world(scale);
@@ -1441,6 +1718,16 @@ impl Session {
         }
         let focus = whole_world(&self.camera, &self.config, &self.terrain);
         self.streamer = Streamer::new(self.terrain.clone(), focus);
+        // Back from other land, the player is where they left their world.
+        if was_draft
+            && self.is_at_home()
+            && let Some(place) = self
+                .world
+                .as_mut()
+                .and_then(|world| world.load_stay().place)
+        {
+            self.arrive(camera_at(&self.terrain, &self.config, place));
+        }
         Ok(())
     }
 
@@ -1505,20 +1792,22 @@ impl Session {
         Ok(())
     }
 
-    /// Resets what the menu shows. The window and the world stay.
+    /// Resets what the menu shows. The window and the land stay.
     fn reset_settings(&mut self) {
         let Config {
             width,
             height,
-            seed,
+            stage,
             ..
         } = self.config;
-        self.config = Config {
+        let mut config = Config {
             width,
             height,
-            seed,
+            stage,
             ..Config::default()
         };
+        saves::copy_land(&self.config, &mut config);
+        self.config = config;
     }
 
     /// Does the same as `--walk` does without a window.
@@ -1597,6 +1886,10 @@ impl Session {
         if self.is_playing() && !self.terrain.settings().stage {
             let around = self.around();
             self.map.follow_player(&around, seconds);
+            self.unsaved_for += seconds;
+            if self.unsaved_for > SAVE_EVERY {
+                self.save_player();
+            }
             let points = &mut self.waypoints;
             if self
                 .guide
@@ -1710,7 +2003,7 @@ impl Session {
             self.map
                 .draw(&mut commands, &image, &around, &self.waypoints);
             commands.commit().wait()?;
-            if let Err(e) = save(&image, &screenshot_path()) {
+            if let Err(e) = screenshot_path().and_then(|path| save(&image, &path)) {
                 error!("screenshot failed: {e}");
             }
         }
@@ -1929,8 +2222,9 @@ fn describe_position(terrain: &Terrain, camera: &Camera) -> String {
     format!("{biome}   x {x:.0}  z {z:.0}  Höhe {y:.0} m")
 }
 
-fn screenshot_path() -> PathBuf {
+/// A new file on the desktop.
+fn screenshot_path() -> Result<PathBuf, String> {
     let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     let seconds = time.map_or(0, |t| t.as_secs());
-    format!("screenshot-{seconds}.png").into()
+    Ok(saves::home()?.join(format!("Desktop/brickstorm-{seconds}.png")))
 }

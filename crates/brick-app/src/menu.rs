@@ -11,7 +11,7 @@ use brick_render::{Camera, Holes, RingState};
 use brick_ui::theme::PX;
 use brick_ui::{
     Align, Button, Card, Choice, Color, Dropdown, Fact, Fill, Group, Heading, Rect, Scroll, Size,
-    Slider, Toggle, Ui, View, theme,
+    Slider, Text, Toggle, Ui, View, theme,
 };
 use brick_world::{Voxel, is_plant, main_material, materials};
 
@@ -225,6 +225,8 @@ const WEATHER: [(&str, [f32; 3]); 3] = [
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     ResetSettings,
+    /// Back to the land that belongs to the world.
+    RestoreLand,
     GoToStart,
     /// By its number in the list of all biomes, also those that are switched off.
     GoToBiome(usize),
@@ -275,6 +277,8 @@ pub struct World<'a> {
     pub rings: &'a [RingState],
     /// Only counted in the view that shows holes.
     pub holes: Option<Holes>,
+    /// Whether this is not the land that belongs to the world, but one to try out.
+    pub is_draft: bool,
     /// Those that come with the game, and those saved by the player.
     pub presets: [&'a [Preset]; 2],
 }
@@ -301,6 +305,7 @@ pub fn show(
     let mut chosen = page;
     let action = card.tabs(&PAGES, &mut chosen).at(area).show(ui, |ui| {
         Scroll::new().name(name).show(ui, |ui| {
+            let restore = world.is_draft && page <= BIOMES && show_draft(ui);
             let action = match page {
                 WORLD => world_page(ui, menu, config, world),
                 LAND => land_page(ui, menu, config, world),
@@ -327,7 +332,7 @@ pub fn show(
             if page == SOUND {
                 sound::show_controls(ui, sound);
             }
-            action
+            restore.then_some(Action::RestoreLand).or(action)
         })
     });
     if page == LAND {
@@ -335,6 +340,18 @@ pub fn show(
     }
     menu.page = chosen;
     action
+}
+
+/// Says that land from other settings is only to look at. Returns whether to go back.
+fn show_draft(ui: &mut Ui) -> bool {
+    Text::new("Anderes Land, nur zum Ansehen. Deine Welt bleibt, wie sie ist.")
+        .wrap()
+        .show(ui);
+    Text::new("Neue Welt übernimmt diese Regler.")
+        .dim()
+        .wrap()
+        .show(ui);
+    Button::new("Zurück zu meiner Welt").show(ui)
 }
 
 /// The settings of a page, under their headings.

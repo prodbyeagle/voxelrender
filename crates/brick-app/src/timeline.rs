@@ -3,6 +3,7 @@
 //! while that is measured, and the most recent work with its duration.
 
 use crate::menu;
+use crate::saves::home;
 use brick_core::Config;
 use brick_core::trace::{self, Lane, Span};
 use brick_ui::theme::PX;
@@ -98,15 +99,14 @@ fn csv(now: Instant, spans: &[Span]) -> String {
 }
 
 /// Writes every span that is kept as a CSV file on the desktop.
-fn export(now: Instant) -> std::io::Result<PathBuf> {
+fn export(now: Instant) -> Result<PathBuf, String> {
     let since = now - trace::KEEP;
     let text = csv(now, &trace::spans_since(since));
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    let path = home.join(format!("Desktop/brickstorm-ablauf-{seconds}.csv"));
-    std::fs::write(&path, text)?;
+    let path = home()?.join(format!("Desktop/brickstorm-ablauf-{seconds}.csv"));
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(path)
 }
 
