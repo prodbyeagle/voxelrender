@@ -12,11 +12,9 @@
 
 constant uint SUN_SLOTS = 1 << 22; // A power of two. Same as in `src/lib.rs`.
 constant uint SUN_PROBES = 8;
-constant uint SUN_RAYS = 32; // For every field: one bit each.
-constant uint SUN_FIRST = 4; // If these agree, the field is probably not at an edge.
-constant uint SUN_START = 4; // Rays at once for fields that nothing is known about.
-// Frames between two rays of a field while the sun moves. Same as in `src/lib.rs`.
-constant uint SUN_PACE = 4;
+constant uint SUN_RAYS = 32;        // For every field: one bit each.
+constant uint SUN_FIRST = 4;        // If these agree, the field is probably not at an edge.
+constant uint SUN_START = 4;        // Rays at once for fields that nothing is known about.
 constant float SUN_COARSEN = 160.0; // See `trace`.
 constant uint SUN_BUSY = 300000;    // Rays that a frame has time for.
 // Frames between two notes of when a field was seen. A note in every frame costs more than finding
@@ -157,8 +155,9 @@ kernel void find_sun(device SunField *fields [[buffer(0)]], device SunWork &work
         bool agrees = (lit & all) == 0 || (lit & all) == all;
         // Fields take turns. Those that are complete look again now and then, as the world around
         // them may have changed.
-        uint pause = count < SUN_FIRST    ? 1
-                     : frame.sun_rays > 0 ? SUN_PACE
+        uint pause = count == 0           ? 1
+                     : frame.sun_rays > 0 ? frame.sun_pace
+                     : count < SUN_FIRST  ? 1
                      : count >= SUN_RAYS  ? 64
                      : agrees             ? 8
                                           : 2;
@@ -232,7 +231,8 @@ kernel void trace_sun(const device uint *cells [[buffer(0)]],
     uint rays = count == 0 && slot != SUN_DARK ? min(SUN_START, most) : 1;
     for (uint k = 0; k < rays; k++) {
         // Complete fields check one of their rays again.
-        uint turn = frame.sun_rays > 0 ? frame.index / SUN_PACE : (spot.key + frame.index) / 64;
+        uint turn =
+            frame.sun_rays > 0 ? frame.index / frame.sun_pace : (spot.key + frame.index) / 64;
         uint index = count < most ? count : turn % most;
         // Even in all four dimensions: two on the disk of the sun, and two on the field.
         float4 place =

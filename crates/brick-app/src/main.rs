@@ -299,9 +299,9 @@ fn render_to_file(
             walk(
                 &mut camera,
                 terrain,
+                &body(config, terrain),
                 start_yaw,
-                frame as f32 / rate,
-                1.0 / rate,
+                (frame as f32 / rate, 1.0 / rate),
             );
         }
         let velocity = level_forward(&camera) * ((args.fly + args.walk) / scale.meters());
@@ -478,12 +478,17 @@ fn map_to_file(
 }
 
 /// Looks around and keeps the eyes above the ground, for measuring. The same in every run.
-fn walk(camera: &mut Camera, terrain: &Terrain, start_yaw: f32, seconds: f32, step: f32) {
+fn walk(
+    camera: &mut Camera,
+    terrain: &Terrain,
+    body: &Body,
+    start_yaw: f32,
+    (seconds, step): (f32, f32),
+) {
     camera.yaw = start_yaw + 0.9 * (seconds * 0.9).sin();
     camera.pitch = -0.1 + 0.2 * (seconds * 1.7).sin();
     let [x, _, z] = camera.voxel();
-    let eyes =
-        f64::from(terrain.height(x, z).max(0)) + f64::from(0.5 / terrain.settings().scale.meters());
+    let eyes = f64::from(terrain.height(x, z).max(0)) + body.eyes();
     // Steps in the ground are smoothed out, as the player does.
     camera.position[1] += (eyes - camera.position[1]) * f64::from(1.0 - (-20.0 * step).exp());
 }
@@ -1529,7 +1534,8 @@ impl Session {
     fn walk(&mut self, seconds: f32, speed: f32) {
         let (at, yaw) = self.walked.get_or_insert((0.0, self.camera.yaw));
         *at += seconds;
-        walk(&mut self.camera, &self.terrain, *yaw, *at, seconds);
+        let body = body(&self.config, &self.terrain);
+        walk(&mut self.camera, &self.terrain, &body, *yaw, (*at, seconds));
         let voxel = self.terrain.settings().scale.meters();
         self.velocity = level_forward(&self.camera) * (speed / voxel);
         self.camera.move_by(self.velocity * seconds.min(0.1));

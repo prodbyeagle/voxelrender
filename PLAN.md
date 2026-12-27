@@ -76,6 +76,10 @@ Larger plans keep their own files:
 
 In this order. Each item is one branch. Nothing from **Later** starts while one of these is open.
 
+First, the land that is over the budget of 7.2 ms:
+
+0. **Plants get cheaper where they grow thick.** `brick-bench` has shown it since 2026-12-27, when it got views of the flower field, the savanna and the jungle, and of a day that passes. A sunset in the flower field takes 7.5 ms, after 9.4 before, as shadows are now looked at less often while the sun is slow. Of what is left, drawing plants costs more than anything else that sets this land apart.
+
 These three show in every picture:
 
 1. **Clouds cast shadows.** [#6](https://github.com/prodbyeagle/voxelrender/issues/6)

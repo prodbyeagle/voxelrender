@@ -89,12 +89,16 @@ const SUN_DRIFT: f32 = 0.0175;
 /// Frames it takes for a change of light to settle.
 const SETTLE_FRAMES: u32 = 40;
 /// Frames after which all that is known about sunlight is about the current sun. At least
-/// `SUN_MOVING` times `SUN_PACE`.
-const SUN_FRAMES: u32 = 72;
+/// `SUN_MOVING` times the longest of `SUN_PACES`.
+const SUN_FRAMES: u32 = 136;
 /// Most rays of a field that count while the sun moves.
 const SUN_MOVING: u32 = 8;
-/// Frames between two of them. Same as in `shaders/sun.metal`.
-const SUN_PACE: u32 = 4;
+/// Fewest rays that have to fit into the time in which the sun hardly moves, before fields wait longer
+/// for the next one.
+const SUN_FEWEST: u32 = 4;
+/// Frames between two of them: the shortest and the longest. Always a power of two, so that a field
+/// whose turn it is at one pace also has it at every shorter one.
+const SUN_PACES: (u32, u32) = (4, 16);
 /// Same as `VIEW_HOLES` in `shaders/common.metal`.
 const VIEW_HOLES: u32 = 7;
 
@@ -153,6 +157,9 @@ struct Frame {
     /// What particles that glow are multiplied by.
     dimmed: f32,
     orb_count: u32,
+    /// Frames between two rays of a field while the sun moves.
+    sun_pace: u32,
+    spare: [u32; 3],
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -398,6 +405,8 @@ pub struct Renderer {
     /// about where it is now.
     sun_began: u32,
     sun_stays: u32,
+    /// Frames between two rays of a field, see [`sun_pace`].
+    sun_pace: u32,
     /// Settings, mood and camera of the last frame.
     last_look: Option<(Config, Mood, Camera)>,
     /// Frames since anything changed that the image shows.
@@ -455,6 +464,7 @@ impl Renderer {
             sun_rests: SUN_FRAMES,
             sun_began: 0,
             sun_stays: 0,
+            sun_pace: SUN_PACES.0,
             last_look: None,
             unchanged: 0,
             unchanged_but_time: 0,
@@ -753,10 +763,14 @@ impl Renderer {
         // As many rays as fit into the time in which the sun hardly moves.
         let stay = (SUN_DRIFT / sun_step.max(1e-6)) as u32;
         self.sun_stays = self.sun_stays.saturating_add(1).min(stay);
+        // After a jump, the sun rests at once, and shadows must follow as quickly as before.
+        if sun_step > 0.0 {
+            self.sun_pace = sun_pace(stay, self.sun_pace);
+        }
         let sun_since = if !sun_moves {
             self.index.saturating_sub(self.sun_rests)
-        } else if self.index.saturating_sub(self.sun_began) > 2 * SUN_PACE {
-            self.index - 2 * SUN_PACE
+        } else if self.index.saturating_sub(self.sun_began) > 2 * self.sun_pace {
+            self.index - 2 * self.sun_pace
         } else {
             // Everything in view still waits for its first ray to the moving sun.
             0
@@ -829,7 +843,7 @@ impl Renderer {
             is_still: if is_still { 1 } else { 2 * u32::from(drifts) },
             light_step: targets.light_step as u32,
             sun_rays: if sun_moves {
-                (self.sun_stays / SUN_PACE).clamp(1, SUN_MOVING)
+                (self.sun_stays / self.sun_pace).clamp(1, SUN_MOVING)
             } else {
                 0
             },
@@ -838,6 +852,8 @@ impl Renderer {
             sun_since,
             dimmed: 1.0 / light.adaptation(),
             orb_count: orb_count as u32,
+            sun_pace: self.sun_pace,
+            spare: [0; 3],
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -1336,6 +1352,17 @@ impl Renderer {
     }
 }
 
+/// Frames between two rays of a field while the sun moves, if it stays about where it is for `stay`
+/// frames. The slower it is, the longer fields can wait. `last` is what it was in the last frame: it
+/// only gets longer with some room, so that uneven frames do not make it go back and forth.
+fn sun_pace(stay: u32, last: u32) -> u32 {
+    let longest = |stay: u32| match stay / SUN_FEWEST {
+        0 => SUN_PACES.0,
+        frames => (1 << frames.ilog2()).clamp(SUN_PACES.0, SUN_PACES.1),
+    };
+    longest(stay).min(last.max(longest(stay / 5 * 4)))
+}
+
 /// What the wind has done so far.
 #[derive(Default)]
 struct Wind {
@@ -1410,3 +1437,7 @@ pub fn rings_for(config: &Config, scale: Scale) -> usize {
     let rings = config.view - (wider * scale.meters() / 0.05).log2();
     (rings.ceil() as usize).clamp(1, RING_LEVELS)
 }
+
+#[cfg(test)]
+#[path = "lib.tests.rs"]
+mod tests;

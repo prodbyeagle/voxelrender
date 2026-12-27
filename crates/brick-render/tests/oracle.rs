@@ -806,11 +806,8 @@ fn evening_shadows_are_smooth() {
         scene.output.read()
     };
     let still = show(300, 0.0);
-    // An hour takes 50 seconds at 120 frames per second.
-    let moving = show(300, 0.02 / 120.0);
-    let share = clearly_different(&still, &moving, 24);
-    let dots = [&still, &moving].map(|image| {
-        // Pixels that differ from both neighbors in the same way.
+    // Pixels that differ from both neighbors in the same way, in percent.
+    let dots = |image: &[[u8; 4]]| {
         let width = scene.output.size().0;
         let light = |i: usize| i32::from(image[i][1]);
         let is_dot = |i: &usize| {
@@ -818,13 +815,21 @@ fn evening_shadows_are_smooth() {
             before.abs().min(after.abs()) > 10 && before.signum() == after.signum()
         };
         (width..image.len() - width).filter(is_dot).count() as f64 / image.len() as f64 * 100.0
-    });
-    println!(
-        "{share:.2} % of pixels lag behind, dots: {:.2} % still, {:.2} % moving",
-        dots[0], dots[1]
-    );
-    assert!(share < 1.5, "{share} % of pixels lag behind");
-    assert!(dots[1] < dots[0] + 0.15, "{dots:?} % of pixels are dots");
+    };
+    // Hours per second, at 120 frames per second. The game starts with 0.1.
+    for speed in [0.02, 0.1, 0.3] {
+        let moving = show(300, speed / 120.0);
+        let share = clearly_different(&still, &moving, 24);
+        let (rests, moves) = (dots(&still), dots(&moving));
+        println!(
+            "{speed} hours per second: {share:.2} % of pixels lag behind, dots: {rests:.2} % still, {moves:.2} % moving"
+        );
+        assert!(share < 1.5, "{share} % of pixels lag behind");
+        assert!(
+            moves < rests + 0.15,
+            "{moves} % of pixels are dots, not {rests} %"
+        );
+    }
 }
 
 /// A forest seen at the finest level of detail as far as in a large window. That takes a narrow view,
