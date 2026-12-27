@@ -3,7 +3,8 @@
 //! [`settings!`](crate::settings) makes a struct of numbers together with a table that says all there
 //! is to know about them. Files, checks and sliders only need the table.
 
-use std::{fmt::Write, fs, io, path::Path};
+use crate::files;
+use std::{fmt::Write, path::Path};
 
 /// What a number means, which decides how it is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -356,11 +357,8 @@ pub fn entries(text: &str) -> impl Iterator<Item = (usize, Result<Entry<'_>, Str
 impl Config {
     /// Loads a file. A missing file gives the defaults; anything else wrong is an error.
     pub fn load(path: &Path) -> Result<Self, String> {
-        match fs::read_to_string(path) {
-            Ok(text) => Self::parse(&text).map_err(|e| format!("{}: {e}", path.display())),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("{}: {e}", path.display())),
-        }
+        let text = files::read_text(path)?.unwrap_or_default();
+        Self::parse(&text).map_err(|e| format!("{}: {e}", path.display()))
     }
 
     /// Wind speed in m/s, with what storms add.
@@ -368,12 +366,13 @@ impl Config {
         self.wind * (1.0 + 2.0 * self.storm)
     }
 
-    pub fn save(&self, path: &Path) -> Result<(), String> {
-        let mut text = String::from("# Written by the in-game menu. Every key is optional.\n");
-        for setting in SETTINGS {
+    /// The settings that `keep` picks by their key, as [`Config::parse`] reads them.
+    pub fn to_text(&self, keep: impl Fn(&str) -> bool) -> String {
+        let mut text = String::new();
+        for setting in SETTINGS.iter().filter(|setting| keep(setting.key)) {
             let _ = writeln!(text, "{} = {}", setting.key, setting.get(self));
         }
-        fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))
+        text
     }
 
     /// Reads `key = value` lines. `#` starts a comment.
@@ -447,7 +446,6 @@ mod tests {
 
     #[test]
     fn saving_and_loading_round_trips() {
-        let path = std::env::temp_dir().join(format!("brick-config-{}.cfg", std::process::id()));
         let mut config = Config::default();
         for setting in SETTINGS {
             let default = setting.get(&config);
@@ -464,9 +462,7 @@ mod tests {
             setting.set(&mut config, default + step);
             assert_ne!(setting.get(&config), default, "{}", setting.key);
         }
-        config.save(&path).unwrap();
-        assert_eq!(Config::load(&path), Ok(config));
-        fs::remove_file(path).unwrap();
+        assert_eq!(Config::parse(&config.to_text(|_| true)), Ok(config));
     }
 
     #[test]

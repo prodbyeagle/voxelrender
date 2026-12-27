@@ -4,7 +4,7 @@
 use crate::input::{BACKSPACE, Input, key};
 use crate::look::{shortest_turn, walk_direction};
 use crate::waypoints::{self, KINDS, LONGEST_NAME, Waypoint, Waypoints};
-use brick_core::{Vec3, error, math::smoothstep};
+use brick_core::{Vec3, error, files, math::smoothstep};
 use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
 use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
@@ -15,8 +15,7 @@ use brick_ui::{
     View as Panel, theme,
 };
 use std::f32::consts::TAU;
-use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Width of the land when the map is opened for the first time, in meters.
@@ -227,26 +226,37 @@ impl MapScreen {
     }
 
     /// For another world: forgets the last one, and reads what is explored of this one. Keeps that
-    /// in a file from now on.
-    pub fn set_world(&mut self, seed: u32) {
+    /// in its folder from now on, unless there is none, or what is there cannot be read. Returns
+    /// whether it was read.
+    pub fn set_world(&mut self, folder: Option<&Path>) -> bool {
         self.save_explored();
         self.trail.clear();
         self.selected = None;
         self.fresh = None;
         self.looked = None;
         self.map.explored = Explored::default();
-        let path = PathBuf::from(format!("explored-{seed}.map"));
-        if let Ok(bytes) = fs::read(&path) {
-            match Explored::from_bytes(&bytes) {
-                Ok(explored) => self.map.explored = explored,
-                Err(e) => {
-                    error!("{} was not read: {e}", path.display());
-                    // The next save would write over it.
-                    let _ = fs::rename(&path, path.with_extension("map.old"));
-                }
+        self.unsaved_for = None;
+        self.explored_path = None;
+        let Some(path) = folder.map(|folder| folder.join("explored.map")) else {
+            return true;
+        };
+        let explored = files::read(&path).and_then(|bytes| match bytes {
+            Some(bytes) => {
+                Explored::from_bytes(&bytes).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            None => Ok(Explored::default()),
+        });
+        match explored {
+            Ok(explored) => {
+                self.map.explored = explored;
+                self.explored_path = Some(path);
+                true
+            }
+            Err(e) => {
+                error!("what is explored was not read, and will not be saved: {e}");
+                false
             }
         }
-        self.explored_path = Some(path);
     }
 
     /// Writes down what is explored, if anything is new.
@@ -257,11 +267,10 @@ impl MapScreen {
         let Some(path) = &self.explored_path else {
             return;
         };
-        // In two steps, so that there is always a whole file.
-        let new = path.with_extension("map.new");
-        let bytes = self.map.explored.to_bytes();
-        if let Err(e) = fs::write(&new, bytes).and_then(|()| fs::rename(&new, path)) {
-            error!("{}: {e}", path.display());
+        if let Err(e) = files::write(path, self.map.explored.to_bytes()) {
+            error!("what is explored was not saved: {e}");
+            // Tries again later.
+            self.unsaved_for = Some(0.0);
         }
     }
 
@@ -1452,6 +1461,8 @@ mod tests {
     use super::*;
     use brick_core::math::vec3;
     use brick_sys::AutoreleasePool;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
 
     const SIZE: (f32, f32) = (1440.0, 900.0);
@@ -1730,6 +1741,40 @@ mod tests {
         player.around.camera.position[1] = 70.0 / meters;
         player.screen.follow_player(&player.around, 0.0);
         assert!(player.screen.is_known(far));
+    }
+
+    #[test]
+    fn a_map_that_cannot_be_read_is_not_written_over() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let root = std::env::temp_dir().join(format!("brick-map-{}", std::process::id()));
+        let [good, bad] = ["good", "bad"].map(|name| root.join(name));
+        for folder in [&good, &bad] {
+            fs::create_dir_all(folder).unwrap();
+        }
+        let file = |folder: &Path| folder.join("explored.map");
+        fs::write(file(&bad), "no map").unwrap();
+
+        let mut explore = |folder: &Path| {
+            let was_read = player.screen.set_world(Some(folder));
+            player.around.camera.position[0] += 5000.0;
+            player.screen.follow_player(&player.around, 0.0);
+            player.screen.save_explored();
+            was_read
+        };
+        assert!(explore(&good), "a missing file is only empty");
+        let saved = fs::read(file(&good)).unwrap();
+        assert!(!explore(&bad));
+        assert_eq!(fs::read(file(&bad)).unwrap(), b"no map");
+        assert_eq!(fs::read(file(&good)).unwrap(), saved, "of the last world");
+
+        // The same if macOS does not let us read it.
+        let allow = |mode| fs::set_permissions(file(&good), Permissions::from_mode(mode)).unwrap();
+        allow(0o000);
+        assert!(!explore(&good));
+        allow(0o600);
+        assert_eq!(fs::read(file(&good)).unwrap(), saved);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

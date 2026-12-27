@@ -3,6 +3,9 @@ use brick_render::Camera;
 use std::path::PathBuf;
 
 pub const USAGE: &str = "usage: brickstorm [options]
+Without options, the game keeps settings and worlds in ~/Library/Application Support/Brickstorm.
+With any option, it starts from the defaults and saves nothing, unless --saves says where.
+  --saves FOLDER           keep settings and worlds in this folder, which is made if it is missing
   --frames N               quit after N frames and print timings
   --fullscreen             open in full screen, with --frames count once the world is there
   --soak                   resize the window constantly, to shake out leaks
@@ -18,13 +21,13 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --fly SPEED              fly forward at this many meters per second
   --walk SPEED             walk over the ground and look around by itself, in meters per second
   --reference              find light by brute force, to compare with
-  --set KEY=VALUE          override a setting from brickstorm.cfg
+  --set KEY=VALUE          override a setting
   --menu                   draw the debug menu into the screenshot
   --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
                            info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
                            controls, hearing, components (all parts of the interface), guide
-                           (the way to the target in waypoints.cfg).
+                           (the way to the target of the last world, see --saves), worlds, delete.
                            For the editor, there is --editor
   --map WIDTH              with --screenshot, only draw the map around the camera, with this many
                            meters of land
@@ -35,6 +38,9 @@ pub const USAGE: &str = "usage: brickstorm [options]
 
 #[derive(Debug)]
 pub struct Args {
+    /// Whether there are any. Then the game stays away from what the player keeps.
+    pub has_options: bool,
+    pub saves: Option<PathBuf>,
     pub frames: Option<u64>,
     pub fullscreen: bool,
     pub soak: bool,
@@ -70,6 +76,8 @@ impl Args {
 
     pub fn parse(mut args: impl Iterator<Item = String>) -> Result<Self, String> {
         let mut parsed = Self {
+            has_options: false,
+            saves: None,
             frames: None,
             fullscreen: false,
             soak: false,
@@ -94,10 +102,12 @@ impl Args {
             settings: Vec::new(),
         };
         while let Some(arg) = args.next() {
+            parsed.has_options = true;
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
                 "--fullscreen" => parsed.fullscreen = true,
                 "--soak" => parsed.soak = true,
+                "--saves" => parsed.saves = Some(value()?.into()),
                 "--stage" => parsed.settings.push("stage = 1".into()),
                 "--effect" => {
                     parsed.effect = Some(value()?);

@@ -96,6 +96,34 @@ Then the rest of what already bothers, if it still does after a walk through the
 6. Sunlight can stay where it was after the time of day jumps. See **Bugs**.
 7. Measure generation and rendering of the rebuilt land with `brick-bench`, if that has not been done since 2026-12-22.
 
+## Saving worlds
+
+Built on 2026-12-27, in `crates/brick-app/src/saves.rs`. Every world has a folder of its own:
+
+```text
+~/Library/Application Support/Brickstorm/
+  settings.cfg          graphics, sound, controls
+  presets.cfg           the player's own presets
+  worlds/
+    my-world/
+      world.cfg         name, seed, land settings, version of the game
+      player.cfg        position, direction, time of day
+      waypoints.cfg
+      explored.map
+```
+
+- **The land grows from the seed.** Only what the player did or changed is saved.
+- **Land settings belong to the world.** `world.cfg` is written once, when the world is made. Moving a slider in the debug menu shows other land to try out: the world, its waypoints and its map stay as they are, and nothing that happens there is saved. **Neue Welt** makes a world from these settings.
+- **The folder is not the name.** Two worlds may have the same name or seed. The name can be changed in `world.cfg`. The game goes on in the world that was played last, by the time of its files.
+- **Deleting a world is deleting its folder**, in the menu under **Welten** or in the Finder.
+- **Another version of the game** may make other land from the same seed. The game says so when it opens such a world, and changes nothing. It compares the version of `brick-app`, so a change to the land should raise that.
+- **A file that cannot be read is left alone.** Only a missing file is empty. Every other error is logged, and that file is not written until the game reads it without mistakes.
+- **Files are written in two steps:** a new file next to the old one, which then takes its place. This does not wait for the disk, as that would hold up a frame.
+- **Options stay away from all this.** With any option, as `brick-bench` uses them, the game starts from the defaults and saves nothing. `--saves FOLDER` keeps everything in another folder, for tests.
+- **Files from before** were in the folder that the game was started from. On the first start, when `Brickstorm` does not exist yet, they are copied from there, with one world for each seed. The old ones stay. If one of them cannot be read, the game says which and does not start, so that nothing is left behind.
+
+There is no file for changes to the land and none for an inventory, as building and digging are not decided. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
+
 ## Open decisions
 
 These block later work. No code until each is decided.
@@ -117,7 +145,7 @@ Only after **Now** and the decisions above.
 - **Heat, cold and breath**, and equipment against them, which opens the weird lands.
 - Music, a theme per biome. Rain and thunder, once there is weather.
 - Better small lights in caves, so that crystals light their surroundings without spots.
-- Saving worlds, flowing water, sand and lava.
+- Flowing water, sand and lava.
 
 **Light, if a later step needs time back:** the sun-field search is the largest single light step. Rings do not need to be stored in full: ring *k* only needs what ring *k−1* does not cover. Shadows and the light cache must be checked before that is done.
 
