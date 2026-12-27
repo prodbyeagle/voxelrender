@@ -440,6 +440,26 @@ mod tests {
     }
 
     #[test]
+    fn without_water_no_harbor_is_suggested() {
+        let (biomes, trees) = brick_gen::included();
+        let settings = brick_gen::WorldSettings {
+            seed: 1,
+            water: false,
+            ..Default::default()
+        };
+        let dry = Terrain::new(settings, biomes, &trees);
+        let wet = Terrain::with_seed(1);
+        let meters = f64::from(wet.settings().scale.meters());
+        let sea = (0..1000)
+            .map(|i| i * 500)
+            .find(|&x| wet.site(x, 0, 8.0).water.is_some())
+            .expect("water along the way");
+        let at = [f64::from(sea) * meters, 0.0];
+        assert_eq!(suggest(&wet, at, &[]).kind, HARBOR);
+        assert_ne!(suggest(&dry, at, &[]).kind, HARBOR);
+    }
+
+    #[test]
     fn every_waypoint_gets_a_name_of_its_own() {
         let terrain = Terrain::with_seed(1);
         let mut points: Vec<Waypoint> = Vec::new();

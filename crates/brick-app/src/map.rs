@@ -1096,7 +1096,8 @@ impl MapScreen {
             None => &terrain.biomes()[site.biome].name,
         };
         let height = site.height as f32 * meters;
-        let height = if site.water.is_some() {
+        // Without water, the beds of seas lie open.
+        let height = if height < 0.0 {
             format!("{:.0} m tief", -height)
         } else {
             format!("{height:.0} m hoch")

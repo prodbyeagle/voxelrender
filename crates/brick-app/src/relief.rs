@@ -274,3 +274,31 @@ pub fn mark_camera(
     };
     painter.rect(Rect::around(at, [6.0 * PX; 2]), mark);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn without_water_the_map_has_none() {
+        let (biomes, trees) = brick_gen::included();
+        let settings = brick_gen::WorldSettings {
+            seed: 1,
+            water: false,
+            ..Default::default()
+        };
+        let dry = Terrain::new(settings, biomes, &trees);
+        let wet = Terrain::with_seed(1);
+        let sea = (0..1000)
+            .map(|i| i * 500)
+            .find(|&x| wet.site(x, 0, 100.0).water.is_some())
+            .expect("water along the way");
+        let grid = |terrain: &Terrain| {
+            let mut grid = Grid::new([sea.div_euclid(100), 0], 100);
+            grid.add_rows(terrain, CELLS);
+            grid
+        };
+        assert!(grid(&wet).water.iter().any(Option::is_some));
+        assert!(grid(&dry).water.iter().all(Option::is_none));
+    }
+}
