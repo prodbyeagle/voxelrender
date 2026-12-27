@@ -179,7 +179,9 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         color = spread_light(cache, world, frame, light, half_surfaces, at, surface, position);
         if (frame.mode != MODE_REFERENCE) {
             float facing = sun_facing(n, surface.face == PLANT_FACE, frame);
-            color += sky_light.sunlight.rgb * (facing * sun_share(sun_fields, sun.read(at).x));
+            float sunlit = facing * sun_share(sun_fields, sun.read(at).x);
+            if (sunlit > 0.0) sunlit *= sun_through_clouds(position, frame, cloud_pattern);
+            color += sky_light.sunlight.rgb * sunlit;
         }
         float3 arriving = color;
         float3 seen = float3(0.0);

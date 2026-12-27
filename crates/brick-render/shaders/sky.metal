@@ -6,7 +6,8 @@ constant float CLOUD_CELL = 11.2; // Width of one block of a cloud, in meters.
 constant float CLOUD_DISTANCE = 4500.0;
 constant uint CLOUD_PERIOD = 512; // Blocks after which the pattern repeats.
 constant int CLOUD_STEPS = 40;
-constant float SKY_CELLS = 48.0; // Squares along the edge of each side of the sky's cube.
+constant float CLOUD_SHADE = 0.35; // Share of sunlight that gets through a cloud.
+constant float SKY_CELLS = 48.0;   // Squares along the edge of each side of the sky's cube.
 // Fog gets thinner by a factor of e over this many meters of height.
 constant float FOG_HEIGHT = 8.5;
 
@@ -192,6 +193,35 @@ static float4 clouds(float3 from, float3 d, thread float &t, constant Frame &fra
         side = axis * 2;
     }
     return 0.0;
+}
+
+// The share of sunlight that gets past the clouds around a place in their layer, in blocks. Blends
+// the four closest blocks, so that shadows have soft edges.
+static float cloud_shade(float2 at, uint limit, const device uchar *pattern) {
+    at -= 0.5;
+    float2 f = fract(at);
+    uint2 first = uint2(int2(floor(at)));
+    float covered = 0.0;
+    for (uint i = 0; i < 4; i++) {
+        uint2 side = uint2(i & 1, i >> 1);
+        uint2 place = (first + side) % CLOUD_PERIOD;
+        float2 share = select(1.0 - f, f, side == 1);
+        covered += pattern[place.x + place.y * CLOUD_PERIOD] > limit ? share.x * share.y : 0.0;
+    }
+    return mix(1.0, CLOUD_SHADE, covered);
+}
+
+// The share of sunlight that reaches a point under the clouds. Their layer is flat and thin compared
+// to the way there, so one plane in its middle stands for it. Clouds move, so this is never stored.
+static float sun_through_clouds(float3 position, constant Frame &frame,
+                                const device uchar *pattern) {
+    float cover = frame.clouds.x;
+    float meters = voxel_meters(frame);
+    float rise = 0.5 * (CLOUD_BOTTOM + CLOUD_TOP) - (position.y + frame.clouds.w) * meters;
+    if (cover <= 0.0 || rise <= 0.0) return 1.0;
+    float3 sun = frame.light.sun.xyz;
+    float2 hit = (position.xz + frame.clouds.yz) * meters + sun.xz * (rise / max(sun.y, 0.05));
+    return cloud_shade(hit / CLOUD_CELL, uint((1.0 - cover) * 255.0), pattern);
 }
 
 // The sky as one sees it, in contrast to the smooth one that lights the world.

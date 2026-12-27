@@ -40,6 +40,38 @@ fn random(x: usize, y: usize, salt: u32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use brick_gpu::{Device, Math};
+    use brick_sys::AutoreleasePool;
+
+    /// Runs `cloud_shade` of the shaders on a sky where every block has the same value.
+    fn shade(value: u8, limit: u32) -> f32 {
+        let probe = "kernel void probe(const device uchar *pattern [[buffer(0)]],
+                     device float *out [[buffer(1)]], constant uint &limit [[buffer(2)]]) {
+                     out[0] = cloud_shade(float2(-3.3, 700.8), limit, pattern); }";
+        let source = [
+            include_str!("../shaders/common.metal"),
+            include_str!("../shaders/sky.metal"),
+            probe,
+        ]
+        .join("\n");
+        let _pool = AutoreleasePool::new();
+        let device = Device::system_default().expect("no Metal device");
+        let library = device.compile(&source, Math::Fast).expect("shaders");
+        let pipeline = library.pipeline("probe").expect("probe");
+        let pattern = device.new_buffer(&vec![value; PERIOD * PERIOD]);
+        let out = device.new_zeroed_buffer(size_of::<f32>());
+        let mut commands = device.new_queue().new_commands();
+        commands.dispatch(&pipeline, (1, 1), &[&pattern, &out], &[], &limit);
+        commands.commit().wait().expect("GPU");
+        out.read_at(0)
+    }
+
+    #[test]
+    fn a_clear_sky_lets_all_sunlight_through_and_a_full_cloud_the_least() {
+        // Same as `CLOUD_SHADE` in `shaders/sky.metal`.
+        assert!((shade(0, 128) - 1.0).abs() < 1e-3);
+        assert!((shade(255, 128) - 0.35).abs() < 1e-3);
+    }
 
     #[test]
     fn more_cover_means_more_clouds_up_to_all_of_the_sky() {
