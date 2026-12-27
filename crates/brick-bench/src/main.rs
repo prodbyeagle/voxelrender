@@ -194,11 +194,14 @@ fn main() -> ExitCode {
     }
 }
 
-/// Replaces the line that says what is being done, or removes it with an empty text. Only in a
-/// terminal, so that logs and pipes hold just the results.
+/// Says what is being done, on stderr so that stdout holds just the results. A terminal gets one
+/// line that is replaced, and removed by an empty text. Anything else gets a line for every step, so
+/// that a run in the background shows how far it is.
 fn status(text: &str) {
     if std::io::stderr().is_terminal() {
         eprint!("\r\x1b[K{text}");
+    } else if !text.is_empty() {
+        eprintln!("{text}");
     }
 }
 
