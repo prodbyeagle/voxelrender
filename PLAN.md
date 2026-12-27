@@ -56,6 +56,7 @@ It becomes a survival game in an open world without an end, decided on 2026-12-2
 - **The M5's ray tracing units do not help.** A prototype that gave them our bricks as boxes drew the same image ten times slower than our own tracer, and took 4 to 13 ms to prepare each newly loaded ring.
 - **MetalFX cost 2.3 ms** in a real frame, twice what it took on its own, and smeared voxels in motion. Our own upscaler takes 0.8 ms, so MetalFX was removed.
 - Storing cells in small tiles brought nothing, and neither did smaller pixel formats.
+- **What a corner hands on costs.** A field of flowers is about 370,000 small rectangles. With 2 numbers of half size per corner, and not 6 of full size, drawing them took 0.97 ms instead of 1.46.
 
 **The rule for every change**
 
@@ -75,10 +76,6 @@ Larger plans keep their own files:
 ## Now
 
 In this order. Each item is one branch. Nothing from **Later** starts while one of these is open.
-
-First, the land that is over the budget of 7.2 ms:
-
-0. **Plants get cheaper where they grow thick.** `brick-bench` has shown it since 2026-12-27, when it got views of the flower field, the savanna and the jungle, and of a day that passes. A sunset in the flower field takes 7.5 ms, after 9.4 before, as shadows are now looked at less often while the sun is slow. Of what is left, drawing plants costs more than anything else that sets this land apart.
 
 These two show in every picture:
 
