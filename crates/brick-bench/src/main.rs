@@ -4,6 +4,7 @@
 //! to compare runs from different times. Fails if any view got slower by more than the limit, or
 //! takes longer than a frame may, whatever it took before.
 
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
@@ -182,6 +183,7 @@ fn main() -> ExitCode {
     } else {
         compare(&args)
     };
+    status("");
     match result {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,
@@ -189,6 +191,14 @@ fn main() -> ExitCode {
             eprintln!("error: {e}");
             ExitCode::from(2)
         }
+    }
+}
+
+/// Replaces the line that says what is being done, or removes it with an empty text. Only in a
+/// terminal, so that logs and pipes hold just the results.
+fn status(text: &str) {
+    if std::io::stderr().is_terminal() {
+        eprint!("\r\x1b[K{text}");
     }
 }
 
@@ -204,6 +214,7 @@ fn compare_generation(rounds: usize) -> Result<(), String> {
     let mut phases: [[Vec<f64>; 4]; 2] =
         std::array::from_fn(|_| std::array::from_fn(|_| Vec::with_capacity(rounds)));
     for round in 0..rounds {
+        status(&format!("round {}/{rounds}", round + 1));
         let terrain = Arc::new(Terrain::with_seed(0xB12C + round as u32));
         let mut builder = Builder::new(terrain, threads);
         let focus = Focus {
@@ -224,6 +235,7 @@ fn compare_generation(rounds: usize) -> Result<(), String> {
             drop(update);
         }
     }
+    status("");
     println!("CPU world generation, median of {rounds} fresh seeds, {threads} worker threads");
     println!("{:<18} {:>12}", "stage", "median ms");
     for (stage, totals) in STAGES.iter().zip(&mut totals) {
@@ -249,7 +261,9 @@ fn median(samples: &mut [f64]) -> f64 {
 /// Returns whether the world kept up in every flight.
 fn fly(args: &Args) -> Result<bool, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    status("building the working tree");
     let game = build(&root, &root.join("target"))?;
+    status("");
     let empty = root.join("target/bench/run");
     std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
     println!("Pixels in a million, mean and worst frame. Milliseconds per frame, with counting");
@@ -259,7 +273,9 @@ fn fly(args: &Args) -> Result<bool, String> {
     );
     let mut keeps_up = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
-    for (name, view) in FLIGHTS.iter().filter(|(name, _)| chosen(name)) {
+    let flights: Vec<_> = FLIGHTS.iter().filter(|(name, _)| chosen(name)).collect();
+    for (number, (name, view)) in flights.iter().enumerate() {
+        status(&format!("[{}/{}] {name}", number + 1, flights.len()));
         let options = ["flight.png", "--frames", FLIGHT_FRAMES, "--holes"];
         let log = game_log(&game, &empty, &options, view, &args.game)?;
         // The number after a word, in the line that starts with a name.
@@ -279,6 +295,7 @@ fn fly(args: &Args) -> Result<bool, String> {
         let fine = is_whole(missing) && is_whole(cracks);
         keeps_up &= fine;
         let show = |(mean, worst): (f64, f64)| format!("{mean:.1} {worst:.0}");
+        status("");
         println!(
             "{name:<22} {:>13} {:>13} {:>15} {:>6.1} {:>6.1} {:>6.1} {:>5}{}",
             show(missing),
@@ -298,11 +315,16 @@ fn fly(args: &Args) -> Result<bool, String> {
 fn compare(args: &Args) -> Result<bool, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let scratch = root.join("target/bench");
+    status("building the working tree");
     let new = build(&root, &root.join("target"))?;
     let (old, weather) = match &args.against {
         Some(_) => (new.clone(), WEATHER),
-        None => (build_commit(&root, &scratch, &args.base)?, &[][..]),
+        None => {
+            status(&format!("building {}", args.base));
+            (build_commit(&root, &scratch, &args.base)?, &[][..])
+        }
     };
+    status("");
     // Last, as the game takes the last of several values for a setting.
     let mut changed = args.game.clone();
     if let Some(setting) = &args.against {
@@ -317,9 +339,17 @@ fn compare(args: &Args) -> Result<bool, String> {
     let mut fast_enough = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
     let views = VIEWS.iter().chain(weather);
-    for (name, view) in views.filter(|(name, _)| chosen(name)) {
+    let views: Vec<_> = views.filter(|(name, _)| chosen(name)).collect();
+    for (number, (name, view)) in views.iter().enumerate() {
         let (mut a, mut b) = (f64::INFINITY, f64::INFINITY);
         for round in 0..args.rounds {
+            status(&format!(
+                "[{}/{}] {name}, round {}/{}",
+                number + 1,
+                views.len(),
+                round + 1,
+                args.rounds
+            ));
             // Take turns in going first, too.
             let measure = |game, extra: &[String]| measure(game, &empty, view, extra);
             let order = if round % 2 == 0 { [0, 1] } else { [1, 0] };
@@ -340,6 +370,7 @@ fn compare(args: &Args) -> Result<bool, String> {
             _ => "",
         };
         fast_enough &= note.is_empty();
+        status("");
         println!("{name:<22} {a:>8.2} {b:>8.2} {change:>+7.1}%{note}");
     }
     Ok(fast_enough)
