@@ -18,7 +18,7 @@ struct Material {
 constant int RING_CELLS = 192;
 constant int RING_LEVELS = 10;
 constant int LAYERS = 5;      // Of waves, see `brick-render/src/waves.rs`.
-constant uint WATER = 15;     // As in `brick-world/src/material.rs`.
+constant uint WATER = 25;     // As in `brick-world/src/material.rs`.
 constant uint PLANT_FACE = 8; // What plants have instead of one of the six sides of a voxel.
 
 // Positions are in world voxels, relative to a base near the camera that changes as it moves.
@@ -60,6 +60,16 @@ constant uint VIEW_DISTANCE = 5; // A color for how far away a surface is.
 constant uint VIEW_SUN = 6;      // Surfaces facing the sun, and an arrow towards it.
 constant uint VIEW_HOLES = 7;    // Levels of detail, and gaps in them. See `coverage.metal`.
 
+// A picture of the sun, the moon or a galaxy in the sky. See `src/heaven.rs`.
+struct Orb {
+    float4 toward; // w: cosine of the angle to its corners.
+    float4 right;  // To its right side. w: tangent of the angle to its edges.
+    float4 tile; // Its corner, as a share of all pictures, and its width in pixels. w: how bright,
+                 // below 0 if it is as faint as stars.
+};
+
+constant int ORBS = 10;
+
 struct Frame {
     Camera camera;
     Camera previous;
@@ -83,7 +93,7 @@ struct Frame {
     float
         dimmed; // What particles that glow are multiplied by. Eyes that are used to the night would
                 // otherwise see nothing but white.
-    uint spare;
+    uint orb_count;
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.
@@ -92,9 +102,12 @@ struct Frame {
                    // z: how much foam the wind makes.
     float4 wave_places[LAYERS]; // See `Waves` in `brick-render/src/waves.rs`.
     float4 wave_sizes[LAYERS];
-    float4 air; // x: fog per voxel at the height of the sea, y: 1 if the sun is the moon,
-                // z: 1 if `upscale` follows. w: how long the shutter is open for motion blur, as a
-                // share of a frame. 0 for none.
+    float4 air;  // x: fog per voxel at the height of the sea, y: how clear the sky is, from 0 to 1,
+                 // z: 1 if `upscale` follows. w: how long the shutter is open for motion blur, as a
+                 // share of a frame. 0 for none.
+    float4 turn; // Sine and cosine of how far the sky has turned since the sun rose, and of the
+                 // direction in which it does.
+    Orb orbs[ORBS];
     Ring rings[RING_LEVELS];
 };
 

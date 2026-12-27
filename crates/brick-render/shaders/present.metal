@@ -153,6 +153,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
         texture2d<uint, access::read> sun [[texture(7)]],
         texture2d<float, access::read> water_columns [[texture(8)]],
         texture2d<float, access::read> wave_hits [[texture(9)]],
+        texture2d<float, access::sample> sky_pictures [[texture(10)]],
         uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, nullptr, frame);
     Cache cache = {keys, nullptr, patches};
@@ -163,7 +164,7 @@ compose(const device uint *cells [[buffer(0)]], const device Brick *bricks [[buf
     float t = 1e7;
     float3 n = face_normal(surface.face);
     if (surface.material == 0) {
-        color = visible_sky(d, frame) + sun_disk(d, frame);
+        color = visible_sky(d, frame, sky_pictures);
         // Looking up, fog ends soon. Towards the horizon, it hides the sky.
         float far = 5e3 / voxel_meters(frame);
         color = mix(air_color(d, sky_light), color,

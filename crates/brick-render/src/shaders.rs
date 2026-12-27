@@ -15,13 +15,14 @@ macro_rules! own {
 }
 
 /// Folder, name and contents, in the order they are joined: later files use what earlier ones define.
-const FILES: [(&str, &str, &str); 17] = [
+const FILES: [(&str, &str, &str); 18] = [
     own!("common.metal"),
     own!("plants.metal"),
     own!("tracer.metal"),
     own!("mesh.metal"),
     own!("plant_mesh.metal"),
     own!("sky.metal"),
+    own!("heaven.metal"),
     own!("cache.metal"),
     own!("water.metal"),
     own!("sun.metal"),
@@ -100,6 +101,8 @@ pub struct Pipelines {
     pub pack_tops: Pipeline,
     pub find_waves: Pipeline,
     pub find_holes: Pipeline,
+    pub draw_heaven: Pipeline,
+    pub draw_band: Pipeline,
 }
 
 impl Pipelines {
@@ -150,6 +153,8 @@ impl Pipelines {
             pack_tops: library.pipeline("pack_tops")?,
             find_waves: library.pipeline("find_waves")?,
             find_holes: library.pipeline("find_holes")?,
+            draw_heaven: library.pipeline("draw_heaven")?,
+            draw_band: library.pipeline("draw_band")?,
         })
     }
 }

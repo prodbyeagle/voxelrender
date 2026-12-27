@@ -11,7 +11,7 @@ constant float PLANT_FINEST = 320.0; // Up to here, models are shown as fine as 
 // Entries of the maps: bit 31, the shape, the color of the ground, and the height above the ring's
 // lowest corner, in voxels of the world.
 static uint plant_entry(uint id, int height) {
-    return 1u << 31 | (id >> 9 & 63) << 20 | (id >> 6 & 7) << 17 | uint(height & 0x1FFFF);
+    return 1u << 31 | (id >> 10 & 31) << 21 | (id >> 6 & 15) << 17 | uint(height & 0x1FFFF);
 }
 
 // The square that the corner of a map lies in.
@@ -105,7 +105,7 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
         if (all(middle + eye >= from) && all(middle + eye <= to)) return;
     }
 
-    uint model = plant_model(entry >> 20 & 63, look);
+    uint model = plant_model(entry >> 21 & 31, look);
     const device uint *header = plant_header(plants, model);
     float height = float(header[2 * PLANT_MIPS]);
     float bend = as_type<float>(header[2 * PLANT_MIPS + 1]);
@@ -149,7 +149,7 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     uint end = PLANT_ROUND * VISIBLE_ROOM + min(out + total, PLANT_QUADS);
     PlantInstance instance;
     instance.middle = middle;
-    instance.model = model | turn << 8 | mip << 10 | (entry >> 17 & 7) << 12 | level << 15;
+    instance.model = model | turn << 8 | mip << 10 | (entry >> 17 & 15) << 12 | level << 16;
     float2 sway = reach > 0.0 ? wind_at(square, look, float4(frame.wind.xy, calm, frame.wind.w)) *
                                     bend / (height * height) * tiny
                               : float2(0.0);
@@ -205,7 +205,7 @@ vertex PlantCorner plant_vertex(uint id [[vertex_id]], uint instance_id [[instan
     place.xz += float2(instance.sway) * up * up;
     place += float3(instance.middle);
     out.place = place;
-    out.position = clip_position(frame, place, instance.model >> 15);
+    out.position = clip_position(frame, place, instance.model >> 16);
     return out;
 }
 
@@ -223,6 +223,6 @@ fragment uint4 plant_fragment(PlantCorner in [[stage_in]],
     voxel[others.y] = clamp(int(floor(in.voxel[others.y])), from.y, last.y);
     uint mip = in.model >> 10 & 3;
     const device uint *header = plant_header(plants, in.model & 255);
-    uint2 seen = plant_voxel(plants, header, mip, voxel, in.model >> 12 & 7, axis);
+    uint2 seen = plant_voxel(plants, header, mip, voxel, in.model >> 12 & 15, axis);
     return uint4(as_type<uint>(length(in.place)), PLANT_FACE | seen.x << 8 | seen.y << 24, 0, 0);
 }

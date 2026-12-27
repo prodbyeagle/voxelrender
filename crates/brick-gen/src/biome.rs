@@ -15,6 +15,9 @@ pub const MOST_REACH: f32 = 4.7;
 pub const MOST_SHRUB_REACH: f32 = 1.9;
 pub const MOST_GIANT_REACH: f32 = 8.0;
 
+/// Of deep water far from land, as at home. Linear.
+const SEA_COLOR: [f32; 3] = [0.008, 0.075, 0.165];
+
 /// How much moisture counts against temperature when choosing a biome. Temperature comes first:
 /// it cuts the land into zones, and moisture only splits each zone. With equal weights, the
 /// moisture patches cut the zones into many small pieces.
@@ -26,15 +29,33 @@ pub struct Climate {
     pub temperature: f32,
     pub moisture: f32,
     pub magic: f32,
+    /// How weird the land is, from -1 to 1. Usual biomes are found up to 0.25, wherever that is, and weird
+    /// ones above it, see [`Climate::weird_step`].
+    pub weirdness: f32,
 }
+
+/// Weird biomes come in so many steps: around 0.5, 0.75 and 1.
+pub const WEIRD_STEPS: usize = 3;
 
 impl Climate {
     /// How badly a place suits a biome that wants this climate.
     pub fn distance(&self, place: &Self) -> f32 {
         let temperature = self.temperature - place.temperature;
         let moisture = (self.moisture - place.moisture) * MOISTURE_WEIGHT;
-        let magic = (self.magic - place.magic) * 1.6;
-        temperature * temperature + moisture * moisture + magic * magic
+        // Magic is only for the usual lands.
+        let there = if self.weird_step() == 0 {
+            place.magic
+        } else {
+            0.0
+        };
+        let magic = (self.magic - there) * 1.6;
+        let weirdness = (self.weirdness.max(0.0) - place.weirdness.max(0.0)) * 4.8;
+        temperature * temperature + moisture * moisture + magic * magic + weirdness * weirdness
+    }
+
+    /// 0 for usual land, and up to [`WEIRD_STEPS`] for the weirdest.
+    pub fn weird_step(&self) -> usize {
+        ((self.weirdness * 4.0 - 1.0).round().max(0.0) as usize).min(WEIRD_STEPS)
     }
 }
 
@@ -59,6 +80,12 @@ pub struct Biome {
     /// How high cliffs and mesas are, 1 for normal.
     pub cliffs: f32,
     pub mesas: f32,
+    /// Land that only weird biomes have, 1 for normal: pillars of rock, gorges, round hills, and
+    /// ground made of columns.
+    pub towers: f32,
+    pub canyons: f32,
+    pub domes: f32,
+    pub columns: f32,
     /// Each with the share of possible places that have it.
     pub landmarks: Vec<(LandmarkKind, f32)>,
     /// Share of possible places that have a tree.
@@ -73,8 +100,10 @@ pub struct Biome {
     pub flora: Vec<(usize, f32)>,
     /// Color of deep water, and how far one can see in it, in meters.
     pub water: [f32; 3],
+    /// The same far out at sea.
+    pub sea: [f32; 3],
     pub clarity: f32,
-    /// How brightly foam on it glows, from 0 to 1.
+    /// How brightly foam on it glows, from 0 to 1. Up to 2, all of it glows, as lava does.
     pub water_glow: f32,
     /// What can be heard now and then, by name, and how many times per minute. The game knows the
     /// names.
@@ -101,6 +130,10 @@ impl Biome {
             terraces: 0.0,
             cliffs: 1.0,
             mesas: 0.0,
+            towers: 0.0,
+            canyons: 0.0,
+            domes: 0.0,
+            columns: 0.0,
             landmarks: Vec::new(),
             trees: 0.3,
             kinds: vec![(0, 1.0)],
@@ -108,6 +141,7 @@ impl Biome {
             giant: 0,
             flora: Vec::new(),
             water: [0.03, 0.14, 0.22],
+            sea: SEA_COLOR,
             clarity: 1.5,
             water_glow: 0.0,
             sounds: Vec::new(),
@@ -136,6 +170,7 @@ impl Biome {
             "temperature" => self.climate.temperature = number(-1.0, 1.0)?,
             "moisture" => self.climate.moisture = number(-1.0, 1.0)?,
             "magic" => self.climate.magic = number(0.0, 1.0)?,
+            "weirdness" => self.climate.weirdness = number(-1.0, 1.0)?,
             "ground" => self.ground = find_material(value)?,
             "soil" => self.soil = find_material(value)?,
             "rock" => {
@@ -150,6 +185,10 @@ impl Biome {
             "terraces" => self.terraces = number(0.0, 1.0)?,
             "cliffs" => self.cliffs = number(0.0, 5.0)?,
             "mesas" => self.mesas = number(0.0, 5.0)?,
+            "towers" => self.towers = number(0.0, 2.0)?,
+            "canyons" => self.canyons = number(0.0, 2.0)?,
+            "domes" => self.domes = number(0.0, 2.0)?,
+            "columns" => self.columns = number(0.0, 2.0)?,
             "landmarks" => {
                 self.landmarks = list().map(parse_landmark).collect::<Result<_, _>>()?;
             }
@@ -169,7 +208,7 @@ impl Biome {
             "flora" => self.flora = list().map(parse_plant).collect::<Result<_, _>>()?,
             "water" => self.water = parse_color(value)?,
             "clarity" => self.clarity = number(0.1, 8.0)?,
-            "water_glow" => self.water_glow = number(0.0, 1.0)?,
+            "water_glow" => self.water_glow = number(0.0, 2.0)?,
             "sounds" => self.sounds = list().map(parse_sound).collect::<Result<_, _>>()?,
             "particles" => {
                 self.particles = list().map(parse_particles).collect::<Result<_, _>>()?;
@@ -180,6 +219,8 @@ impl Biome {
             "fog" => self.mood.fog = number(0.0, 10.0)?,
             "haze" => self.mood.haze = number(0.0, 100.0)?,
             "tint" => self.mood.tint = parse_color(value)?,
+            "dark" => self.mood.dark = number(0.0, 1.0)?,
+            "glow" => self.mood.glow = number(0.0, 8.0)?,
             "vignette" => self.mood.vignette = number(0.0, 1.0)?,
             "saturation" => self.mood.saturation = number(0.0, 5.0)?,
             _ => return Err(format!("unknown key `{key}`")),
@@ -264,6 +305,10 @@ pub fn parse_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
     }
     if biomes.is_empty() {
         return Err("there are no biomes".into());
+    }
+    // The blue sea belongs to the lands around the start.
+    for biome in biomes.iter_mut().filter(|b| b.climate.weird_step() > 0) {
+        biome.sea = biome.water;
     }
     Ok(biomes)
 }

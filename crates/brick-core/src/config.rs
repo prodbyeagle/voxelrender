@@ -160,6 +160,14 @@ settings! {
     /// Height above which snow lies where it is neither warm nor cold.
     snow_line = 38.0, "Schneegrenze", 12.0..200.0 / 1.0, Meters;
     dunes = 1.0, "Dünen", 0.0..3.0 / 0.05, Percent;
+    /// Land that only weird biomes have: steep pillars of rock, deep gorges, round hills, and ground
+    /// that is made of columns.
+    rock_towers = 1.0, "Felstürme", 0.0..2.0 / 0.05, Percent;
+    gorges = 1.0, "Schluchten", 0.0..2.0 / 0.05, Percent;
+    round_hills = 1.0, "Kuppeln", 0.0..2.0 / 0.05, Percent;
+    rock_columns = 1.0, "Säulen", 0.0..2.0 / 0.05, Percent;
+    /// How soon weird land begins on the way out. At 0 there is none.
+    weirdness = 1.0, "Weirdness", 0.0..4.0 / 0.05, Percent;
     /// Off for now.
     caves = 0.0, "Höhlen", 0.0..3.0 / 0.05, Percent;
     cave_size = 1.0, "Höhlengröße", 0.4..3.0 / 0.05, Percent;

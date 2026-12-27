@@ -6,7 +6,7 @@
 
 A world worth exploring on foot: varied landscapes with their own light and mood, detailed up close, visible for kilometers, and always smooth.
 
-The engine for that is there. The next work finishes what is already on screen, then decides what kind of game this is. New systems wait until that is clear.
+It becomes a survival game in an open world without an end, decided on 2026-12-27. What that means is in [`docs/ideen.md`](docs/ideen.md). The engine for it is there. The next work is one night that can be played: gather wood, make a fire, carry light, last until morning. Animals, villages, trade and quests come after that is fun.
 
 ## Rules
 
@@ -64,6 +64,7 @@ The engine for that is there. The next work finishes what is already on screen, 
 - A change that makes any view more than 3 % slower is not committed, unless it has a budget below or wins the time back elsewhere.
 - No view may take longer than 7.2 ms, whatever it took before. Small steps add up.
 - A change to rings or their rectangles also has to pass `cargo run --release -p brick-bench -- --flights`, which flies at 30 m/s and counts pixels that miss land.
+- **Budget for the night sky:** 0.6 ms at 2560×1440 when it fills the whole image, for stars, dust, the moon and galaxies. Accepted on 2026-12-27. A night in the forest got 0.2 to 0.3 ms slower with it.
 
 Larger plans keep their own files:
 
@@ -95,7 +96,7 @@ Then the rest of what already bothers, if it still does after a walk through the
 
 These block later work. No code until each is decided.
 
-1. **What is the game?** Walk through the world and do missions, or change the land. A voxel is 7.5 cm, too small to place or break one by one. One idea is bricks of 8³ voxels, 60 cm wide. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
+1. **How does one build and dig?** The game is a survival game, see **Goal**, and gold comes from mines. A voxel is 7.5 cm, too small to place or break one by one. One idea is bricks of 8³ voxels, 60 cm wide. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
 2. **Do grass and flowers get new models?** Plants work and cost 0.8 to 1.1 ms. A remake needs a budget before it starts, as the first plants cost more than planned.
 3. **When does life come in?** Animals, monsters, a visible hand, inventory and fighting need that decision, and a way to draw things that move. They also need frame time that the current views still have to spare.
 
@@ -108,12 +109,11 @@ Only after **Now** and the decisions above.
 - **Wind** in leaves of trees, and rain that the wind moves.
 - **A hand**, and what it holds. The hand is visible and moves. Nine slots at the bottom, inventory on E.
 - **Animals** with a simple life of their own, then **monsters** and hitting them. Particles for dust, hits and a held tool come from the system that is already there.
-- **Building or breaking**, only if that is the game.
-- **Missions**, only if that is the game.
+- **Villages, traders on their way, gold and quests.** [`docs/ideen.md`](docs/ideen.md)
+- **Heat, cold and breath**, and equipment against them, which opens the weird lands.
 - Music, a theme per biome. Rain and thunder, once there is weather.
 - Better small lights in caves, so that crystals light their surroundings without spots.
 - Saving worlds, flowing water, sand and lava.
-- Several worlds, if ever. [`docs/ideen.md`](docs/ideen.md) keeps planets as an idea, not as a plan.
 
 **Light, if a later step needs time back:** the sun-field search is the largest single light step. Rings do not need to be stored in full: ring *k* only needs what ring *k−1* does not cover. Shadows and the light cache must be checked before that is done.
 

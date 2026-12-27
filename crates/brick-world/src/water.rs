@@ -20,7 +20,7 @@ pub struct Water {
     pub depth: f32,
     /// How much room waves have: 0 in narrow rivers, 1 at sea.
     pub open: f32,
-    /// How brightly its foam glows, from 0 to 1.
+    /// How brightly its foam glows, from 0 to 1. Up to 2, all of it glows, as lava does.
     pub glow: f32,
 }
 
@@ -40,7 +40,7 @@ impl From<Water> for WaterTexel {
         let depth = byte((water.depth / DEEPEST).max(0.0).sqrt());
         Self([
             r | g << 8 | b << 16 | clarity << 24,
-            depth | byte(water.open) << 8 | byte(water.glow) << 16,
+            depth | byte(water.open) << 8 | byte(water.glow * 0.5) << 16,
         ])
     }
 }

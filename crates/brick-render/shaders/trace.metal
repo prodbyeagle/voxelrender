@@ -34,6 +34,7 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
             texture2d<uint, access::read> surfaces [[texture(0)]],
             texture2d<float, access::write> light [[texture(1)]],
             texture2d<float, access::write> images [[texture(2)]],
+            texture2d<float, access::sample> pictures [[texture(3)]],
             uint2 at [[thread_position_in_grid]]) {
     World world = world_of(cells, bricks, plants, frame);
     Cache cache = {keys, nullptr, patches};
@@ -101,8 +102,8 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
     float4 image = 0.0;
     if (mirrors) {
         float3 d = reflect(view_ray(frame.camera, uv), n);
-        image =
-            mirrored_image(cache, world, materials, cloud_pattern, frame, from, d, surface.level);
+        image = mirrored_image(cache, world, materials, cloud_pattern, frame, from, d,
+                               surface.level, pictures);
     }
     images.write(image, at);
     // Tells the next steps where the wind changes the light.
