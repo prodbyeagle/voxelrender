@@ -19,7 +19,7 @@ Daran lässt sich jede Kleinigkeit messen: **Liegt es im Raster der Voxel?**
 | Farben | Ja |
 | Wellen, Lichtlinien am Grund, Wolken, Sonne, Sterne | Ja |
 | Schatten der Sonne | Ja, seit diesem Branch |
-| Dunkle Ecken und Licht von anderen Flächen | Nein, weich über die Voxel hinweg |
+| Dunkle Ecken und Licht von anderen Flächen | Ja |
 | Spiegelungen, Nebel | Nein |
 
 ## Was stört
@@ -30,7 +30,7 @@ Größe: **S** ist eine kleine Änderung an einer Stelle, **M** betrifft mehrere
 |---|---|---|---|
 | Schatten | Nicht im Raster der Voxel | erledigt | |
 | Schatten | Wolken werfen keine | M | [#6](https://github.com/prodbyeagle/voxelrender/issues/6) |
-| Renderer | Dunkle Ecken sind nicht im Raster der Voxel | M | |
+| Renderer | Dunkle Ecken sind nicht im Raster der Voxel | erledigt | |
 | Renderer | Ferne Bäume wirken beim Wechsel der Detailstufe durchsichtig | M | [#8](https://github.com/prodbyeagle/voxelrender/issues/8) |
 | Renderer | Bild wird bei schneller Bewegung weich | L | [#5](https://github.com/prodbyeagle/voxelrender/issues/5) |
 | Renderer | Einfaches Licht: Höhlen zu hell, Lava leuchtet nicht | M | [#9](https://github.com/prodbyeagle/voxelrender/issues/9) |

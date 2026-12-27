@@ -694,6 +694,22 @@ fn clearly_different(a: &[[u8; 4]], b: &[[u8; 4]], by: u8) -> f64 {
 /// another, also where the edges of shadows are soft.
 #[test]
 fn shadows_follow_the_voxels() {
+    let (share, soft) = uneven_sides(Lighting::Simple);
+    assert!(soft > 50, "only {soft} sides are at the edge of a shadow");
+    assert!(share < 1.0, "{share} % of pixels differ from their voxel");
+}
+
+/// Light from other surfaces, and with it dark corners, is made of whole sides of voxels, too. Sides
+/// whose middle is hidden are the exception.
+#[test]
+fn bounced_light_follows_the_voxels() {
+    let (share, _) = uneven_sides(Lighting::Path);
+    assert!(share < 2.0, "{share} % of pixels differ from their voxel");
+}
+
+/// The share of pixels, in percent, whose light differs from that of most of their side of a voxel,
+/// and how many sides are half lit.
+fn uneven_sides(lighting: Lighting) -> (f64, usize) {
     let _pool = AutoreleasePool::new();
     let scene = bare_forest();
     // Only light, without anything that changes with the distance or from pixel to pixel.
@@ -705,7 +721,7 @@ fn shadows_follow_the_voxels() {
         ..native()
     };
     let cameras = std::iter::repeat_n(scene.camera, 200);
-    let image = scene.render(&config, Lighting::Simple, cameras);
+    let image = scene.render(&config, lighting, cameras);
     let mut sides: HashMap<_, Vec<u8>> = HashMap::new();
     for (color, hit) in image.iter().zip(scene.hits()) {
         if let Some(hit) = hit {
@@ -721,14 +737,13 @@ fn shadows_follow_the_voxels() {
         let usual = side[side.len() / 2];
         seen += side.len();
         // Rays and rectangles may disagree about pixels on the very edge.
-        uneven += side.iter().filter(|c| c.abs_diff(usual) > 8).count();
+        uneven += side.iter().filter(|c| c.abs_diff(usual) > 3).count();
         soft += usize::from(usual > darkest + 60 && usual < brightest - 30);
     }
     let share = uneven as f64 / seen as f64 * 100.0;
     println!("{seen} pixels, {share:.2} % differ from their voxel, {soft} sides are half lit");
     assert!(seen > 50_000, "{seen} pixels test little");
-    assert!(soft > 50, "only {soft} sides are at the edge of a shadow");
-    assert!(share < 1.0, "{share} % of pixels differ from their voxel");
+    (share, soft)
 }
 
 /// Flying sideways, by less than a pixel per frame, must not drag shadows along.
