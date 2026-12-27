@@ -17,6 +17,19 @@ mod list {
 }
 pub use list::*;
 
+/// Some to look at next to the components of the interface.
+pub const EXAMPLES: [Picture; brick_ui::gallery::PICTURES] = [
+    GEAR,
+    CLOUD,
+    PALETTE,
+    CUBE,
+    LOUDSPEAKER,
+    PLAY,
+    CAMPFIRE,
+    GEM,
+    HEART,
+];
+
 static IMAGES: LazyLock<Vec<Image>> = LazyLock::new(|| {
     let read = |(name, file): &(&str, &[u8])| {
         png::decode(file).unwrap_or_else(|e| panic!("the icon {name} is broken: {e}"))

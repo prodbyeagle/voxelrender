@@ -3,21 +3,22 @@
 use crate::icons;
 use crate::look::COMPASS;
 use crate::presets::{LAND_GROUP, Preset};
-use crate::relief::{self, Relief, solid};
+use crate::relief::{self, Relief};
 use crate::sound;
 use crate::timeline;
 use brick_core::{Config, config::SETTINGS, config::SWITCH, config::Setting};
 use brick_gen::{Biome, Terrain, WaterKind};
 use brick_render::{Camera, Holes, RingState};
-use brick_ui::{Align, Color, Picture, Rect, Slider, Style, Ui, theme};
+use brick_ui::theme::PX;
+use brick_ui::{
+    Align, Button, Card, Choice, Color, Dropdown, Fact, Fill, Group, Heading, Picture, Rect,
+    Scroll, Size, Slider, Toggle, Ui, View, theme,
+};
 use brick_world::{Voxel, is_plant, main_material, materials};
 
-const WIDTH: f32 = 460.0;
-const MARGIN: f32 = 14.0;
-/// Above the menu, for what grows on it.
-const TURF_ROOM: f32 = 16.0;
-const BIOMES_PER_ROW: usize = 4;
-const PRESETS_PER_ROW: usize = 4;
+const WIDTH: f32 = 316.0 * PX;
+const BIOMES_PER_ROW: usize = 3;
+const PRESETS_PER_ROW: usize = 3;
 /// Cells along each side of the biome map, and how many meters each one is wide.
 const MAP_CELLS: i32 = 32;
 const MAP_METERS: f32 = 80.0;
@@ -249,6 +250,7 @@ pub enum Action {
     GoToBiome(usize),
     NewWorld,
     OpenEditor,
+    ShowComponents,
     /// By its number in the list of presets.
     ApplyPreset(usize),
     SavePreset,
@@ -297,62 +299,61 @@ pub struct World<'a> {
     pub presets: [&'a [Preset]; 2],
 }
 
-/// Shows the menu at the right edge of a window of the given size.
+/// Shows the menu at the right edge of the window.
 pub fn show(
     ui: &mut Ui,
     menu: &mut Menu,
     config: &mut Config,
     (flying, sound): (&mut bool, &mut sound::Debug),
     world: &mut World,
-    (width, height): (f32, f32),
 ) -> Option<Action> {
-    let panel_width = WIDTH.min(width - 2.0 * MARGIN);
+    let [width, height] = ui.size();
+    let panel_width = WIDTH.min(width - 2.0 * theme::MARGIN);
     let area = Rect::new(
-        width - panel_width - MARGIN,
-        MARGIN + TURF_ROOM,
+        width - panel_width - theme::MARGIN,
+        theme::MARGIN,
         panel_width,
-        height - 2.0 * MARGIN - TURF_ROOM,
+        height - 2.0 * theme::MARGIN,
     );
-    let mut action = None;
-    let title = format!("Debug · {}", PAGES[menu.page].0);
-    ui.panel(&title, "Rechtsklick: Standardwert", area, |ui| {
-        let page = menu.page;
-        ui.picture_tabs(&PAGES, &mut menu.page);
-        if menu.page != page {
-            ui.forget_focus();
-        }
-        ui.space(6.0);
-        action = match menu.page {
-            WORLD => world_page(ui, menu, config, world),
-            LAND => land_page(ui, menu, config, world),
-            BIOMES => biomes_page(ui, world),
-            SKY => {
-                sky_tools(ui, config);
-                None
+    let page = menu.page;
+    let (name, icon) = PAGES[page];
+    let card = Card::new(name).icon(icon).hint("Rechtsklick: Standardwert");
+    let mut chosen = page;
+    let action = card.tabs(&PAGES, &mut chosen).at(area).show(ui, |ui| {
+        Scroll::new().name(name).show(ui, |ui| {
+            let action = match page {
+                WORLD => world_page(ui, menu, config, world),
+                LAND => land_page(ui, menu, config, world),
+                BIOMES => biomes_page(ui, world),
+                SKY => {
+                    sky_tools(ui, config);
+                    None
+                }
+                PLAYER => player_tools(ui, menu, flying),
+                INFO => {
+                    info_page(ui, menu, config, world);
+                    None
+                }
+                TIMELINE => {
+                    timeline::show(ui, config);
+                    None
+                }
+                _ => None,
+            };
+            // The timeline puts its own in the middle, next to what they change.
+            if page != TIMELINE {
+                show_sections(ui, config, page);
             }
-            PLAYER => player_tools(ui, menu, flying),
-            INFO => {
-                info_page(ui, menu, config, world);
-                None
+            if page == SOUND {
+                sound::show_controls(ui, sound);
             }
-            TIMELINE => {
-                timeline::show(ui, config);
-                None
-            }
-            _ => None,
-        };
-        // The timeline puts its own in the middle, next to what they change.
-        if menu.page != TIMELINE {
-            show_sections(ui, config, menu.page);
-        }
-        if menu.page == SOUND {
-            ui.heading("Ton testen");
-            sound::show_controls(ui, sound);
-        }
+            action
+        })
     });
-    if menu.page == LAND {
+    if page == LAND {
         menu.relief.show(ui, world.terrain, world.camera, area);
     }
+    menu.page = chosen;
     action
 }
 
@@ -360,50 +361,67 @@ pub fn show(
 pub fn show_sections(ui: &mut Ui, config: &mut Config, page: usize) {
     let defaults = Config::default();
     for (_, title, keys) in SECTIONS.iter().filter(|(on, ..)| *on == page) {
-        ui.heading(title);
-        for setting in keys.iter().filter_map(|key| find(key)) {
-            control(ui, setting, config, setting.get(&defaults));
-        }
+        Group::new(title).show(ui, |ui| {
+            for setting in keys.iter().filter_map(|key| find(key)) {
+                control(ui, setting, config, setting.get(&defaults));
+            }
+        });
     }
 }
 
+/// Small buttons, so many of them next to each other. Returns the number of the one that was
+/// pressed.
+pub fn small_buttons<'a>(
+    ui: &mut Ui,
+    across: usize,
+    buttons: impl IntoIterator<Item = (&'a str, Option<Picture>)>,
+) -> Option<usize> {
+    let mut pressed = None;
+    View::grid(across).gap(3.0 * PX).show(ui, |ui| {
+        for (i, (label, picture)) in buttons.into_iter().enumerate() {
+            if Button::new(label).icon(picture).small().show(ui) {
+                pressed = Some(i);
+            }
+        }
+    });
+    pressed
+}
+
 fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> Option<Action> {
-    let actions = [Action::GoToStart, Action::NewWorld, Action::ResetSettings];
-    let clicked = ui.buttons(&[
-        ("Zum Start", icons::HOUSE),
-        ("Neue Welt", icons::GLOBE),
-        ("Alles auf Standard", icons::RESET),
-    ]);
-    let mut action = clicked.map(|i| actions[i]);
-    if ui
-        .buttons(&[("Partikel-Editor", icons::CAMPFIRE)])
-        .is_some()
-    {
-        action = Some(Action::OpenEditor);
-    }
-    ui.switch("Welt einfrieren", &mut menu.frozen, false);
-    ui.line("Seed", &format!("{:.0}", config.seed));
+    let mut action = None;
+    View::grid(2).show(ui, |ui| {
+        for (label, icon, wanted) in [
+            ("Zum Start", icons::HOUSE, Action::GoToStart),
+            ("Neue Welt", icons::GLOBE, Action::NewWorld),
+            ("Partikel-Editor", icons::CAMPFIRE, Action::OpenEditor),
+            ("UI-Bausteine", icons::CUBE, Action::ShowComponents),
+            ("Als Preset sichern", icons::DISK, Action::SavePreset),
+            ("Alles auf Standard", icons::RESET, Action::ResetSettings),
+        ] {
+            if Button::new(label).icon(icon).show(ui) {
+                action = Some(wanted);
+            }
+        }
+    });
     if let Some(chosen) = preset_buttons(ui, world, |group| group != LAND_GROUP) {
         action = Some(chosen);
     }
-    if ui
-        .buttons(&[("Aktuelle Einstellungen als Preset speichern", icons::DISK)])
-        .is_some()
-    {
-        action = Some(Action::SavePreset);
-    }
+    Group::new("Laden").show(ui, |ui| {
+        Toggle::new("Welt einfrieren", &mut menu.frozen).show(ui);
+        Fact::new("Seed", format!("{:.0}", config.seed)).show(ui);
+    });
     action
 }
 
 /// The shape of the land. A map of it is shown next to the menu.
 fn land_page(ui: &mut Ui, menu: &mut Menu, config: &mut Config, world: &World) -> Option<Action> {
     let mut action = None;
-    match ui.buttons(&[
-        ("Neue Welt", icons::GLOBE),
-        ("Land auf Standard", icons::RESET),
-    ]) {
-        Some(0) => action = Some(Action::NewWorld),
-        Some(_) => {
+    View::grid(2).show(ui, |ui| {
+        if Button::new("Neue Welt").icon(icons::GLOBE).show(ui) {
+            action = Some(Action::NewWorld);
+        }
+        let reset = Button::new("Land auf Standard").icon(icons::RESET);
+        if reset.show(ui) {
             let defaults = Config::default();
             let land = SECTIONS.iter().filter(|(page, ..)| *page == LAND);
             for key in land.flat_map(|(_, _, keys)| *keys) {
@@ -412,13 +430,16 @@ fn land_page(ui: &mut Ui, menu: &mut Menu, config: &mut Config, world: &World) -
                 }
             }
         }
-        None => {}
-    }
-    let zooms = relief::ZOOMS.map(|(name, _)| name);
-    ui.choice("Karte", &zooms, &mut menu.relief.zoom, relief::DEFAULT_ZOOM);
+    });
     if let Some(chosen) = preset_buttons(ui, world, |group| group == LAND_GROUP) {
         action = Some(chosen);
     }
+    Group::new("Karte").show(ui, |ui| {
+        let zooms = relief::ZOOMS.map(|(name, _)| name);
+        Choice::new("Ausschnitt", &zooms, &mut menu.relief.zoom)
+            .usual(relief::DEFAULT_ZOOM)
+            .show(ui);
+    });
     action
 }
 
@@ -432,18 +453,14 @@ fn preset_buttons(ui: &mut Ui, world: &World, shown: impl Fn(&str) -> bool) -> O
         .iter()
         .flat_map(|list| list.chunk_by(same_group))
     {
-        if !shown(&group[0].group) {
-            first += group.len();
-            continue;
-        }
-        ui.heading(&format!("Presets: {}", group[0].group));
-        for row in group.chunks(PRESETS_PER_ROW) {
-            let names: Vec<_> = row.iter().map(|p| (p.name.as_str(), p.icon)).collect();
-            if let Some(i) = ui.button_row(&names, PRESETS_PER_ROW) {
+        if shown(&group[0].group) {
+            Heading::new(&group[0].group).show(ui);
+            let names = group.iter().map(|p| (p.name.as_str(), p.icon));
+            if let Some(i) = small_buttons(ui, PRESETS_PER_ROW, names) {
                 action = Some(Action::ApplyPreset(first + i));
             }
-            first += row.len();
         }
+        first += group.len();
     }
     action
 }
@@ -453,9 +470,23 @@ fn biomes_page(ui: &mut Ui, world: &mut World) -> Option<Action> {
     let mut action = None;
     let [x, _, z] = world.camera.voxel();
     let here = &world.terrain.biome_at(x, z).name;
-    ui.heading("Biome an und aus");
+    Heading::new("Zum Biom reisen").show(ui);
+    let reachable: Vec<usize> = (0..world.biomes.len())
+        .filter(|&i| world.enabled[i])
+        .collect();
+    let names = reachable.iter().map(|&i| biome_label(&world.biomes[i]));
+    if let Some(i) = small_buttons(ui, BIOMES_PER_ROW, names) {
+        action = Some(Action::GoToBiome(reachable[i]));
+    }
+
+    Heading::new("An und aus").show(ui);
     let before = world.enabled.to_vec();
-    match ui.buttons(&["Alle an", "Nur das hier", "Alle umkehren"]) {
+    let all = [
+        ("Alle an", None),
+        ("Nur das hier", None),
+        ("Alle umkehren", None),
+    ];
+    match small_buttons(ui, all.len(), all) {
         Some(0) => world.enabled.fill(true),
         Some(1) => {
             for (on, biome) in world.enabled.iter_mut().zip(world.biomes) {
@@ -465,31 +496,17 @@ fn biomes_page(ui: &mut Ui, world: &mut World) -> Option<Action> {
         Some(_) => world.enabled.iter_mut().for_each(|on| *on = !*on),
         None => {}
     }
-    for (on, biome) in world.enabled.iter_mut().zip(world.biomes) {
-        ui.switch(biome_label(biome), on, true);
-    }
+    Group::new("").show(ui, |ui| {
+        for (on, biome) in world.enabled.iter_mut().zip(world.biomes) {
+            let (name, icon) = biome_label(biome);
+            Toggle::new(name, on).icon(icon).usual(true).show(ui);
+        }
+    });
     if !world.enabled.contains(&true) {
         world.enabled.copy_from_slice(&before);
     }
-    ui.line(
-        "Eingeschaltet",
-        &format!(
-            "{} von {}",
-            world.enabled.iter().filter(|on| **on).count(),
-            world.biomes.len()
-        ),
-    );
-
-    ui.heading("Zum Biom reisen");
-    let reachable: Vec<usize> = (0..world.biomes.len())
-        .filter(|&i| world.enabled[i])
-        .collect();
-    for row in reachable.chunks(BIOMES_PER_ROW) {
-        let names: Vec<_> = row.iter().map(|&i| biome_label(&world.biomes[i])).collect();
-        if let Some(i) = ui.button_row(&names, BIOMES_PER_ROW) {
-            action = Some(Action::GoToBiome(row[i]));
-        }
-    }
+    let on = world.enabled.iter().filter(|on| **on).count();
+    Fact::new("Eingeschaltet", format!("{on} von {}", world.biomes.len())).show(ui);
     action
 }
 
@@ -499,18 +516,21 @@ fn biome_label(biome: &Biome) -> (&str, Option<Picture>) {
 }
 
 fn sky_tools(ui: &mut Ui, config: &mut Config) {
-    ui.heading("Schnell");
-    if let Some(i) = ui.buttons(&TIMES.map(|(name, picture, _)| (name, picture))) {
+    Heading::new("Tageszeit").show(ui);
+    let times = TIMES.map(|(name, picture, _)| (name, Some(picture)));
+    if let Some(i) = small_buttons(ui, times.len(), times) {
         config.time = TIMES[i].2;
     }
-    if let Some(i) = ui.button_row(
-        &WEATHER.map(|(name, picture, _)| (name, picture)),
-        TIMES.len(),
-    ) {
+    Heading::new("Wetter").show(ui);
+    let weather = WEATHER.map(|(name, picture, _)| (name, Some(picture)));
+    if let Some(i) = small_buttons(ui, weather.len(), weather) {
         [config.clouds, config.storm, config.wind] = WEATHER[i].2;
     }
     let mut stopped = config.time_speed == 0.0;
-    ui.switch("Zeit anhalten", &mut stopped, true);
+    Group::new("").show(ui, |ui| {
+        let toggle = Toggle::new("Zeit anhalten", &mut stopped).icon(icons::CLOCK);
+        toggle.usual(true).show(ui);
+    });
     if stopped {
         config.time_speed = 0.0;
     } else if config.time_speed == 0.0 {
@@ -519,16 +539,21 @@ fn sky_tools(ui: &mut Ui, config: &mut Config) {
 }
 
 fn player_tools(ui: &mut Ui, menu: &mut Menu, flying: &mut bool) -> Option<Action> {
-    ui.heading("Bewegen");
-    ui.switch("Fliegen (G)", flying, false);
-    let rise = format!("{RISE_METERS:.0} m höher");
-    let clicked = ui.buttons(&[(rise.as_str(), icons::UP), ("Auf den Boden", icons::DOWN)]);
-    ui.switch("Anzeigen ausblenden", &mut menu.hide_overlays, false);
-    match clicked {
-        Some(0) => Some(Action::Rise(RISE_METERS)),
-        Some(_) => Some(Action::Land),
-        None => None,
-    }
+    let mut action = None;
+    View::grid(2).show(ui, |ui| {
+        let rise = format!("{RISE_METERS:.0} m höher");
+        if Button::new(rise).icon(icons::UP).show(ui) {
+            action = Some(Action::Rise(RISE_METERS));
+        }
+        if Button::new("Auf den Boden").icon(icons::DOWN).show(ui) {
+            action = Some(Action::Land);
+        }
+    });
+    Group::new("Bewegen").show(ui, |ui| {
+        Toggle::new("Fliegen (G)", flying).show(ui);
+        Toggle::new("Anzeigen ausblenden", &mut menu.hide_overlays).show(ui);
+    });
+    action
 }
 
 /// Facts about the place of the camera, and a map of the biomes around it.
@@ -541,74 +566,92 @@ fn info_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) {
     let climate = terrain.climate_at(x, z);
     let [mx, my, mz] = camera.position.map(|p| p * f64::from(meters));
 
-    ui.heading("Ort");
-    ui.line("Position", &format!("x {mx:.0}  y {my:.0}  z {mz:.0} m"));
-    ui.line("Blick", &describe_direction(camera));
-    ui.line("Biom", &terrain.biomes()[site.biome].name);
-    ui.line(
-        "Klima",
-        &format!(
-            "Wärme {:+.2}  Nässe {:+.2}  Magie {:.2}  Weirdness {:+.2}",
-            climate.temperature, climate.moisture, climate.magic, climate.weirdness
-        ),
-    );
     let ground = site.height as f32 * meters;
     let above = (y - site.height) as f32 * meters;
-    ui.line(
-        "Boden",
-        &format!("{ground:.1} m, {above:.1} m darunter").replace('.', ","),
-    );
     let water = match site.water {
         Some(WaterKind::Sea) => "Meer",
         Some(WaterKind::River) => "Fluss",
         Some(WaterKind::Lake) => "See",
         None => "keins",
     };
-    ui.line("Wasser", water);
-    ui.line("Bäume", &format!("{:.0} %", site.trees * 100.0));
-    ui.line("Im Blick", &look(world, meters));
-
-    ui.heading("Welt");
-    ui.line("Seed", &format!("{:.0}", config.seed));
-    ui.line(
-        "Voxelgröße",
-        &format!("{:.1} cm", meters * 100.0).replace('.', ","),
+    let signed = |value: f32| format!("{value:+.2}").replace('.', ",");
+    show_facts(
+        ui,
+        "Ort",
+        [
+            ("Biom", terrain.biomes()[site.biome].name.clone()),
+            ("Position", format!("x {mx:.0}  y {my:.0}  z {mz:.0} m")),
+            ("Blick", describe_direction(camera)),
+            ("Im Blick", look(world, meters)),
+            (
+                "Boden",
+                format!("{ground:.1} m, {above:.1} m darunter").replace('.', ","),
+            ),
+            ("Wasser", water.into()),
+            ("Bäume", format!("{:.0} %", site.trees * 100.0)),
+        ],
     );
-    ui.line("Geladen", &format!("{:.0} %", world.coverage * 100.0));
+    show_facts(
+        ui,
+        "Klima",
+        [
+            ("Wärme", signed(climate.temperature)),
+            ("Nässe", signed(climate.moisture)),
+            ("Magie", signed(climate.magic)),
+            ("Weirdness", signed(climate.weirdness)),
+        ],
+    );
+
     let state = if menu.frozen { "eingefroren" } else { "folgt" };
-    ui.line("Laden", state);
     let share = |count: u32, looked: u32| {
         let percent = count as f32 / looked.max(1) as f32 * 100.0;
         format!("{percent:.3} %").replace('.', ",")
     };
+    let mut facts = vec![
+        ("Seed", format!("{:.0}", config.seed)),
+        (
+            "Voxelgröße",
+            format!("{:.1} cm", meters * 100.0).replace('.', ","),
+        ),
+        ("Geladen", format!("{:.0} %", world.coverage * 100.0)),
+        ("Laden", state.into()),
+    ];
     if let Some(holes) = world.holes {
-        ui.line("Fehlendes Land", &share(holes.missing, holes.looked));
-        ui.line("Risse", &share(holes.cracks, holes.looked));
-        ui.line("Gröber als gewollt", &share(holes.coarser, holes.looked));
+        facts.push(("Fehlendes Land", share(holes.missing, holes.looked)));
+        facts.push(("Risse", share(holes.cracks, holes.looked)));
+        facts.push(("Gröber als gewollt", share(holes.coarser, holes.looked)));
     }
+    show_facts(ui, "Welt", facts);
 
-    ui.heading("Ringe");
-    for ring in world.rings {
-        let voxel = meters * (1 << ring.level) as f32;
-        let name = match voxel {
-            ..1.0 => format!("{:.1} cm", voxel * 100.0),
-            _ => format!("{voxel:.1} m"),
-        };
-        let arriving = if ring.is_arriving { ", lädt" } else { "" };
-        ui.line(
-            &name.replace('.', ","),
-            &format!(
-                "{:.0} % da, {:.0} Zellen daneben, {:.0} % Platz belegt{arriving}",
+    Group::new("Ringe").show(ui, |ui| {
+        for ring in world.rings {
+            let voxel = meters * (1 << ring.level) as f32;
+            let name = match voxel {
+                ..1.0 => format!("{:.1} cm", voxel * 100.0),
+                _ => format!("{voxel:.1} m"),
+            };
+            let arriving = if ring.is_arriving { ", lädt" } else { "" };
+            let state = format!(
+                "{:.0} % da, {:.0} daneben, {:.0} % belegt{arriving}",
                 ring.filled * 100.0,
                 ring.off_center,
                 ring.used_room * 100.0,
-            ),
-        );
-    }
+            );
+            Fact::new(&name.replace('.', ","), state).show(ui);
+        }
+    });
 
     let across = format!("{:.1} km", MAP_METERS * MAP_CELLS as f32 / 1000.0);
-    ui.heading(&format!("Biomkarte, {}", across.replace('.', ",")));
+    Heading::new(&format!("Biomkarte, {}", across.replace('.', ","))).show(ui);
     draw_map(ui, menu, world);
+}
+
+fn show_facts(ui: &mut Ui, title: &str, facts: impl IntoIterator<Item = (&'static str, String)>) {
+    Group::new(title).show(ui, |ui| {
+        for (name, value) in facts {
+            Fact::new(name, value).show(ui);
+        }
+    });
 }
 
 /// Names the direction the camera looks in. North is towards -z.
@@ -694,63 +737,58 @@ fn draw_map(ui: &mut Ui, menu: &mut Menu, world: &World) {
         _ => menu.map.insert(Map::new(world, middle, cell)),
     };
 
-    let side = ui.reserve(0.0).width.min(320.0);
-    let area = ui.reserve(side + 8.0);
-    let left = area.x + (area.width - side) * 0.5;
+    let side = ui.width().min(320.0);
+    let line = ui.reserve(side + 2.0 * PX);
+    let area = Rect::around(line.middle(), [side + 2.0 * PX; 2]);
+    ui.painter.rect(area, Fill::plain(theme::INK));
+    let area = area.inset(PX);
     let size = side / MAP_CELLS as f32;
-    let accent = ui.theme.accent;
     let painter = &mut ui.painter;
     for (i, biome) in map.cells.iter().enumerate() {
         let (row, column) = (i as i32 / MAP_CELLS, i as i32 % MAP_CELLS);
         let rect = Rect::new(
-            left + column as f32 * size,
+            area.x + column as f32 * size,
             area.y + row as f32 * size,
-            size + 0.5,
-            size + 0.5,
+            size,
+            size,
         );
         let color = biome.map_or(MAP_WATER, biome_color);
-        painter.rect(rect, solid(color, 0.0));
+        painter.rect(rect, Fill::plain(color));
     }
     let start = middle.map(|c| (c - MAP_CELLS / 2) * cell);
     let points = size / cell as f32;
-    relief::mark_camera(
-        painter,
-        world.camera,
-        ([left, area.y], start),
-        points,
-        accent,
-    );
+    relief::mark_camera(painter, world.camera, ([area.x, area.y], start), points);
 
-    // Which color is which biome, in two columns.
-    let half = (area.width - 8.0) * 0.5;
-    for (row, biomes) in world.biomes.chunks(2).enumerate() {
-        let line = ui.reserve(22.0);
-        for (column, biome) in biomes.iter().enumerate() {
-            let index = row * 2 + column;
-            let x = line.x + column as f32 * (half + 8.0);
-            let middle = line.y + line.height * 0.5;
-            let swatch = Rect::new(x, middle - 6.0, 12.0, 12.0);
-            ui.painter.rect(swatch, solid(biome_color(index), 3.0));
-            let (text, color) = if world.enabled[index] {
-                (biome.name.clone(), theme::TEXT)
-            } else {
-                (format!("{} (aus)", biome.name), theme::TEXT_DIM)
+    // Which color is which biome.
+    let biomes = world.biomes.iter().enumerate().map(|(i, biome)| {
+        let is_on = world.enabled[i];
+        let name = if is_on {
+            biome.name.clone()
+        } else {
+            format!("{} (aus)", biome.name)
+        };
+        (biome_color(i), name, is_on)
+    });
+    let water = [(MAP_WATER, "Wasser".to_string(), true)];
+    View::grid(3).gap(2.0 * PX).show(ui, |ui| {
+        for (color, name, is_on) in water.into_iter().chain(biomes) {
+            let line = ui.reserve(11.0 * PX);
+            let y = line.middle()[1];
+            let dot = Rect::around([line.x + 4.0 * PX, y], [8.0 * PX; 2]);
+            let fill = Fill {
+                border: theme::INK,
+                border_width: PX,
+                ..Fill::round(color, PX)
             };
-            ui.painter
-                .text(&text, [x + 20.0, middle], Style::Small, Align::Left, color);
+            ui.painter.rect(dot, fill);
+            let surface = ui.surface();
+            let shade = if is_on { surface.text } else { surface.dim };
+            let at = [line.x + 12.0 * PX, y];
+            let room = line.width - 12.0 * PX;
+            let name = ui.painter.shorten(&name, Size::Small, room);
+            ui.painter.text(&name, at, Size::Small, Align::Left, shade);
         }
-    }
-    let line = ui.reserve(22.0);
-    let middle = line.y + line.height * 0.5;
-    let swatch = Rect::new(line.x, middle - 6.0, 12.0, 12.0);
-    ui.painter.rect(swatch, solid(MAP_WATER, 3.0));
-    ui.painter.text(
-        "Wasser",
-        [line.x + 20.0, middle],
-        Style::Small,
-        Align::Left,
-        theme::TEXT,
-    );
+    });
 }
 
 /// A color for each biome that is easy to tell from its neighbors in the list.
@@ -774,28 +812,32 @@ pub fn bent_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: 
     let mut value = setting.get(all);
     if setting.names == SWITCH {
         let mut on = value > 0.0;
-        ui.switch(setting.label, &mut on, default > 0.0);
+        Toggle::new(setting.label, &mut on)
+            .usual(default > 0.0)
+            .show(ui);
         value = f32::from(on);
     } else if !setting.names.is_empty() && setting.min == 0.0 {
         let mut chosen = value as usize;
         let default = default as usize;
         if setting.key == "debug_view" {
-            let views: Vec<_> = setting.names.iter().copied().zip(VIEWS).collect();
-            ui.picture_choice(setting.label, &views, &mut chosen, default);
+            Dropdown::new(setting.label, setting.names, &mut chosen)
+                .icons(&VIEWS)
+                .usual(default)
+                .show(ui);
         } else {
-            ui.choice(setting.label, setting.names, &mut chosen, default);
+            Choice::new(setting.label, setting.names, &mut chosen)
+                .usual(default)
+                .show(ui);
         }
         value = chosen as f32;
     } else {
-        let slider = Slider {
-            label: setting.label,
-            text: &setting.display(all),
-            range: (setting.min, setting.max),
-            step: setting.step,
-            default,
-            bend,
-        };
-        ui.slider(&slider, &mut value);
+        let text = setting.display(all);
+        Slider::new(setting.label, &mut value, (setting.min, setting.max))
+            .text(&text)
+            .step(setting.step)
+            .usual(default)
+            .bend(bend)
+            .show(ui);
     }
     // Leave values alone that are between steps, like a running clock.
     if value != setting.get(all) {

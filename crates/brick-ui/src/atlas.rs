@@ -2,7 +2,7 @@
 
 use brick_core::png::Image;
 
-const WIDTH: usize = 256;
+const WIDTH: usize = 512;
 /// Empty pixels around everything. Edges can lie within a pixel on screen, which then needs
 /// something of what is next to them.
 pub(crate) const MARGIN: usize = 1;

@@ -63,6 +63,8 @@ The look of the world is in these files, which the running game picks up as you 
 
 Icons are PNG files of 9x9 pixels in `assets/icons`. A new one only has to be put there: after the next build, `icon = name` shows it next to a biome or preset.
 
+Menus and the HUD are built from components, such as buttons, cards and dropdowns. [docs/ui.md](docs/ui.md) lists them with their properties, and the debug menu shows all of them under **UI-Bausteine**.
+
 All sounds are recordings in `assets/sounds`. To replace one, put another file in its place, in any format that macOS knows. [SOURCES.md](assets/sounds/SOURCES.md) says where they come from. The debug menu plays each of them.
 
 Work on a branch, not on `main`. Each thread uses its own worktree. Run `scripts/install-hooks.sh` once, then `scripts/check.sh` before committing. GitHub only runs `scripts/lint.sh`, on Linux, so the tests have to pass on your Mac.

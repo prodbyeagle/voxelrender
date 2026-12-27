@@ -29,7 +29,7 @@ use brick_gen::{Biome, Focus, Streamer, Terrain, WorldSettings, stage};
 use brick_gpu::{Device, Queue, Submission, Surface, Texture, Timer};
 use brick_render::{Beacon, Camera, Lighting, Renderer, rings_for, sun_direction};
 use brick_sys::AutoreleasePool;
-use brick_ui::Ui;
+use brick_ui::{Ui, gallery, theme};
 use brick_world::{Material, Scale};
 use editor::Editor;
 use effects::{Show, Wild};
@@ -39,7 +39,6 @@ use input::{Input, key};
 use look::{Look, walk_direction};
 use map::{MapScreen, Request};
 use menu::{Action, Menu};
-use place::Places;
 use player::{Body, Controls, Player};
 use presets::Preset;
 use screens::{Choice, Screen};
@@ -145,7 +144,6 @@ fn run(args: &Args) -> Result<(), String> {
             &device,
             &config,
             (map, &terrain, &camera, width),
-            &materials,
             path,
         );
     }
@@ -250,9 +248,7 @@ fn render_to_file(
     let queue = device.new_queue();
     let output = device.new_readable_texture(args.size.0, args.size.1);
     let mut ui = if args.menu || args.editor || args.screen.is_some() {
-        let mut ui = Ui::new(device, icons::images())?;
-        Places::new(&mut ui, terrain, materials).show(&mut ui, terrain, &camera);
-        Some(ui)
+        Some(Ui::new(device, icons::images())?)
     } else {
         None
     };
@@ -332,9 +328,9 @@ fn render_to_file(
             report.add(frame as usize - 4, holes);
         }
         if let Some(ui) = &mut ui {
-            let size = (args.size.0 as f32, args.size.1 as f32);
-            ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
-            let size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
+            let scale = Ui::sharp_scale(config.ui_scale);
+            let size = [args.size.0, args.size.1].map(|side| side as f32 / scale);
+            ui.begin(brick_ui::Input::default(), size, scale, 1.0);
             if let Some(sounds) = &mut sounds {
                 let world = |at| renderer.voxel(at);
                 sounds.update(&Moment {
@@ -349,23 +345,23 @@ fn render_to_file(
                     volume: 1.0,
                     active: true,
                 });
-                sound::show_panel(ui, sounds, [14.0, 14.0]);
+                sound::show_panel(ui, sounds, theme::MARGIN);
             }
             match &args.screen {
                 Some(_) if sounds.is_some() => {}
                 None if editor.is_some() => {
                     if let Some(editor) = &mut editor {
-                        editor.show(ui, &mut config.clone(), materials, renderer, size);
+                        editor.show(ui, &mut config.clone(), materials, renderer);
                     }
                 }
                 Some(_) if guide.is_some() => {
                     if let Some(guide) = &guide {
-                        guide.show(ui, terrain, &camera, &points, size);
+                        guide.show(ui, terrain, &camera, &points);
                     }
                 }
                 Some(name) => {
                     let place = place::describe(terrain, &camera, config.time);
-                    show_screen(ui, name, config, size, &place)?;
+                    show_screen(ui, name, config, &place)?;
                 }
                 None => {
                     let (width, height) = (args.size.0 as u32, args.size.1 as u32);
@@ -390,7 +386,6 @@ fn render_to_file(
                         &mut config.clone(),
                         (&mut false, &mut sound::Debug::default()),
                         &mut world,
-                        size,
                     );
                 }
             }
@@ -441,7 +436,6 @@ fn map_to_file(
     device: &Device,
     config: &Config,
     (mut map, terrain, camera, width): (MapScreen, &Arc<Terrain>, &Camera, f64),
-    materials: &[Material],
     path: &Path,
 ) -> Result<(), String> {
     let points = &mut Waypoints::load(terrain.settings().seed);
@@ -453,15 +447,17 @@ fn map_to_file(
     };
     map.set_world(terrain.settings().seed);
     map.follow_player(&around, 0.0);
-    let size = (args.size.0 as f32, args.size.1 as f32);
-    let points_size = (size.0 / config.ui_scale, size.1 / config.ui_scale);
+    let scale = Ui::sharp_scale(config.ui_scale);
+    let size = [args.size.0, args.size.1].map(|side| side as f32 / scale);
     map.open(&around);
-    map.settle(width, points_size, points);
+    map.settle(width, (size[0], size[1]), points);
     let output = device.new_readable_texture(args.size.0, args.size.1);
     let mut ui = Ui::new(device, icons::images())?;
-    Places::new(&mut ui, terrain, materials).show(&mut ui, terrain, camera);
-    ui.begin(brick_ui::Input::default(), config.ui_scale, 1.0);
-    map.show(&mut ui, &around, points, 18.0);
+    // Sizes are known after the first time.
+    for _ in 0..2 {
+        ui.begin(brick_ui::Input::default(), size, scale, 1.0);
+        map.show(&mut ui, &around, points, theme::MARGIN);
+    }
     let queue = device.new_queue();
     let mut gpu = FrameStats::default();
     for _ in 0..args.frames.unwrap_or(1).max(1) {
@@ -489,13 +485,7 @@ fn walk(camera: &mut Camera, terrain: &Terrain, start_yaw: f32, seconds: f32, st
 }
 
 /// Draws one of the screens around the game by its name.
-fn show_screen(
-    ui: &mut Ui,
-    name: &str,
-    config: &Config,
-    size: (f32, f32),
-    place: &str,
-) -> Result<(), String> {
+fn show_screen(ui: &mut Ui, name: &str, config: &Config, place: &str) -> Result<(), String> {
     let settings = |page| Screen::Settings {
         page,
         from_title: false,
@@ -508,12 +498,16 @@ fn show_screen(
         "sound" => settings(2),
         "controls" => settings(3),
         "loading" => {
-            screens::show_loading(ui, size, Some(0.6), 1.0);
+            screens::show_loading(ui, Some(0.6), 1.0);
+            return Ok(());
+        }
+        "components" => {
+            gallery::Gallery::default().show(ui, &icons::EXAMPLES);
             return Ok(());
         }
         _ => return Err(format!("there is no screen `{name}`")),
     };
-    screens::show(ui, &mut screen, &mut config.clone(), size, place);
+    screens::show(ui, &mut screen, &mut config.clone(), place);
     Ok(())
 }
 
@@ -584,8 +578,8 @@ struct Session {
     due: Option<Instant>,
     config: Config,
     ui: Ui,
+    gallery: gallery::Gallery,
     /// What the interface looks like in which biome, and the colors it takes that from.
-    places: Places,
     materials: Vec<Material>,
     /// Size of the interface. Follows the setting, but not while the mouse is dragging it.
     ui_scale: f32,
@@ -637,8 +631,7 @@ impl Session {
         let surface = Surface::new(device, config.vsync > 0.0);
         let (width, height) = (config.width as u32, config.height as u32);
         let all_biomes = terrain.biomes().to_vec();
-        let mut ui = Ui::new(device, icons::images())?;
-        let places = Places::new(&mut ui, &terrain, &materials);
+        let ui = Ui::new(device, icons::images())?;
         let mut map = MapScreen::new(device)?;
         map.set_materials(&materials);
         let editor = Editor::new(assets.effects());
@@ -663,7 +656,7 @@ impl Session {
             timer: Timer::new(device),
             due: None,
             ui,
-            places,
+            gallery: gallery::Gallery::default(),
             materials,
             ui_scale: config.ui_scale,
             screen: Screen::Title,
@@ -947,7 +940,8 @@ impl Session {
                 self.toggle_debug_menu();
             }
         }
-        if self.input.pressed(key::ESCAPE) {
+        // A list that is open closes first.
+        if self.input.pressed(key::ESCAPE) && !self.ui.close_popup() {
             match self.screen {
                 Screen::Game if self.menu_open => self.toggle_debug_menu(),
                 Screen::Game => self.go_to_screen(Screen::Pause),
@@ -963,6 +957,7 @@ impl Session {
                     }
                 }
                 Screen::Settings { .. } => self.close_settings(),
+                Screen::Components => self.go_to_screen(Screen::Game),
                 Screen::Title => {}
             }
         }
@@ -1138,12 +1133,13 @@ impl Session {
         if !mouse_down {
             self.ui_scale = self.config.ui_scale;
         }
+        let pixels_per_point = Ui::sharp_scale(scale * self.ui_scale);
         let pressed =
             |plus, minus| i32::from(input.pressed(plus)) - i32::from(input.pressed(minus));
         let events = if self.menu_open || self.screen != Screen::Game {
             let (x, y) = input.cursor;
             brick_ui::Input {
-                cursor: [x as f32 / self.ui_scale, y as f32 / self.ui_scale],
+                cursor: [x, y].map(|c| c as f32 * scale / pixels_per_point),
                 pressed: mouse_down,
                 reset_pressed: input.buttons & 2 != 0,
                 scroll: input.scroll as f32,
@@ -1155,26 +1151,25 @@ impl Session {
         } else {
             brick_ui::Input::default()
         };
-        let pixels_per_point = scale * self.ui_scale;
-        let size = (
-            width as f32 / pixels_per_point,
-            height as f32 / pixels_per_point,
-        );
+        let size = [width, height].map(|side| side as f32 / pixels_per_point);
         let cursor = events.cursor;
-        self.places.show(&mut self.ui, &self.terrain, &self.camera);
-        self.ui.begin(events, pixels_per_point, seconds);
+        self.ui.begin(events, size, pixels_per_point, seconds);
 
         let around = self.around();
         let points = &mut self.waypoints;
-        let mut request = self
-            .map
-            .update(&self.input, (size, cursor), &around, points, seconds);
+        let mut request = self.map.update(
+            &self.input,
+            ((size[0], size[1]), cursor),
+            &around,
+            points,
+            seconds,
+        );
         if self.screen == Screen::Map {
-            let mut top = stats::AREA.y;
+            let mut top = theme::MARGIN;
             if self.stats.visible {
                 let [land, tiles] = self.map.describe();
                 self.stats.show(&mut self.ui, [&land, &tiles]);
-                top += stats::AREA.height + 12.0;
+                top = self.ui.last_area().bottom() + theme::WIDE_GAP;
             }
             request = request.or(self.map.show(&mut self.ui, &around, points, top));
         }
@@ -1192,20 +1187,16 @@ impl Session {
             Some(_) => self.coverage(),
             None => 1.0,
         });
-        screens::show_loading(&mut self.ui, size, progress, self.cover);
+        screens::show_loading(&mut self.ui, progress, self.cover);
         // No other screen shows it.
-        let place = if self.screen == Screen::Pause {
+        let place = if matches!(self.screen, Screen::Title | Screen::Pause) {
             place::describe(&self.terrain, &self.camera, self.config.time)
         } else {
             String::new()
         };
-        if let Some(choice) = screens::show(
-            &mut self.ui,
-            &mut self.screen,
-            &mut self.config,
-            size,
-            &place,
-        ) {
+        if let Some(choice) =
+            screens::show(&mut self.ui, &mut self.screen, &mut self.config, &place)
+        {
             self.choose(choice)?;
         }
         self.surface.set_vsync(self.config.vsync > 0.0);
@@ -1216,30 +1207,29 @@ impl Session {
                 &mut self.config,
                 &self.materials,
                 &self.renderer,
-                size,
             );
             if request == Some(editor::Request::Save) {
                 let result = self.assets.save_effect(self.editor.effect());
                 self.editor.saved(result);
             }
         }
+        if self.screen == Screen::Components {
+            self.gallery.show(&mut self.ui, &icons::EXAMPLES);
+        }
         if self.screen != Screen::Game || self.loading.is_some() {
             return Ok(());
         }
 
         let overlays = !self.debug.hide_overlays;
+        let mut top = theme::MARGIN;
         if self.stats.visible && overlays {
             let resolution = describe_resolution(width, height, &self.config);
             let position = describe_position(&self.terrain, &self.camera);
             self.stats.show(&mut self.ui, [&resolution, &position]);
+            top = self.ui.last_area().bottom() + theme::WIDE_GAP;
         }
         if let Some(sounds) = self.sounds.as_mut().filter(|_| overlays) {
-            let top = if self.stats.visible {
-                stats::AREA.y + stats::AREA.height + 12.0
-            } else {
-                stats::AREA.y
-            };
-            sound::show_panel(&mut self.ui, sounds, [stats::AREA.x, top]);
+            sound::show_panel(&mut self.ui, sounds, top);
         }
         // Whoever opens the menu has understood.
         if self.menu_open {
@@ -1249,11 +1239,11 @@ impl Session {
         if overlays {
             let view = self.view();
             self.guide
-                .show(&mut self.ui, &self.terrain, &view, &self.waypoints, size);
+                .show(&mut self.ui, &self.terrain, &view, &self.waypoints);
         }
         if self.hint_left > 0.0 && overlays {
             let opacity = (self.hint_left / HINT_FADE).min(1.0);
-            stats::show_hints(&mut self.ui, size, opacity);
+            stats::show_hints(&mut self.ui, opacity);
         }
         if self.menu_open {
             let mut flying = self.player.is_none();
@@ -1279,7 +1269,6 @@ impl Session {
                 &mut self.config,
                 (&mut flying, sound),
                 &mut world,
-                size,
             );
             if flying != self.player.is_none() {
                 self.toggle_flying();
@@ -1309,6 +1298,7 @@ impl Session {
                     self.new_world()?;
                 }
                 Some(Action::OpenEditor) => self.open_editor(),
+                Some(Action::ShowComponents) => self.go_to_screen(Screen::Components),
                 Some(Action::ResetSettings) => self.reset_settings(),
                 Some(Action::ApplyPreset(i)) => {
                     let mut presets = self.presets.iter().chain(&self.own_presets);
@@ -1415,7 +1405,6 @@ impl Session {
         let biomes = self.enabled_biomes();
         let settings = WorldSettings::from(&self.config);
         self.terrain = Arc::new(Terrain::new(settings, biomes, &trees));
-        self.places = Places::new(&mut self.ui, &self.terrain, &self.materials);
         self.debug.forget_map();
         self.debug.frozen = false;
         self.guide.forget_land();
@@ -1472,7 +1461,6 @@ impl Session {
         if let Some(materials) = changes.materials {
             self.renderer.set_materials(&materials);
             self.map.set_materials(&materials);
-            self.places = Places::new(&mut self.ui, &self.terrain, &materials);
             self.materials = materials;
         }
         if let Some(effects) = changes.effects {
