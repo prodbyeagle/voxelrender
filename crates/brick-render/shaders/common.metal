@@ -94,6 +94,8 @@ struct Frame {
         dimmed; // What particles that glow are multiplied by. Eyes that are used to the night would
                 // otherwise see nothing but white.
     uint orb_count;
+    uint sun_pace; // Frames between two rays of a field while the sun moves.
+    uint spare[3];
     float4 clouds; // x: share of the sky they cover, yz: how far they moved, w: height of the base.
     float4 wind;   // As in `World`.
     int4 base;     // w: tiny voxels per voxel.

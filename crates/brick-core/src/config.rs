@@ -240,7 +240,8 @@ settings! {
     volume_menu = 0.7, "Menü", 0.0..1.0 / 0.05, Percent;
     sound_in_background = 0.0, "Ton im Hintergrund", 0.0..1.0 / 1.0, None, SWITCH;
     speed = 5.0, "Flugtempo", 1.0..60.0 / 1.0, MetersPerSecond;
-    player_height = 0.5, "Größe", 0.2..2.0 / 0.05, Meters;
+    /// High enough that the eyes are above tall grass, which reaches up to about half a meter.
+    player_height = 0.65, "Größe", 0.2..2.0 / 0.05, Meters;
     player_pace = 1.0, "Lauftempo", 0.3..4.0 / 0.05, Percent;
     player_jump = 1.0, "Sprunghöhe", 0.2..8.0 / 0.1, Percent;
     player_gravity = 1.0, "Schwerkraft", 0.1..3.0 / 0.05, Percent;

@@ -34,6 +34,42 @@ const VIEWS: &[(&str, &[&str])] = &[
         "sprint in the meadow",
         &["--biome", "wiese", "--walk", "10"],
     ),
+    // Thick with plants, which makes these the most expensive land.
+    ("flowers", &["--biome", "blüten", "--walk", "5"]),
+    ("savanna", &["--biome", "savanne", "--walk", "5"]),
+    ("jungle", &["--biome", "dschungel", "--walk", "5"]),
+    // Time passes as fast as the switch in the menu sets it. All shadows move, and rays towards a low
+    // sun are the longest.
+    (
+        "sunset in the flowers",
+        &[
+            "--biome",
+            "blüten",
+            "--walk",
+            "5",
+            "--set",
+            "time=17.6",
+            "--set",
+            "time_speed=0.1",
+        ],
+    ),
+    (
+        "sunset in the forest",
+        &[
+            "--biome",
+            "wald",
+            "--walk",
+            "5",
+            "--set",
+            "time=17.6",
+            "--set",
+            "time_speed=0.1",
+        ],
+    ),
+    (
+        "passing day",
+        &["--biome", "wiese", "--set", "time_speed=0.1"],
+    ),
     ("lake", &["--camera", "-5280,15,4160,90,-12"]),
     ("sea", &["--camera", "1600,20,2240,90,-10"]),
     (
@@ -218,7 +254,7 @@ fn fly(args: &Args) -> Result<bool, String> {
     std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
     println!("Pixels in a million, mean and worst frame. Milliseconds per frame, with counting");
     println!(
-        "{:<20} {:>13} {:>13} {:>15} {:>6} {:>6} {:>6} {:>5}",
+        "{:<22} {:>13} {:>13} {:>15} {:>6} {:>6} {:>6} {:>5}",
         "flight", "missing", "cracks", "coarser", "p50", "p99", "max", "late"
     );
     let mut keeps_up = true;
@@ -244,7 +280,7 @@ fn fly(args: &Args) -> Result<bool, String> {
         keeps_up &= fine;
         let show = |(mean, worst): (f64, f64)| format!("{mean:.1} {worst:.0}");
         println!(
-            "{name:<20} {:>13} {:>13} {:>15} {:>6.1} {:>6.1} {:>6.1} {:>5}{}",
+            "{name:<22} {:>13} {:>13} {:>15} {:>6.1} {:>6.1} {:>6.1} {:>5}{}",
             show(missing),
             show(cracks),
             show(coarser),
@@ -277,7 +313,7 @@ fn compare(args: &Args) -> Result<bool, String> {
     let empty = scratch.join("run");
     std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
     println!("GPU time per frame in ms, best of {} rounds", args.rounds);
-    println!("{:<20} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
+    println!("{:<22} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
     let mut fast_enough = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
     let views = VIEWS.iter().chain(weather);
@@ -304,7 +340,7 @@ fn compare(args: &Args) -> Result<bool, String> {
             _ => "",
         };
         fast_enough &= note.is_empty();
-        println!("{name:<20} {a:>8.2} {b:>8.2} {change:>+7.1}%{note}");
+        println!("{name:<22} {a:>8.2} {b:>8.2} {change:>+7.1}%{note}");
     }
     Ok(fast_enough)
 }

@@ -52,6 +52,11 @@ impl Body {
             step: (height * 0.25).floor().max(1.0) as i32,
         }
     }
+
+    /// How high the eyes are above the ground, in voxels.
+    pub fn eyes(&self) -> f64 {
+        self.height - self.eye_depth
+    }
 }
 
 /// How quickly the speed follows the keys, on the ground and in the air.
@@ -395,6 +400,7 @@ impl Player {
 mod tests {
     use super::*;
     use crate::sound::{Event, Sound};
+    use brick_core::Config;
     use brick_gen::{Builder, Focus};
     use brick_world::{World, materials::*};
 
@@ -406,7 +412,13 @@ mod tests {
     };
 
     fn body() -> Body {
-        Body::new(0.5, 1.0, 1.0, 1.0, Scale::default())
+        Body::new(
+            Config::default().player_height,
+            1.0,
+            1.0,
+            1.0,
+            Scale::default(),
+        )
     }
 
     /// A player standing at zero, on ground whose surface is at height 0.
