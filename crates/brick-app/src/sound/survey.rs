@@ -326,6 +326,36 @@ mod tests {
     }
 
     #[test]
+    fn without_water_none_is_heard() {
+        let (biomes, trees) = brick_gen::included();
+        let settings = brick_gen::WorldSettings {
+            seed: 1,
+            water: false,
+            ..Default::default()
+        };
+        let dry = Terrain::new(settings, biomes, &trees);
+        let wet = Terrain::with_seed(1);
+        let meters = wet.settings().scale.meters();
+        let sea = (0..1000)
+            .map(|i| i * 500)
+            .find(|&x| wet.site(x, 0, 20.0).water.is_some())
+            .expect("water along the way");
+        let at = [sea as f32 * meters, 0.0];
+        assert!(Survey::new(&wet, at).cells.iter().any(|cell| cell.is_water));
+        let survey = Survey::new(&dry, at);
+        let is_water = |kind| matches!(kind, Kind::Sea | Kind::River | Kind::Lake);
+        assert!(!survey.sources.iter().any(|source| is_water(source.kind)));
+        assert!(!survey.cells.is_empty());
+        for cell in &survey.cells {
+            assert!(
+                !cell.is_water && !cell.shore && !cell.coast,
+                "{:?}",
+                cell.at
+            );
+        }
+    }
+
+    #[test]
     fn the_beach_gets_louder_on_the_way_there() {
         let terrains = (1..9).map(Terrain::with_seed);
         let walks: Vec<_> = terrains.filter_map(|t| walk_to_the_beach(&t)).collect();
