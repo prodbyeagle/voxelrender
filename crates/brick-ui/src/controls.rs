@@ -4,7 +4,7 @@
 use crate::layout::Wide;
 use crate::painter::{Align, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, GOLD_BRICK, GROOVE, PX, WHITE_BRICK};
+use crate::theme::{self, GOLD_BRICK, PX, WHITE_BRICK};
 use crate::ui::{Feedback, Response, Ui};
 
 /// How much of a row belongs to the control. The rest is for its name.
@@ -104,10 +104,11 @@ impl<'a> Toggle<'a> {
         }
         let slide = ui.approach(response.id, 1, f32::from(*self.on));
         let track = Rect::around(control.middle(), [width, height]);
-        let mut groove = GROOVE;
+        let mut groove = ui.look.groove();
+        let [off, off_light] = ui.look.off;
         groove.radius = 3.0 * PX;
-        groove.color = theme::mix(theme::rgb(0x56618A), theme::GOLD, slide);
-        groove.light = theme::mix(theme::rgb(0x3A4468), theme::rgb(0xD0901A), slide);
+        groove.color = theme::mix(off, theme::GOLD, slide);
+        groove.light = theme::mix(off_light, theme::rgb(0xD0901A), slide);
         ui.painter.rect(track, groove);
         let handle = [12.0 * PX, 16.0 * PX];
         let x = track.x - PX + (width + 2.0 * PX - handle[0]) * slide;
@@ -240,7 +241,7 @@ impl<'a> Slider<'a> {
             }
         }
         let share = self.share(*self.value);
-        ui.painter.rect(track, GROOVE);
+        ui.painter.rect(track, ui.look.groove());
         let middle = start + length * share;
         let filled = (middle - track.x) / track.width;
         ui.painter.pour(track, filled, theme::GOLD);
@@ -332,7 +333,7 @@ impl<'a> Choice<'a> {
         *self.chosen = (*self.chosen).min(count - 1);
         ui.note_choice(before, *self.chosen);
         let slide = ui.approach(response.id, 1, *self.chosen as f32);
-        ui.painter.rect(track, GROOVE);
+        ui.painter.rect(track, ui.look.groove());
         let brick = part(slide);
         let brick = Rect {
             y: brick.y - PX,
@@ -396,10 +397,11 @@ impl<'a> Field<'a> {
         let area = ui.place(Wide::Fill(80.0 * PX), 22.0 * PX);
         let id = ui.id("field");
         let response = ui.interact(id, area);
-        let mut fill = theme::WELL.fill;
-        fill.color = theme::mix(theme::rgb(0xEEF2FA), theme::WHITE, response.glow);
-        fill.border = theme::INK;
-        fill.light = theme::rgb(0xB9C5DB);
+        let (card, [face, light]) = (ui.look.card, ui.look.field);
+        let mut fill = ui.look.group.fill;
+        fill.color = theme::mix(face, theme::WHITE, 0.08 * response.glow);
+        fill.border = card.fill.border;
+        fill.light = light;
         if self.is_editing {
             fill.border = theme::SKY;
             fill.border_width = 2.0 * PX;
@@ -410,14 +412,13 @@ impl<'a> Field<'a> {
         let text = ui.painter.shorten(self.text, Size::Body, room);
         let painter = &mut ui.painter;
         if text.is_empty() && !self.is_editing {
-            let dim = theme::CLOUD.dim;
-            painter.text(self.hint, [left, y], Size::Body, Align::Left, dim);
+            painter.text(self.hint, [left, y], Size::Body, Align::Left, card.dim);
         }
-        painter.text(&text, [left, y], Size::Body, Align::Left, theme::INK);
+        painter.text(&text, [left, y], Size::Body, Align::Left, card.text);
         if self.is_editing && ui.clock.fract() < 0.6 {
             let end = left + ui.painter.measure(&text, Size::Body) + 2.0 * PX;
             let caret = Rect::around([end, y], [PX, 11.0 * PX]);
-            ui.fill(caret, theme::INK);
+            ui.fill(caret, card.text);
         }
         ui.mark_focus(&response, area);
         response.is_clicked || response.is_activated
@@ -504,7 +505,7 @@ impl<'a> Curve<'a> {
                 }
             }
         }
-        ui.painter.rect(groove, GROOVE);
+        ui.painter.rect(groove, ui.look.groove());
         for (i, value) in self.values.iter().enumerate() {
             let height = inside.height * (value / self.most).clamp(0.0, 1.0);
             let bar = Rect::new(

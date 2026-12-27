@@ -3,7 +3,7 @@
 
 use crate::layout::Layout;
 use crate::painter::{Color, Fill, Painter, Rect, Vec2};
-use crate::theme::{self, PX, Surface};
+use crate::theme::{self, Look, PX, Surface};
 use brick_core::png::Image;
 use brick_gpu::{Commands, Device, Texture};
 use std::collections::HashMap;
@@ -89,6 +89,8 @@ pub(crate) struct Response {
 
 pub struct Ui {
     pub painter: Painter,
+    /// The colors of menus: [`theme::NIGHT`] or [`theme::DAY`].
+    pub look: Look,
     pub(crate) input: Input,
     pub(crate) last: Input,
     /// Of the window, in points.
@@ -139,6 +141,7 @@ impl Ui {
     pub fn new(device: &Device, pictures: &[Image]) -> Result<Self, String> {
         Ok(Self {
             painter: Painter::new(device, pictures)?,
+            look: theme::NIGHT,
             input: Input::default(),
             last: Input::default(),
             size: [0.0; 2],

@@ -4,7 +4,7 @@ use crate::labels::Heading;
 use crate::layout::{Anchor, At, High, Shape};
 use crate::painter::{Align, Fill, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, CLOUD, INK, PADDING, PX, WALL, WELL};
+use crate::theme::{self, INK, PADDING, PX, WALL};
 use crate::ui::{Feedback, Ui};
 use std::borrow::Cow;
 
@@ -36,7 +36,6 @@ impl<'a> Card<'a> {
             picture: None,
             tabs: None,
             shape: Shape {
-                surface: Some(CLOUD),
                 has_shadow: true,
                 gap: theme::GAP,
                 ..Shape::default()
@@ -97,7 +96,8 @@ impl<'a> Card<'a> {
     pub fn show<R>(mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         let tabs = if self.tabs.is_some() { TAB } else { 0.0 };
         let head = TITLE + tabs;
-        let foot = PADDING + CLOUD.fill.depth;
+        let foot = PADDING + theme::CARD_DEPTH;
+        self.shape.surface = Some(ui.look.card);
         self.shape.pad = [PADDING, head + PADDING, PADDING, foot];
         ui.contain("card", self.shape, |ui, area| {
             let head = Rect {
@@ -172,6 +172,7 @@ fn show_tabs(ui: &mut Ui, area: Rect, pages: &[(&str, Picture)], chosen: &mut us
         ui.painter.measure(name, Size::Bold) + side + 12.0 * PX <= width - gap
     };
     let has_names = pages.iter().all(has_room);
+    let look = ui.look;
     let edge = area.bottom() - PX;
     ui.fill(
         Rect::new(area.x - 5.0 * PX, edge, area.width + 10.0 * PX, PX),
@@ -183,11 +184,11 @@ fn show_tabs(ui: &mut Ui, area: Rect, pages: &[(&str, Picture)], chosen: &mut us
         let is_lit = response.is_hovered && tab.contains(cursor);
         let lower = if is_chosen { 0.0 } else { 2.0 * PX };
         let (color, light, text) = if is_chosen {
-            (CLOUD.fill.color, theme::WHITE, CLOUD.text)
+            (look.card.fill.color, look.chosen_tab, look.card.text)
         } else if is_lit {
             (theme::rgb(0x5C6A9C), theme::rgb(0x7D8BBC), WALL.text)
         } else {
-            (theme::DEEP_STORM, theme::rgb(0x35406A), WALL.dim)
+            (look.tab[0], look.tab[1], WALL.dim)
         };
         let face = Fill {
             color,
@@ -255,7 +256,7 @@ impl<'a> Group<'a> {
             Heading::new(self.title).show(ui);
         }
         let shape = Shape {
-            surface: Some(WELL),
+            surface: Some(ui.look.group),
             pad: [8.0 * PX, PX, 8.0 * PX, PX],
             gap: 0.0,
             ..Shape::default()

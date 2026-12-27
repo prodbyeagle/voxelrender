@@ -330,6 +330,7 @@ fn render_to_file(
         if let Some(ui) = &mut ui {
             let scale = Ui::sharp_scale(config.ui_scale);
             let size = [args.size.0, args.size.1].map(|side| side as f32 / scale);
+            ui.look = screens::look(config);
             ui.begin(brick_ui::Input::default(), size, scale, 1.0);
             if let Some(sounds) = &mut sounds {
                 let world = |at| renderer.voxel(at);
@@ -453,6 +454,7 @@ fn map_to_file(
     map.settle(width, (size[0], size[1]), points);
     let output = device.new_readable_texture(args.size.0, args.size.1);
     let mut ui = Ui::new(device, icons::images())?;
+    ui.look = screens::look(config);
     // Sizes are known after the first time.
     for _ in 0..2 {
         ui.begin(brick_ui::Input::default(), size, scale, 1.0);
@@ -1153,6 +1155,7 @@ impl Session {
         };
         let size = [width, height].map(|side| side as f32 / pixels_per_point);
         let cursor = events.cursor;
+        self.ui.look = screens::look(&self.config);
         self.ui.begin(events, size, pixels_per_point, seconds);
 
         let around = self.around();

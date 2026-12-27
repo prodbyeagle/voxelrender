@@ -1,5 +1,6 @@
 //! Draws every component into a PNG, without the game:
-//! `cargo run -p brick-ui --example gallery -- gallery.png [page] [x] [y]`
+//! `cargo run -p brick-ui --example gallery -- gallery.png [page] [x] [y]`, and `LOOK=day` for the light
+//! one
 //!
 //! With a place, in points, the mouse clicks there first and stays, to see a list that is open or
 //! what is lit up.
@@ -42,6 +43,9 @@ fn main() -> Result<(), String> {
     }
     let pictures: Vec<_> = (0..images.len() as u16).map(Picture).collect();
     let mut ui = Ui::new(&device, &images)?;
+    if std::env::var("LOOK").is_ok_and(|look| look == "day") {
+        ui.look = theme::DAY;
+    }
     let mut gallery = gallery::Gallery::default();
     let [width, height] = SIZE.map(|side| (side * SCALE) as usize);
     let image = device.new_readable_texture(width, height);

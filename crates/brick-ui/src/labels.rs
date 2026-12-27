@@ -399,7 +399,7 @@ impl Progress {
     pub fn show(self, ui: &mut Ui) {
         let wide = self.width.map_or(Wide::Fill(60.0 * PX), Wide::Fixed);
         let area = ui.place(wide, self.height);
-        ui.painter.rect(area, theme::GROOVE);
+        ui.painter.rect(area, ui.look.groove());
         ui.painter.pour(area, self.share, self.color);
         let inside = area.inset(PX);
         for step in 1..self.steps {

@@ -3,7 +3,7 @@
 use crate::controls::SHARE;
 use crate::painter::{Align, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, PX, WHITE_BRICK};
+use crate::theme::{self, PX};
 use crate::ui::{Feedback, Id, Popup, Ui};
 
 /// One of several options, in a list that opens with a click.
@@ -75,9 +75,9 @@ impl<'a> Dropdown<'a> {
             ui.answer(Feedback::Pressed);
         }
 
+        let brick = ui.look.brick;
         let glow = if popup.is_some() { 1.0 } else { response.glow };
-        ui.painter
-            .rect(button, WHITE_BRICK.fill(glow, 0.0, 2.0 * PX));
+        ui.painter.rect(button, brick.fill(glow, 0.0, 2.0 * PX));
         let face = Rect {
             x: button.x + 6.0 * PX,
             width: button.width - 22.0 * PX,
@@ -86,7 +86,7 @@ impl<'a> Dropdown<'a> {
         };
         let name = self.options.get(*self.chosen).copied().unwrap_or_default();
         let picture = self.pictures.get(*self.chosen).copied();
-        ui.caption(face, name, picture, Size::Body, Align::Left, theme::INK);
+        ui.caption(face, name, picture, Size::Body, Align::Left, brick.text);
         // An arrow that points down, or up while it is open.
         let middle = [button.right() - 10.0 * PX, face.middle()[1]];
         for i in 0..3 {
@@ -98,7 +98,7 @@ impl<'a> Dropdown<'a> {
                 2.0 * half - PX,
                 PX,
             );
-            ui.fill(row, theme::INK);
+            ui.fill(row, brick.text);
         }
         if let Some(popup) = popup {
             self.show_list(ui, &popup);
@@ -162,13 +162,15 @@ impl<'a> Dropdown<'a> {
             ..popup.area
         };
         ui.painter.rect(shadow, theme::SHADOW);
-        let mut fill = theme::CLOUD.fill;
-        (fill.radius, fill.color) = (3.0 * PX, theme::rgb(0xEEF2FA));
+        let card = ui.look.card;
+        let [face, marked] = ui.look.list;
+        let mut fill = card.fill;
+        (fill.radius, fill.color) = (3.0 * PX, face);
         ui.painter.rect(popup.area, fill);
         for (i, option) in self.options.iter().enumerate() {
             let entry = Self::entry(popup, i);
             if i == popup.marked {
-                let lit = crate::Fill::round(theme::rgb(0xC9D5EA), 2.0 * PX);
+                let lit = crate::Fill::round(marked, 2.0 * PX);
                 ui.painter.rect(entry, lit);
             }
             let is_chosen = i == *self.chosen;
@@ -183,7 +185,7 @@ impl<'a> Dropdown<'a> {
             };
             let size = if is_chosen { Size::Bold } else { Size::Body };
             let picture = self.pictures.get(i).copied();
-            ui.caption(inside, option, picture, size, Align::Left, theme::INK);
+            ui.caption(inside, option, picture, size, Align::Left, card.text);
         }
         ui.painter.raise(false);
         let outer = ui.scrolls.last().map(|(_, view)| *view);

@@ -83,7 +83,7 @@ const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
             "Blick",
             &["mouse_speed", "mouse_inverted", "camera_lag", "fov"],
         ),
-        ("Anzeige", &["map_mode", "ui_scale"]),
+        ("Anzeige", &["ui_dark", "ui_scale", "map_mode"]),
     ],
 ];
 const KEYS: [(&str, &str); 11] = [
@@ -157,6 +157,15 @@ const ASIDE: f32 = 32.0 * PX;
 /// Of the menu and the name of the game: 29 bricks.
 const MENU_WIDTH: f32 = 29.0 * 9.0 * PX;
 const SETTINGS: (f32, f32) = (372.0 * PX, 470.0 * PX);
+
+/// The colors of menus that the player chose.
+pub fn look(config: &Config) -> theme::Look {
+    if config.ui_dark > 0.0 {
+        theme::NIGHT
+    } else {
+        theme::DAY
+    }
+}
 
 /// Shows a screen. `place` says where and when the player is.
 pub fn show(ui: &mut Ui, screen: &mut Screen, config: &mut Config, place: &str) -> Option<Choice> {

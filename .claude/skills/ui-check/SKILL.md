@@ -37,6 +37,8 @@ folder has a target; without one the picture has no interface.
 `components` shows every component. To see one that is open or lit up, click on it:
 `cargo run -p brick-ui --example gallery -- gallery.png 0 300 371` (page, x and y).
 
+Menus are dark by default. `--set ui_dark=0` shows the light ones: capture at least one screen of each.
+
 Also capture at `--size 2560x1600 --set ui_scale=2`, which is what a Retina screen shows. The size above
 is a small window.
 

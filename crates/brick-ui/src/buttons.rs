@@ -3,7 +3,7 @@
 use crate::layout::Wide;
 use crate::painter::{Align, Color, Fill, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, GOLD_BRICK, PX, Paint, RED_BRICK, WHITE_BRICK};
+use crate::theme::{self, GOLD_BRICK, PX, Paint, RED_BRICK};
 use crate::ui::{Feedback, Ui};
 use std::borrow::Cow;
 
@@ -134,7 +134,7 @@ impl<'a> Button<'a> {
         let area = ui.place(wide, height);
         let id = ui.id(&self.label);
         let paint = match self.kind {
-            Kind::Normal => WHITE_BRICK,
+            Kind::Normal => ui.look.brick,
             Kind::Primary => GOLD_BRICK,
             Kind::Danger => RED_BRICK,
         };

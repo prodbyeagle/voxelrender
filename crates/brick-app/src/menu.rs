@@ -197,7 +197,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
         "Steuerung",
         &["mouse_speed", "mouse_inverted", "camera_lag"],
     ),
-    (PLAYER, "Anzeige", &["ui_scale"]),
+    (PLAYER, "Anzeige", &["ui_scale", "ui_dark"]),
     (
         TIMELINE,
         "Schritte abschalten",

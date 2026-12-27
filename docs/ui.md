@@ -7,7 +7,8 @@ it.
 ![All components](ui.jpg)
 
 To see and try all of them: debug menu (Tab) → Welt → **UI-Bausteine**. Without the game:
-`cargo run -p brick-ui --example gallery -- gallery.png`. The code of that screen is
+`cargo run -p brick-ui --example gallery -- gallery.png`, with `LOOK=day` in front for the light colors. The
+code of that screen is
 `crates/brick-ui/src/gallery.rs`, and good to copy from.
 
 ## How it works
@@ -99,7 +100,10 @@ Everything is in `theme.rs`: colors, sizes, and the surfaces that things lie on.
 - **One grid.** A pixel of a letter, an icon and an outline are all `theme::PX` points wide. Sizes are
   multiples of it, as in `4.0 * PX`. Nothing is scaled: larger letters have more pixels, not larger
   ones. `Ui::sharp_scale` picks a scale at which these cover whole pixels of the screen.
-- **Surfaces.** `CLOUD` for cards, `WELL` for groups, `WALL` for titles, `GLASS` over the world. A
+- **Dark and light.** `ui.look` is `theme::NIGHT` or `theme::DAY`, and holds the colors of cards, groups,
+  buttons and so on. The player chooses with **Dunkle Menüs** in the settings, and dark is the
+  default. Whatever is over the world while playing is the same in both.
+- **Surfaces.** `ui.look.card` and `ui.look.group` in menus, `WALL` for titles, `GLASS` over the world. A
   surface knows which colors can be read on it, and components take them from there. So the same
   `Text` works on all of them.
 - **Bricks.** What can be pressed stands out and has an outline. What holds a value is a dark groove.
