@@ -1,9 +1,8 @@
-//! Places that the player marked, for every world, and the pictures that stand for them.
+//! Places that the player marked, for every world.
 
-use crate::icons;
 use brick_core::error;
 use brick_gen::{Terrain, WaterKind};
-use brick_ui::Picture;
+use brick_ui::{Color, theme};
 use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::fs;
@@ -13,13 +12,28 @@ const PATH: &str = "waypoints.cfg";
 /// Characters that a name may have.
 pub const LONGEST_NAME: usize = 24;
 
-/// A picture that stands for a place.
-pub struct Icon {
+/// What a place is to the player.
+pub struct Kind {
     /// In the file.
     pub key: &'static str,
-    pub picture: Picture,
-    /// What shines at its place, as on screen (sRGB).
+    /// Of its mark, as on screen (sRGB).
     pub color: [f32; 3],
+}
+
+const fn kind(key: &'static str, color: u32) -> Kind {
+    let [r, g, b, _] = theme::rgb(color);
+    Kind {
+        key,
+        color: [r, g, b],
+    }
+}
+
+impl Kind {
+    /// The color for the interface.
+    pub fn paint(&self) -> Color {
+        let [r, g, b] = self.color;
+        [r, g, b, 1.0]
+    }
 }
 
 pub const FLAG: usize = 0;
@@ -29,73 +43,25 @@ const HARBOR: usize = 9;
 const MUSHROOM: usize = 10;
 const FLOWER: usize = 11;
 
-pub const ICONS: [Icon; 12] = [
-    Icon {
-        key: "fahne",
-        picture: icons::FLAG,
-        color: [0.96, 0.33, 0.33],
-    },
-    Icon {
-        key: "haus",
-        picture: icons::HOUSE,
-        color: [1.00, 0.62, 0.42],
-    },
-    Icon {
-        key: "stern",
-        picture: icons::STAR,
-        color: [1.00, 0.82, 0.28],
-    },
-    Icon {
-        key: "herz",
-        picture: icons::HEART,
-        color: [1.00, 0.42, 0.66],
-    },
-    Icon {
-        key: "schatz",
-        picture: icons::GEM,
-        color: [0.36, 0.88, 0.98],
-    },
-    Icon {
-        key: "gefahr",
-        picture: icons::SKULL,
-        color: [0.90, 0.92, 0.98],
-    },
-    Icon {
-        key: "lager",
-        picture: icons::CAMPFIRE,
-        color: [1.00, 0.56, 0.20],
-    },
-    Icon {
-        key: "wald",
-        picture: icons::ROUND_TREE,
-        color: [0.45, 0.86, 0.38],
-    },
-    Icon {
-        key: "gipfel",
-        picture: icons::PEAK,
-        color: [0.74, 0.80, 0.96],
-    },
-    Icon {
-        key: "hafen",
-        picture: icons::ANCHOR,
-        color: [0.35, 0.66, 1.00],
-    },
-    Icon {
-        key: "pilz",
-        picture: icons::TOADSTOOL,
-        color: [0.98, 0.34, 0.42],
-    },
-    Icon {
-        key: "blume",
-        picture: icons::BLOSSOM,
-        color: [1.00, 0.55, 0.80],
-    },
+pub const KINDS: [Kind; 12] = [
+    kind("fahne", 0xC4604A),
+    kind("haus", 0xD9A27C),
+    kind("stern", 0xD9B65C),
+    kind("herz", 0xC97A8C),
+    kind("schatz", 0x6FB3B0),
+    kind("gefahr", 0xE4E0D6),
+    kind("lager", 0xC8742F),
+    kind("wald", 0x86A35C),
+    kind("gipfel", 0xA3AEBD),
+    kind("hafen", 0x5F8FB8),
+    kind("pilz", 0x9A6A9E),
+    kind("blume", 0xC3A0CF),
 ];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waypoint {
-    /// Its number in [`ICONS`].
-    pub icon: usize,
+    /// Its number in [`KINDS`].
+    pub kind: usize,
     /// Along x and z, in meters.
     pub at: [f64; 2],
     pub name: String,
@@ -191,14 +157,14 @@ impl Waypoints {
     fn to_text(&self) -> String {
         let mut text = String::from(
             "# Wegpunkte der Karte, für jede Welt nach ihrer Nummer.\n\
-             # Bild = x z Name, in Metern. Ein > davor heißt: dorthin unterwegs.\n",
+             # Art = x z Name, in Metern. Ein > davor heißt: dorthin unterwegs.\n",
         );
         for (seed, world) in self.worlds.iter().filter(|(_, w)| !w.points.is_empty()) {
             let _ = writeln!(text, "\n[Welt {seed}]");
             for (i, point) in world.points.iter().enumerate() {
                 let mark = if world.target == Some(i) { "> " } else { "" };
                 let [x, z] = point.at;
-                let key = ICONS[point.icon].key;
+                let key = KINDS[point.kind].key;
                 let _ = writeln!(text, "{mark}{key} = {x:.1} {z:.1} {}", point.name);
             }
         }
@@ -246,10 +212,10 @@ fn parse_line(line: &str) -> Option<Waypoint> {
     };
     let at = [number()?, number()?];
     Some(Waypoint {
-        // Pictures may come and go. The place is what matters.
-        icon: ICONS
+        // Kinds may come and go. The place is what matters.
+        kind: KINDS
             .iter()
-            .position(|icon| icon.key == key.trim())
+            .position(|kind| kind.key == key.trim())
             .unwrap_or(FLAG),
         at,
         name: parts.next().unwrap_or("").trim().into(),
@@ -350,7 +316,7 @@ const NAMES: [(usize, [&str; 10]); 6] = [
     ),
 ];
 
-/// Makes a waypoint for a place in meters: with a picture that fits what is there, and a name that
+/// Makes a waypoint for a place in meters: of the kind that fits what is there, and with a name that
 /// none of the others has.
 pub fn suggest(terrain: &Terrain, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
     let meters = f64::from(terrain.settings().scale.meters());
@@ -362,7 +328,7 @@ pub fn suggest(terrain: &Terrain, at: [f64; 2], others: &[Waypoint]) -> Waypoint
     let around = [(9.0, 0.0), (-9.0, 0.0), (0.0, 9.0), (0.0, -9.0)].map(|(x, z)| site(x, z));
     let biome = &terrain.biomes()[here.biome].name;
     let is_wet = |water: Option<WaterKind>| water.is_some();
-    let icon = match () {
+    let kind = match () {
         () if is_wet(here.water) || around.iter().any(|s| is_wet(s.water)) => HARBOR,
         () if f64::from(here.height) * meters > 24.0 => PEAK,
         () if biome.starts_with("Pilz") => MUSHROOM,
@@ -370,7 +336,7 @@ pub fn suggest(terrain: &Terrain, at: [f64; 2], others: &[Waypoint]) -> Waypoint
         () if here.trees > 0.45 => FOREST,
         () => FLAG,
     };
-    named(icon, at, others)
+    named(kind, at, others)
 }
 
 /// The same for a place of which nothing is known.
@@ -378,8 +344,8 @@ pub fn suggest_unknown(at: [f64; 2], others: &[Waypoint]) -> Waypoint {
     named(FLAG, at, others)
 }
 
-fn named(icon: usize, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
-    let names = NAMES.iter().find(|(known, _)| *known == icon);
+fn named(kind: usize, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
+    let names = NAMES.iter().find(|(known, _)| *known == kind);
     let names = names.map_or(&NAMES[0].1, |(_, names)| names);
     // The same place always gets the same name first.
     let start = at.map(|c| (c / 4.0) as i64);
@@ -398,7 +364,7 @@ fn named(icon: usize, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
         },
         String::from,
     );
-    Waypoint { icon, at, name }
+    Waypoint { kind, at, name }
 }
 
 #[cfg(test)]
@@ -406,7 +372,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_of_icons_fit() {
+    fn numbers_of_kinds_fit() {
         for (number, key) in [
             (FLAG, "fahne"),
             (FOREST, "wald"),
@@ -415,7 +381,7 @@ mod tests {
             (MUSHROOM, "pilz"),
             (FLOWER, "blume"),
         ] {
-            assert_eq!(ICONS[number].key, key);
+            assert_eq!(KINDS[number].key, key);
         }
     }
 
@@ -425,8 +391,8 @@ mod tests {
             seed: 7,
             ..Waypoints::default()
         };
-        let point = |icon, name: &str| Waypoint {
-            icon,
+        let point = |kind, name: &str| Waypoint {
+            kind,
             at: [12.5, -340.0],
             name: name.into(),
         };
@@ -460,7 +426,7 @@ mod tests {
         let mut points = Waypoints::default();
         for name in ["a", "b", "c"] {
             points.add(Waypoint {
-                icon: FLAG,
+                kind: FLAG,
                 at: [0.0; 2],
                 name: name.into(),
             });

@@ -1,219 +1,229 @@
 //! Colors and sizes. Change the look of everything here.
 //!
-//! Everything is built from what the world is made of. A panel is a piece of land that was cut
-//! out: turf on top, then soil, then rock. What can be pressed is a board of wood, what holds a
-//! value is a hole in the ground, and what is chosen or switched on glows. Whoever uses this crate
-//! says which [`Materials`] there are, and may change them at any time.
+//! The interface is quiet, as the world is colorful: coal, stone and bone, and [`BRASS`] for the one
+//! thing that matters. Surfaces are flat, with thin lines in between. Menus have two [`Look`]s,
+//! [`NIGHT`] and [`DAY`], and [`Ui::look`](crate::Ui::look) says which one is shown. What lies over
+//! the world while playing is made of [`GLASS`] in both.
+//!
+//! Things lie on a [`Surface`], which knows the colors that can be read on it. So components never
+//! ask where they are.
+//!
+//! Everything is drawn on one grid: a pixel of a letter and of an outline are both [`PX`] points
+//! wide. Sizes are multiples of it.
 
-use crate::painter::Pattern;
-use crate::{Color, Fill};
+use crate::painter::{Color, Fill, Pattern};
 
-/// Size of the blocks that outlines and corners are made of, in points. The same as a pixel of
-/// [`crate::Style::Body`], and three whole pixels on a screen with two pixels per point.
-pub const BLOCK: f32 = 1.5;
-/// Size of the voxels that turf, soil and rock are made of.
-pub const VOXEL: f32 = 4.0 * BLOCK;
+/// Width of a pixel of the interface, in points. On a screen with two pixels per point, that is
+/// three whole ones.
+pub const PX: f32 = 1.5;
 
-pub const TEXT: Color = [0.98, 0.96, 0.92, 1.0];
-pub const TEXT_DIM: Color = [0.76, 0.72, 0.67, 1.0];
-pub const WARNING: Color = [1.0, 0.72, 0.30, 1.0];
+/// Between things that belong together, and between those that do not.
+pub const GAP: f32 = 4.0 * PX;
+pub const WIDE_GAP: f32 = 8.0 * PX;
+/// Between the edge of a card and what is on it.
+pub const PADDING: f32 = 12.0 * PX;
+/// Between menus and the edges of the window.
+pub const MARGIN: f32 = 12.0 * PX;
+/// How far a row lights up beyond what is on it. Less than [`PADDING`].
+pub(crate) const BLEED: f32 = 7.0 * PX;
+/// Height of a control with its name next to it.
+pub const ROW: f32 = 23.0 * PX;
 
-/// Of a control that the mouse is over, or that the keyboard has selected.
-pub(crate) const HOVER: Color = [1.0, 1.0, 1.0, 0.05];
-pub(crate) const FOCUS: Color = [1.0, 1.0, 1.0, 0.12];
-const OUTLINE: Color = [0.045, 0.032, 0.03, 1.0];
+/// Almost black, for what is behind everything.
+pub const INK: Color = rgb(0x0B0C0E);
+pub const COAL: Color = rgb(0x17181B);
+pub const STONE: Color = rgb(0x2A2C31);
+pub const BONE: Color = rgb(0xE4E0D6);
+/// For what is chosen.
+pub const BRASS: Color = rgb(0xC2A368);
+/// Colors with a meaning: danger, health, water.
+pub const RUST: Color = rgb(0xB0573F);
+pub const MOSS: Color = rgb(0x7F8F5C);
+pub const SLATE: Color = rgb(0x708A9C);
 
-/// Points between the edge of a panel and its contents.
-pub const PADDING: f32 = 18.0;
-/// Between things that belong together.
-pub const GAP: f32 = 6.0;
-/// How far turf hangs down from its upper edge.
-pub(crate) const TURF: f32 = 2.0 * VOXEL;
-/// How much of the lower edge of a panel is missing voxels.
-pub(crate) const RAGGED: f32 = 3.0 * VOXEL;
-/// How far a board stands out, which shows at its lower edge.
-pub(crate) const THICK: f32 = 2.0 * BLOCK;
-pub(crate) const ROW: f32 = 32.0;
-pub(crate) const TITLE: f32 = 58.0;
-/// Height of an entry of a list, see [`crate::Ui::item`].
-pub const ITEM: f32 = 38.0;
-
-/// Red, green and blue as on screen, of what the world is made of.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Materials {
-    pub turf: [f32; 3],
-    pub soil: [f32; 3],
-    pub rock: [f32; 3],
-    pub wood: [f32; 3],
-    /// What glows.
-    pub accent: [f32; 3],
+/// Red, green and blue as they are written in hexadecimal.
+pub const fn rgb(hex: u32) -> Color {
+    let [_, r, g, b] = hex.to_be_bytes();
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0]
 }
 
-impl Default for Materials {
-    fn default() -> Self {
-        Self {
-            turf: [0.44, 0.61, 0.27],
-            soil: Theme::EARTH,
-            rock: [0.60, 0.59, 0.58],
-            wood: [0.49, 0.36, 0.25],
-            accent: [0.95, 0.81, 0.27],
-        }
-    }
+/// The same color, but this opaque. 1 changes nothing.
+pub const fn faded([r, g, b, a]: Color, opacity: f32) -> Color {
+    [r, g, b, a * opacity]
 }
 
-impl Materials {
-    /// Goes the given share of the way to others.
-    pub(crate) fn towards(&self, to: &Self, share: f32) -> Self {
-        let mix = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * share);
-        Self {
-            turf: mix(self.turf, to.turf),
-            soil: mix(self.soil, to.soil),
-            rock: mix(self.rock, to.rock),
-            wood: mix(self.wood, to.wood),
-            accent: mix(self.accent, to.accent),
-        }
-    }
+/// Goes the given share of the way from one color to another.
+pub fn mix(from: Color, to: Color, share: f32) -> Color {
+    std::array::from_fn(|i| from[i] + (to[i] - from[i]) * share)
 }
 
 /// How bright a color looks, from 0 to 1.
-pub(crate) fn brightness([r, g, b]: [f32; 3]) -> f32 {
+pub fn brightness([r, g, b, _]: Color) -> f32 {
     0.30 * r + 0.59 * g + 0.11 * b
 }
 
-/// The same hue at another brightness. Text has to be readable on it, whatever the world is made
-/// of. `strength` is how much of the color is left. Dark things may have more, or they look gray.
-fn lit(color: [f32; 3], goal: f32, strength: f32) -> Color {
-    // Black has no hue, and becomes gray.
-    let color = color.map(|c| c + 0.01);
-    let before = brightness(color);
-    let scaled = color.map(|c| goal + (c * goal / before - goal) * strength);
-    // Too much of one channel turns into more of the others.
-    let most = scaled.into_iter().fold(goal, f32::max);
-    let back = if most > 1.0 {
-        (1.0 - goal) / (most - goal)
-    } else {
-        1.0
-    };
-    let [r, g, b] = scaled.map(|c| (goal + (c - goal) * back).clamp(0.0, 1.0));
-    [r, g, b, 1.0]
-}
-
-/// The look of everything, made from [`Materials`].
+/// Something that other things lie on, and the colors for those.
 #[derive(Clone, Copy, Debug)]
-pub struct Theme {
-    pub materials: Materials,
+pub struct Surface {
+    pub fill: Fill,
+    pub text: Color,
+    /// For what matters less.
+    pub dim: Color,
+    /// Marks what is chosen.
     pub accent: Color,
-    /// A piece of land, without the turf on it.
-    pub panel: Fill,
-    /// What lies over the world while playing, and hides less of it.
-    pub sign: Fill,
-    pub shadow: Fill,
-    pub turf: Fill,
-    /// Something to press: a board seen from the front, and what one sees of its lower side.
-    pub raised: Fill,
-    pub(crate) raised_side: Fill,
-    /// The same while the mouse is over it.
-    pub(crate) raised_hover: Color,
-    /// What a slider moves in, and the like.
-    pub sunk: Fill,
-    /// What is chosen or switched on.
-    pub chosen: Fill,
-    /// Bright rock.
-    pub stone: Color,
-    /// What one moves: the handles of sliders and switches.
-    pub(crate) handle: Fill,
+    /// Between rows.
+    pub line: Color,
+    /// Behind a row that the mouse is over.
+    pub hover: Color,
 }
 
-impl Theme {
-    const EARTH: [f32; 3] = [0.54, 0.41, 0.29];
+const EMPTY: Fill = Fill {
+    color: [0.0; 4],
+    radius: 0.0,
+    border: [0.0; 4],
+    border_width: 0.0,
+    pattern: Pattern::Plain,
+};
 
-    pub fn new(materials: Materials) -> Self {
-        let Materials {
-            turf,
-            soil,
-            rock,
-            wood,
-            accent,
-        } = materials;
-        // Dark sand would look like moss. Some earth keeps it warm.
-        let usual = Self::EARTH;
-        let soil = std::array::from_fn(|i| (soil[i] + usual[i]) * 0.5);
-        let accent = lit(accent, brightness(accent).max(0.62), 1.0);
-        let shape = Fill {
-            radius: 3.0,
-            border: OUTLINE,
-            border_width: BLOCK,
-            ..Fill::default()
-        };
-        let sunk = Fill {
-            color: lit(soil, 0.075, 1.2),
-            bevel: -0.18,
-            pattern: Pattern::Voxels,
-            grain: 0.10,
-            ..shape
-        };
-        let raised = Fill {
-            color: lit(wood, 0.33, 0.9),
-            bevel: 0.16,
-            pattern: Pattern::Wood,
-            grain: 0.20,
-            ..shape
-        };
-        let [r, g, b, _] = lit(soil, 0.165, 1.25);
-        Self {
-            materials,
-            accent,
-            panel: Fill {
-                color: [r, g, b, 1.0],
-                under: lit(rock, 0.145, 1.0),
-                bevel: 0.10,
-                pattern: Pattern::Voxels,
-                grain: 0.13,
-                ..shape
-            },
-            sign: Fill {
-                color: [r * 0.8, g * 0.8, b * 0.8, 0.86],
-                bevel: 0.10,
-                pattern: Pattern::Voxels,
-                grain: 0.13,
-                ..shape
-            },
-            shadow: Fill {
-                color: [0.0, 0.0, 0.0, 0.30],
-                radius: 3.0,
-                ..Fill::default()
-            },
-            turf: Fill {
-                color: [turf[0], turf[1], turf[2], 1.0],
-                bevel: 0.18,
-                pattern: Pattern::Turf,
-                // As much as the voxels of the world differ.
-                grain: 0.36,
-                ..Fill::default()
-            },
-            raised,
-            raised_side: Fill {
-                color: lit(wood, 0.17, 0.9),
-                bevel: 0.0,
-                ..raised
-            },
-            raised_hover: lit(wood, 0.44, 0.95),
-            sunk,
-            stone: lit(rock, 0.74, 0.8),
-            chosen: Fill {
-                color: accent,
-                bevel: 0.35,
-                pattern: Pattern::Voxels,
-                grain: 0.12,
-                ..shape
-            },
-            handle: Fill {
-                color: lit(rock, 0.80, 0.5),
-                bevel: 0.35,
-                pattern: Pattern::Voxels,
-                grain: 0.10,
-                ..shape
-            },
+/// Dark glass that one can see the world through.
+pub const GLASS: Surface = Surface {
+    fill: Fill {
+        color: faded(INK, 0.76),
+        ..EMPTY
+    },
+    text: BONE,
+    dim: rgb(0xB8B5AC),
+    accent: BRASS,
+    line: faded(BONE, 0.14),
+    hover: faded(BONE, 0.08),
+};
+
+/// The colors of something that can be pressed.
+#[derive(Clone, Copy, Debug)]
+pub struct Paint {
+    pub face: Color,
+    pub hover: Color,
+    pub border: Color,
+    pub text: Color,
+}
+
+/// How menus look.
+#[derive(Clone, Copy, Debug)]
+pub struct Look {
+    pub card: Surface,
+    /// A button that is not special, the one that most people want, and one that takes something
+    /// away for good.
+    pub button: Paint,
+    pub primary: Paint,
+    pub danger: Paint,
+    /// What values move in, and where text can be typed.
+    pub groove: Fill,
+    /// How far a value goes, or that something is on.
+    pub value: Color,
+    /// What one moves, and the option that is chosen.
+    pub handle: Color,
+    pub option: Color,
+    /// A list that lies over everything else, and the entry that the mouse is at.
+    pub list: [Color; 2],
+}
+
+pub const NIGHT: Look = Look {
+    card: Surface {
+        fill: Fill {
+            color: COAL,
+            border: faded(BONE, 0.09),
+            border_width: PX,
+            ..EMPTY
+        },
+        text: BONE,
+        dim: rgb(0x98958D),
+        accent: BRASS,
+        line: faded(BONE, 0.08),
+        hover: faded(BONE, 0.05),
+    },
+    button: Paint {
+        face: STONE,
+        hover: rgb(0x3A3C42),
+        border: faded(BONE, 0.07),
+        text: BONE,
+    },
+    primary: Paint {
+        face: rgb(0xCFCABD),
+        hover: BONE,
+        border: [0.0; 4],
+        text: COAL,
+    },
+    danger: Paint {
+        face: rgb(0x4A2A24),
+        hover: rgb(0x6B372C),
+        border: faded(BONE, 0.07),
+        text: rgb(0xEBCFC6),
+    },
+    groove: Fill {
+        color: rgb(0x0E0F11),
+        border: faded(BONE, 0.09),
+        border_width: PX,
+        ..EMPTY
+    },
+    value: rgb(0x9D9A91),
+    handle: BONE,
+    option: rgb(0x34363C),
+    list: [rgb(0x202125), rgb(0x34363C)],
+};
+
+pub const DAY: Look = Look {
+    card: Surface {
+        fill: Fill {
+            color: rgb(0xCCC8BE),
+            border: faded(COAL, 0.35),
+            border_width: PX,
+            ..EMPTY
+        },
+        text: COAL,
+        dim: rgb(0x55534D),
+        accent: rgb(0x6E5018),
+        line: faded(COAL, 0.13),
+        hover: faded(BONE, 0.45),
+    },
+    button: Paint {
+        face: rgb(0xDEDAD1),
+        hover: rgb(0xECE9E1),
+        border: faded(COAL, 0.22),
+        text: COAL,
+    },
+    primary: Paint {
+        face: STONE,
+        hover: rgb(0x43464D),
+        border: [0.0; 4],
+        text: BONE,
+    },
+    danger: Paint {
+        face: rgb(0xC9A79B),
+        hover: rgb(0xD6B4A8),
+        border: faded(COAL, 0.22),
+        text: rgb(0x4A1A10),
+    },
+    groove: Fill {
+        color: rgb(0xB5B1A6),
+        border: faded(COAL, 0.22),
+        border_width: PX,
+        ..EMPTY
+    },
+    value: rgb(0x5F5D57),
+    handle: COAL,
+    option: rgb(0xE4E1D9),
+    list: [rgb(0xDEDAD1), rgb(0xCCC8BE)],
+};
+
+impl Paint {
+    /// `glow` is how much the mouse is over it, and `press` how far it is pushed down, both from 0
+    /// to 1.
+    pub fn fill(&self, glow: f32, press: f32) -> Fill {
+        Fill {
+            color: mix(self.face, self.hover, glow * (1.0 - press)),
+            border: self.border,
+            border_width: PX,
+            ..EMPTY
         }
     }
 }
@@ -232,30 +242,24 @@ mod tests {
     }
 
     #[test]
-    fn text_can_be_read_on_whatever_the_world_is_made_of() {
-        let colors = [
-            [0.0; 3],
-            [1.0; 3],
-            [0.9, 0.1, 0.1],
-            [0.1, 0.9, 0.1],
-            [0.1, 0.1, 0.9],
-            [0.49, 0.36, 0.25],
-        ];
-        for color in colors {
-            let theme = Theme::new(Materials {
-                turf: color,
-                soil: color,
-                rock: color,
-                wood: color,
-                accent: color,
-            });
-            let ground = [theme.panel.color, theme.panel.under, theme.sunk.color];
-            for ground in ground {
-                assert!(contrast(TEXT, ground) > 9.0, "{color:?}");
-                assert!(contrast(TEXT_DIM, ground) > 4.5, "{color:?}");
-                assert!(contrast(theme.accent, ground) > 4.5, "{color:?}");
+    fn text_can_be_read_on_every_surface() {
+        // Glass is hardest to read on when there is snow behind it.
+        let over_snow = |c: Color| mix(rgb(0xFFFFFF), [c[0], c[1], c[2], 1.0], c[3]);
+        for surface in [DAY.card, NIGHT.card, GLASS] {
+            let ground = over_snow(surface.fill.color);
+            assert!(contrast(surface.text, ground) > 6.0, "{surface:?}");
+            assert!(contrast(surface.accent, ground) > 4.0, "{surface:?}");
+            assert!(contrast(surface.dim, ground) > 4.0, "{surface:?}");
+        }
+        for look in [DAY, NIGHT] {
+            for paint in [look.button, look.primary, look.danger] {
+                for face in [paint.face, paint.hover] {
+                    assert!(contrast(paint.text, face) > 5.0, "{paint:?}");
+                }
             }
-            assert!(contrast(TEXT, theme.raised.color) > 4.5, "{color:?}");
+            for color in [look.option, look.list[0], look.list[1], look.groove.color] {
+                assert!(contrast(look.card.text, color) > 6.0, "{color:?}");
+            }
         }
     }
 }

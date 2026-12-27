@@ -248,7 +248,9 @@ settings! {
     /// Whether the map hides land that the player has not seen, or shows everything.
     map_mode = 0.0, "Karte", 0.0..1.0 / 1.0, None, &["Survival", "Creative"];
     /// Size of the menu and the statistics.
-    ui_scale = 1.0, "Menügröße", 0.8..2.0 / 0.1, Percent;
+    /// In thirds, as a pixel of the interface covers three on most screens. Others would be blurred.
+    ui_scale = 1.0, "Menügröße", 0.6667..2.0 / 0.3333, Percent;
+    ui_dark = 1.0, "Dunkle Menüs", 0.0..1.0 / 1.0, None, SWITCH;
 }
 
 impl<T> Setting<T> {

@@ -3,7 +3,7 @@
 
 use crate::effects::{self, Act};
 use crate::input::{BACKSPACE, Input, key};
-use crate::menu::{bent_control, control, find};
+use crate::menu::{bent_control, control, find, small_buttons};
 use crate::window::POINTS_PER_LINE;
 use brick_core::math::vec3;
 use brick_core::mood::{from_screen, to_screen};
@@ -11,16 +11,17 @@ use brick_core::trace::{self, Lane};
 use brick_core::{Config, config::Setting, config::Unit};
 use brick_particles::{Color, Curve, Effect, Layer, NUMBERS, Numbers};
 use brick_render::{Camera, Renderer, SourceId};
-use brick_ui::{Fill, Rect, Slider, Ui, faded, theme};
+use brick_ui::theme::PX;
+use brick_ui::{
+    Button, Card, Choice, Curve as Bars, Dropdown, Fact, Field, Group, Heading, Item, Rect, Scroll,
+    Slider, Swatch, Text, Toggle, Ui, View, faded, theme,
+};
 use brick_world::{Material, Scale, Voxel, materials};
 use std::time::{Duration, Instant};
 
 /// Widths of the panels on the left and on the right, and how far they are from the window's edges.
-const WIDTHS: (f32, f32) = (262.0, 372.0);
-const MARGIN: f32 = 14.0;
-const TURF_ROOM: f32 = 16.0;
-/// Above what always stays at the bottom of a panel.
-const FOOT_GAP: f32 = 6.0;
+const WIDTHS: (f32, f32) = (204.0 * PX, 272.0 * PX);
+const MARGIN: f32 = theme::MARGIN;
 /// How far one can go back.
 const MOST_UNDO: usize = 100;
 /// Seconds after which everything starts again that happens at once.
@@ -479,15 +480,14 @@ impl Editor {
         config: &mut Config,
         world: &[Material],
         renderer: &Renderer,
-        (width, height): (f32, f32),
     ) -> Option<Request> {
         self.keep_in_range();
-        let high = height - 2.0 * MARGIN - TURF_ROOM;
-        let top = MARGIN + TURF_ROOM;
+        let [width, height] = ui.size();
+        let high = height - 2.0 * MARGIN;
         let right = WIDTHS.1.min(width - WIDTHS.0 - 3.0 * MARGIN).max(240.0);
         self.panels = [
-            Rect::new(MARGIN, top, WIDTHS.0, high),
-            Rect::new(width - right - MARGIN, top, right, high),
+            Rect::new(MARGIN, MARGIN, WIDTHS.0, high),
+            Rect::new(width - right - MARGIN, MARGIN, right, high),
         ];
         let old = self.effect().clone();
         let which = self.chosen;
@@ -555,74 +555,71 @@ impl Editor {
         } else {
             renderer.particle_count()
         };
-        // Both parts of the panel change this.
-        let this = std::cell::RefCell::new(&mut *self);
-        ui.panel_with_foot(
-            "Partikel",
-            "Esc: zurück",
-            area,
-            |ui| {
-                let this = &mut **this.borrow_mut();
-                ui.heading("Effekte");
-                this.list_effects(ui, world);
-                ui.heading("Ebenen");
-                this.list_layers(ui, world);
-                ui.heading("Vorschau");
-                ui.choice("Quelle", ACTS, &mut this.act, 0);
-                let slider = Slider {
-                    label: "Zeitlupe",
-                    text: &format!("{:.0} %", this.pace * 100.0),
-                    range: (0.05, 1.0),
-                    step: 0.05,
-                    default: 1.0,
-                    bend: 1.0,
-                };
-                ui.slider(&slider, &mut this.pace);
-                ui.switch("Immer wieder", &mut this.repeats, true);
-                for key in ["time", "wind"] {
-                    if let Some(setting) = find(key) {
-                        control(ui, setting, config, setting.get(&Config::default()));
-                    }
+        let card = Card::new("Partikel").hint("Esc: zurück");
+        card.at(area).show(ui, |ui| {
+            Scroll::new().show(ui, |ui| {
+                self.list_effects(ui, world);
+                self.list_layers(ui, world);
+                self.show_preview(ui, config);
+            });
+            View::grid(2).show(ui, |ui| {
+                if Button::new("Neu starten").show(ui) {
+                    (self.starts, self.is_paused) = (true, false);
                 }
-            },
-            102.0,
-            |ui| {
-                let this = &mut **this.borrow_mut();
-                ui.space(FOOT_GAP);
-                let pause = if this.is_paused { "Weiter" } else { "Pause" };
-                match ui.buttons(&["Neu starten", pause]) {
-                    Some(0) => (this.starts, this.is_paused) = (true, false),
-                    Some(_) => this.is_paused ^= true,
-                    None => {}
+                let pause = if self.is_paused { "Weiter" } else { "Pause" };
+                self.is_paused ^= Button::new(pause).show(ui);
+            });
+            let kind = if is_air {
+                "ohne Speicher"
+            } else {
+                "im Speicher"
+            };
+            Fact::new(&format!("{} Partikel", thousands(count)), kind).show(ui);
+            let ms = gpu_ms().map_or("–".into(), |ms| format!("{ms:.2} ms").replace('.', ","));
+            Fact::new("GPU, ohne Anzeigen", ms).show(ui);
+        });
+    }
+
+    fn show_preview(&mut self, ui: &mut Ui, config: &mut Config) {
+        Group::new("Vorschau").show(ui, |ui| {
+            Dropdown::new("Quelle", ACTS, &mut self.act).show(ui);
+            let text = format!("{:.0} %", self.pace * 100.0);
+            Slider::new("Zeitlupe", &mut self.pace, (0.05, 1.0))
+                .text(&text)
+                .step(0.05)
+                .usual(1.0)
+                .show(ui);
+            Toggle::new("Immer wieder", &mut self.repeats)
+                .usual(true)
+                .show(ui);
+            for key in ["time", "wind"] {
+                if let Some(setting) = find(key) {
+                    control(ui, setting, config, setting.get(&Config::default()));
                 }
-                let kind = if is_air {
-                    "ohne Speicher"
-                } else {
-                    "im Speicher"
-                };
-                ui.line(&format!("{} Partikel", thousands(count)), kind);
-                let ms =
-                    gpu_ms().map_or("–".into(), |ms| format!("{ms:.2} ms").replace('.', ","));
-                ui.line("GPU, ohne Anzeigen", &ms);
-            },
-        );
+            }
+        });
     }
 
     fn list_effects(&mut self, ui: &mut Ui, world: &[Material]) {
         let mut wanted = None;
-        for (i, draft) in self.drafts.iter().enumerate() {
-            let detail = if draft.is_changed() { "geändert" } else { "" };
-            let (picture, clicked) = ui.item(&draft.effect.name, detail, i == self.chosen);
-            dot(ui, picture, draft.effect.layers.first(), world, 1.0);
-            if clicked {
-                wanted = Some(i);
+        Group::new("Effekte").show(ui, |ui| {
+            for (i, draft) in self.drafts.iter().enumerate() {
+                let detail = if draft.is_changed() { "geändert" } else { "" };
+                let item = Item::new(&draft.effect.name)
+                    .detail(detail)
+                    .color(color_in_list(draft.effect.layers.first(), world))
+                    .chosen(i == self.chosen);
+                if item.show(ui) {
+                    wanted = Some(i);
+                }
             }
-        }
+        });
         if let Some(i) = wanted {
             self.finish_name();
             self.go_to(i);
         }
-        if let Some(button) = ui.buttons(&["Neu", "Kopieren"]) {
+        let button = small_buttons(ui, 2, ["Neu", "Kopieren"]);
+        if let Some(button) = button {
             let names: Vec<_> = self.drafts.iter().map(|d| d.effect.name.clone()).collect();
             let mut effect = if button == 0 {
                 starter()
@@ -639,25 +636,24 @@ impl Editor {
     fn list_layers(&mut self, ui: &mut Ui, world: &[Material]) {
         let old = self.effect().clone();
         let mut wanted = None;
-        for (i, layer) in self.effect().layers.iter().enumerate() {
-            let is_hidden = self.hidden.get(i).is_some_and(|hidden| *hidden);
-            let detail = match layer.then {
-                _ if is_hidden => "versteckt".to_string(),
-                Some(then) => format!("dann {}", self.effect().layers[then].name),
-                None => String::new(),
-            };
-            let (picture, clicked) = ui.item(&layer.name, &detail, i == self.layer);
-            dot(
-                ui,
-                picture,
-                Some(layer),
-                world,
-                if is_hidden { 0.3 } else { 1.0 },
-            );
-            if clicked {
-                wanted = Some(i);
+        Group::new("Ebenen").show(ui, |ui| {
+            for (i, layer) in self.effect().layers.iter().enumerate() {
+                let is_hidden = self.hidden.get(i).is_some_and(|hidden| *hidden);
+                let detail = match layer.then {
+                    _ if is_hidden => "versteckt".to_string(),
+                    Some(then) => format!("dann {}", self.effect().layers[then].name),
+                    None => String::new(),
+                };
+                let color = color_in_list(Some(layer), world);
+                let item = Item::new(&layer.name)
+                    .detail(detail)
+                    .color(faded(color, if is_hidden { 0.3 } else { 1.0 }))
+                    .chosen(i == self.layer);
+                if item.show(ui) {
+                    wanted = Some(i);
+                }
             }
-        }
+        });
         if let Some(i) = wanted {
             self.finish_name();
             self.typing = None;
@@ -667,7 +663,8 @@ impl Editor {
         }
         let chosen = self.layer;
         let layers = &mut self.drafts[self.chosen].effect.layers;
-        match ui.buttons(&["Neu", "Kopieren", "Löschen"]) {
+        let buttons = ["Neu", "Kopieren", "Löschen"];
+        match small_buttons(ui, buttons.len(), buttons) {
             Some(button @ (0 | 1)) => {
                 let names: Vec<_> = layers.iter().map(|layer| layer.name.clone()).collect();
                 let mut layer = if button == 0 {
@@ -695,12 +692,15 @@ impl Editor {
         }
         self.keep_in_range();
         let mut is_visible = !self.hidden[self.layer];
-        ui.switch("Sichtbar", &mut is_visible, true);
-        self.is_new |= is_visible == self.hidden[self.layer];
-        self.hidden[self.layer] = !is_visible;
         let was_alone = self.is_alone;
-        ui.switch("Nur diese Ebene", &mut self.is_alone, false);
-        self.is_new |= was_alone != self.is_alone;
+        Group::new("").show(ui, |ui| {
+            Toggle::new("Sichtbar", &mut is_visible)
+                .usual(true)
+                .show(ui);
+            Toggle::new("Nur diese Ebene", &mut self.is_alone).show(ui);
+        });
+        self.is_new |= is_visible == self.hidden[self.layer] || was_alone != self.is_alone;
+        self.hidden[self.layer] = !is_visible;
     }
 
     /// Everything about the chosen layer.
@@ -716,55 +716,50 @@ impl Editor {
         } else {
             String::new()
         };
-        let [can_undo, can_redo] = [&draft.before, &draft.undone].map(|list| !list.is_empty());
-        let this = std::cell::RefCell::new(&mut *self);
-        ui.panel_with_foot(
-            &title,
-            &hint,
-            area,
-            |ui| this.borrow_mut().change_layer(ui, world),
-            78.0,
-            |ui| {
-                let this = &mut **this.borrow_mut();
-                ui.space(FOOT_GAP);
-                match ui.buttons(&["Speichern", "Würfeln"]) {
-                    Some(0) => {
-                        this.step_back();
-                        request = Some(Request::Save);
-                    }
-                    Some(_) => this.roll_dice(),
-                    None => {}
+        Card::new(title).hint(hint).at(area).show(ui, |ui| {
+            Scroll::new().show(ui, |ui| self.change_layer(ui, world));
+            View::grid(2).show(ui, |ui| {
+                if Button::new("Speichern").primary().show(ui) {
+                    self.step_back();
+                    request = Some(Request::Save);
+                }
+                if Button::new("Würfeln").show(ui) {
+                    self.roll_dice();
                 }
                 let count = |list: &[Effect], word: &str| match list.len() {
                     0 => word.to_string(),
                     count => format!("{word} ({count})"),
                 };
-                let draft = &this.drafts[this.chosen];
+                let draft = &self.drafts[self.chosen];
                 let labels = [count(&draft.before, "Zurück"), count(&draft.undone, "Vor")];
-                match ui.buttons(&labels.each_ref().map(String::as_str)) {
-                    Some(0) if can_undo => this.undo(false),
-                    Some(1) if can_redo => this.undo(true),
-                    _ => {}
+                let is_empty = [draft.before.is_empty(), draft.undone.is_empty()];
+                for ((label, is_empty), forward) in
+                    labels.into_iter().zip(is_empty).zip([false, true])
+                {
+                    if Button::new(label).disabled(is_empty).show(ui) {
+                        self.undo(forward);
+                    }
                 }
-            },
-        );
+            });
+        });
         request
     }
 
     fn change_layer(&mut self, ui: &mut Ui, world: &[Material]) {
         let is_new = self.drafts[self.chosen].saved.is_none();
         if is_new {
-            ui.heading("Name des Effekts");
+            Heading::new("Name des Effekts").show(ui);
             let is_typing = self.typing == Some(Typing::Effect);
-            if ui.field(&self.effect().name.clone(), is_typing) {
+            let name = self.effect().name.clone();
+            if Field::new(&name).editing(is_typing).show(ui) {
                 self.step_back();
                 self.typing = Some(Typing::Effect);
             }
         }
-        ui.heading("Ebene");
+        Heading::new("Name der Ebene").show(ui);
         let is_typing = self.typing == Some(Typing::Layer);
         let name = self.effect().layers[self.layer].name.clone();
-        if ui.field(&name, is_typing) {
+        if Field::new(&name).editing(is_typing).show(ui) {
             self.step_back();
             self.typing = Some(Typing::Layer);
         }
@@ -780,50 +775,48 @@ impl Editor {
         let layer = &mut self.drafts[self.chosen].effect.layers[chosen];
         let is_air = layer.is_air();
         let usual = Numbers::default();
-        let mut last = "";
         let fits = |about: For| match about {
             For::Air => is_air,
             For::Source => !is_air,
             For::Both => true,
         };
-        for (title, _, keys) in BLOCKS.iter().filter(|(_, about, _)| fits(*about)) {
-            if *title != last {
-                ui.heading(title);
-                last = title;
-            }
-            for number in keys.iter().filter_map(|key| number(key)) {
-                bent_control(
-                    ui,
-                    number,
-                    &mut layer.numbers,
-                    number.get(&usual),
-                    bend(number),
-                );
-            }
-            if *title == "Leben" && !below.is_empty() {
-                let mut names = vec!["Nichts"];
-                names.extend(below.iter().map(|(_, name)| name.as_str()));
-                let now = below.iter().position(|(i, _)| layer.then == Some(*i));
-                let mut choice = now.map_or(0, |i| i + 1);
-                ui.choice("Wird zu", &names, &mut choice, 0);
-                layer.then = choice.checked_sub(1).map(|i| below[i].0);
-            }
+        let blocks: Vec<_> = BLOCKS.iter().filter(|(_, about, _)| fits(*about)).collect();
+        for blocks in blocks.chunk_by(|a, b| a.0 == b.0) {
+            let title = blocks[0].0;
+            Group::new(title).show(ui, |ui| {
+                let keys = blocks.iter().flat_map(|(_, _, keys)| *keys);
+                for number in keys.filter_map(|key| number(key)) {
+                    let usual = number.get(&usual);
+                    bent_control(ui, number, &mut layer.numbers, usual, bend(number));
+                }
+                if title == "Leben" && !below.is_empty() {
+                    let mut names = vec!["Nichts"];
+                    names.extend(below.iter().map(|(_, name)| name.as_str()));
+                    let now = below.iter().position(|(i, _)| layer.then == Some(*i));
+                    let mut choice = now.map_or(0, |i| i + 1);
+                    Dropdown::new("Wird zu", &names, &mut choice).show(ui);
+                    layer.then = choice.checked_sub(1).map(|i| below[i].0);
+                }
+            });
         }
         let is_known = |key: &str| BLOCKS.iter().any(|(_, _, keys)| keys.contains(&key));
         let rest: Vec<_> = NUMBERS.iter().filter(|n| !is_known(n.key)).collect();
         if !rest.is_empty() {
-            ui.heading("Weiteres");
-            for number in rest {
-                control(ui, number, &mut layer.numbers, number.get(&usual));
+            Group::new("Weiteres").show(ui, |ui| {
+                for number in rest {
+                    control(ui, number, &mut layer.numbers, number.get(&usual));
+                }
+            });
+        }
+        Group::new("Im Lauf des Lebens").show(ui, |ui| {
+            Bars::new("Größe", &mut layer.size.0, 1.5)
+                .usual(1.0)
+                .show(ui);
+            if layer.fades && layer.numbers.glow > 0.0 {
+                Bars::new("Leuchten", &mut layer.shine.0, 1.0).show(ui);
             }
-        }
-        ui.heading("Im Lauf des Lebens");
-        ui.bars("Größe", &mut layer.size.0, 1.5, 1.0);
-        if layer.fades && layer.numbers.glow > 0.0 {
-            ui.bars("Leuchten", &mut layer.shine.0, 1.0, 1.0);
-        }
+        });
         change_colors(ui, layer, color, world);
-        ui.space(12.0);
     }
 
     /// Changes all numbers of the layer a little, for ideas.
@@ -850,7 +843,7 @@ fn change_colors(
     chosen: &mut Option<(usize, [f32; 3])>,
     world: &[Material],
 ) {
-    ui.heading("Farbe");
+    Heading::new("Farbe").show(ui);
     // Without a source, the leaves above can have a color, too.
     let has_source = !layer.is_air() || layer.numbers.within == 2.0;
     let ways: &[&str] = match (has_source, layer.is_air()) {
@@ -864,7 +857,7 @@ fn change_colors(
         usize::from(layer.fades)
     };
     let mut way = before.min(ways.len() - 1);
-    ui.options(ways, &mut way);
+    Choice::new("", ways, &mut way).show(ui);
     if way != before {
         layer.fades = way == 1;
         if way == 2 {
@@ -886,10 +879,10 @@ fn change_colors(
     };
     let shown: Vec<_> = layer.colors.iter().map(|c| opaque(screen(c))).collect();
     let marked = chosen.map(|(i, _)| i);
-    if let Some(i) = ui.swatches(&shown, MOST_COLORS, marked) {
+    if let Some(i) = swatches(ui, MOST_COLORS, &shown, marked) {
         *chosen = (marked != Some(i)).then(|| (i, hue_of(screen(&layer.colors[i]))));
     }
-    match ui.buttons(&["Mehr", "Weniger"]) {
+    match small_buttons(ui, 2, ["Mehr", "Weniger"]) {
         Some(0) if layer.colors.len() < MOST_COLORS => {
             // Next to the chosen one, as something in between is easier to change than to find.
             let at = marked.unwrap_or(layer.colors.len() - 1);
@@ -905,33 +898,30 @@ fn change_colors(
         _ => {}
     }
     let Some((i, hue)) = chosen else {
-        ui.line("Farbe anklicken, um sie zu ändern", "");
+        Text::new("Farbe anklicken, um sie zu ändern")
+            .dim()
+            .show(ui);
         return;
     };
     let old = *hue;
-    for (part, label) in ["Farbton", "Sättigung", "Helligkeit"]
-        .into_iter()
-        .enumerate()
-    {
-        let text = if part == 0 {
-            format!("{:.0}°", hue[0] * 360.0)
-        } else {
-            format!("{:.0} %", hue[part] * 100.0)
-        };
-        let slider = Slider {
-            label,
-            text: &text,
-            range: (0.0, 1.0),
-            step: 0.01,
-            default: old[part],
-            bend: 1.0,
-        };
-        ui.slider(&slider, &mut hue[part]);
-    }
+    Group::new("").show(ui, |ui| {
+        let names = ["Farbton", "Sättigung", "Helligkeit"];
+        for (part, name) in names.into_iter().enumerate() {
+            let text = if part == 0 {
+                format!("{:.0}°", hue[0] * 360.0)
+            } else {
+                format!("{:.0} %", hue[part] * 100.0)
+            };
+            Slider::new(name, &mut hue[part], (0.0, 1.0))
+                .text(&text)
+                .usual(old[part])
+                .show(ui);
+        }
+    });
     if *hue != old {
         layer.colors[*i] = Color::Own(from_screen(color_of(*hue)));
     }
-    ui.line("Oder ein Material", "");
+    Text::new("Oder ein Material").dim().show(ui);
     let pure: Vec<Voxel> = (1..materials::NAMES.len() as Voxel).collect();
     let colors: Vec<_> = pure
         .iter()
@@ -940,7 +930,7 @@ fn change_colors(
     let current = pure
         .iter()
         .position(|voxel| layer.colors[*i] == Color::Material(*voxel));
-    if let Some(picked) = ui.swatches(&colors, 13, current) {
+    if let Some(picked) = swatches(ui, 13, &colors, current) {
         layer.colors[*i] = Color::Material(pure[picked]);
         *hue = hue_of(screen(&layer.colors[*i]));
     }
@@ -950,19 +940,33 @@ fn opaque([r, g, b]: [f32; 3]) -> brick_ui::Color {
     [r, g, b, 1.0]
 }
 
-/// The color of a layer, in the place for a picture.
-fn dot(ui: &mut Ui, area: Rect, layer: Option<&Layer>, world: &[Material], opacity: f32) {
+/// Colors to choose from, so many of them next to each other. Returns the one that was clicked.
+fn swatches(
+    ui: &mut Ui,
+    across: usize,
+    colors: &[brick_ui::Color],
+    chosen: Option<usize>,
+) -> Option<usize> {
+    let mut clicked = None;
+    View::grid(across).gap(2.0 * PX).show(ui, |ui| {
+        for (i, color) in colors.iter().enumerate() {
+            if Swatch::new(*color).chosen(chosen == Some(i)).show(ui) {
+                clicked = Some(i);
+            }
+        }
+    });
+    clicked
+}
+
+/// The color that stands for a layer in a list.
+fn color_in_list(layer: Option<&Layer>, world: &[Material]) -> brick_ui::Color {
     let middle = layer.and_then(|layer| layer.colors.get(layer.colors.len() / 3));
     let color = match middle {
         Some(Color::Material(voxel)) => world[usize::from(*voxel)].albedo,
         Some(Color::Own(color)) => *color,
         None => world[usize::from(materials::STONE)].albedo,
     };
-    let fill = Fill {
-        color: faded(opaque(to_screen(color)), opacity),
-        ..ui.theme.chosen
-    };
-    ui.painter.rect(area.inset(theme::BLOCK), fill);
+    opaque(to_screen(color))
 }
 
 /// Most effects need small numbers, and few of them very large ones. See [`Slider::bend`].
@@ -1099,7 +1103,7 @@ mod tests {
     use brick_sys::AutoreleasePool;
     use brick_world::{DEFAULT_MATERIALS, parse_materials};
 
-    const SIZE: (f32, f32) = (1200.0, 2400.0);
+    const SIZE: [f32; 2] = [1200.0, 2400.0];
     /// How far below the top of its panel the list of layers begins, with two effects above it.
     const LAYERS: f32 = 210.0;
 
@@ -1142,14 +1146,10 @@ mod tests {
                 pressed,
                 ..brick_ui::Input::default()
             };
-            self.ui.begin(input, 1.0, 0.02);
-            let request = self.editor.show(
-                &mut self.ui,
-                &mut self.config,
-                &self.world,
-                &self.renderer,
-                SIZE,
-            );
+            self.ui.begin(input, SIZE, 1.0, 0.02);
+            let request =
+                self.editor
+                    .show(&mut self.ui, &mut self.config, &self.world, &self.renderer);
             self.request = request.or(self.request);
             let view = (&self.config, Scale::default());
             self.editor.play(&mut self.renderer, view, 0.02);

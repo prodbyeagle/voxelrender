@@ -1,16 +1,16 @@
 //! The statistics in the corner: frame rate, GPU time, resolution and position.
 
 use brick_core::FrameStats;
-use brick_ui::{Align, Fill, Rect, Style, Ui, theme};
+use brick_ui::theme::PX;
+use brick_ui::{Anchor, Fact, Fill, Key, Rect, Size, Space, Text, Ui, View, theme};
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-pub const AREA: Rect = Rect::new(14.0, 14.0, 244.0, 128.0);
 const INTERVAL: Duration = Duration::from_millis(400);
-/// Frames in the graph, one point wide each, and the frame time at its top edge.
-const GRAPH_FRAMES: usize = 212;
+/// Frames in the graph, one pixel wide each, and the frame time at its top edge.
+const GRAPH_FRAMES: usize = 146;
 const GRAPH_MS: f32 = 25.0;
-const GRAPH_HEIGHT: f32 = 26.0;
+const GRAPH_HEIGHT: f32 = 18.0 * PX;
 /// Frames slower than this are marked: below 60 per second, motion is not smooth.
 const SLOW_MS: f32 = 1000.0 / 58.0;
 
@@ -64,64 +64,53 @@ impl Stats {
             self.due = now + INTERVAL;
         }
 
-        ui.backdrop(AREA);
-        let accent = ui.theme.accent;
-        let painter = &mut ui.painter;
-        let (left, right) = (
-            AREA.x + theme::PADDING,
-            AREA.x + AREA.width - theme::PADDING,
-        );
         let fps = match self.frame_ms {
             0.0 => "–".into(),
             ms => format!("{:.0}", (1000.0 / ms).min(9999.0)),
         };
-        let y = AREA.y + 27.0;
-        painter.text(&fps, [left, y], Style::Huge, Align::Left, theme::TEXT);
-        let after = left + painter.measure(&fps, Style::Huge) + 6.0;
-        painter.text(
-            "FPS",
-            [after, y + 5.0],
-            Style::Body,
-            Align::Left,
-            theme::TEXT_DIM,
-        );
-        for (i, (name, ms)) in [("Bild", self.frame_ms), ("GPU", self.gpu_ms)]
-            .iter()
-            .enumerate()
-        {
-            let y = AREA.y + 20.0 + 16.0 * i as f32;
-            let text = format!("{ms:.1} ms").replace('.', ",");
-            painter.text(&text, [right, y], Style::Small, Align::Right, theme::TEXT);
-            let dim = theme::TEXT_DIM;
-            painter.text(name, [right - 54.0, y], Style::Small, Align::Right, dim);
-        }
+        let panel = View::column()
+            .width(GRAPH_FRAMES as f32 * PX + 2.0 * theme::PADDING)
+            .pads(theme::PADDING, 7.0 * PX)
+            .gap(3.0 * PX)
+            .surface(theme::GLASS);
+        panel.anchor(Anchor::TopLeft, theme::MARGIN).show(ui, |ui| {
+            View::row().show(ui, |ui| {
+                Text::new(fps).size(Size::Large).show(ui);
+                Text::new("FPS").bold().dim().show(ui);
+                Space::fill(ui);
+                View::column().width(62.0 * PX).gap(0.0).show(ui, |ui| {
+                    for (name, ms) in [("Bild", self.frame_ms), ("GPU", self.gpu_ms)] {
+                        let text = format!("{ms:.1} ms").replace('.', ",");
+                        Fact::new(name, text).size(Size::Small).show(ui);
+                    }
+                });
+            });
+            self.show_graph(ui);
+            Space::show(2.0 * PX, ui);
+            for line in details {
+                Text::new(line).size(Size::Small).dim().show(ui);
+            }
+        });
+    }
 
-        let bottom = AREA.y + 50.0 + GRAPH_HEIGHT;
-        let start = right - self.recent.len() as f32;
+    fn show_graph(&self, ui: &mut Ui) {
+        let area = ui.reserve(GRAPH_HEIGHT);
+        let start = area.right() - self.recent.len() as f32 * PX;
         for (i, ms) in self.recent.iter().enumerate() {
-            let height = (ms / GRAPH_MS).min(1.0) * GRAPH_HEIGHT;
+            let height = ((ms / GRAPH_MS).min(1.0) * GRAPH_HEIGHT / PX).ceil() * PX;
             let color = if *ms > SLOW_MS {
-                theme::WARNING
+                theme::RUST
             } else {
-                accent
+                theme::GLASS.dim
             };
-            let bar = Rect::new(start + i as f32, bottom - height, 1.0, height);
-            let fill = Fill {
-                color,
-                ..Fill::default()
-            };
-            painter.rect(bar, fill);
-        }
-
-        for (i, line) in details.iter().enumerate() {
-            let at = [left, bottom + 15.0 + 15.0 * i as f32];
-            painter.text(line, at, Style::Small, Align::Left, theme::TEXT_DIM);
+            let bar = Rect::new(start + i as f32 * PX, area.bottom() - height, PX, height);
+            ui.painter.rect(bar, Fill::plain(color));
         }
     }
 }
 
 /// Shows the most important keys of the game. `opacity` goes from 0 to 1.
-pub fn show_hints(ui: &mut Ui, size: (f32, f32), opacity: f32) {
+pub fn show_hints(ui: &mut Ui, opacity: f32) {
     const HINTS: [(&str, &str); 7] = [
         ("Klick", "Umsehen"),
         ("WASD", "Laufen"),
@@ -131,33 +120,29 @@ pub fn show_hints(ui: &mut Ui, size: (f32, f32), opacity: f32) {
         ("F", "Vollbild"),
         ("H", "Anzeige"),
     ];
-    show_keys(ui, &HINTS, size, opacity);
+    show_keys(ui, &HINTS, opacity);
 }
-
-/// Between a key and what it does, and between that and the next key.
-const KEY_GAPS: (f32, f32) = (7.5, 18.0);
 
 /// How wide [`show_keys`] is.
 pub fn keys_width(ui: &Ui, keys: &[(&str, &str)]) -> f32 {
-    let widths = keys.iter().map(|(key, action)| {
-        let action = ui.painter.measure(action, Style::Body);
-        ui.key_width(key) + KEY_GAPS.0 + action + KEY_GAPS.1
-    });
-    widths.sum::<f32>() - KEY_GAPS.1 + 24.0
+    let widths = keys
+        .iter()
+        .map(|(key, action)| Key::new(key).action(action).width(ui) + theme::WIDE_GAP);
+    widths.sum::<f32>() - theme::WIDE_GAP + 2.0 * theme::GAP
 }
 
 /// Shows keys and what they do at the bottom of the window. `opacity` goes from 0 to 1.
-pub fn show_keys(ui: &mut Ui, keys: &[(&str, &str)], (width, height): (f32, f32), opacity: f32) {
-    let wide = keys_width(ui, keys);
-    let area = Rect::new((width - wide) * 0.5, height - 54.0, wide, 36.0);
-    ui.painter.rect(area, ui.theme.sign.faded(opacity));
-    let (mut x, y) = (area.x + 12.0, area.y + area.height * 0.5);
-    for (key, action) in keys {
-        x += ui.key(key, [x, y], opacity) + KEY_GAPS.0;
-        let [r, g, b, a] = theme::TEXT;
-        let color = [r, g, b, a * opacity];
-        ui.painter
-            .text(action, [x, y], Style::Body, Align::Left, color);
-        x += ui.painter.measure(action, Style::Body) + KEY_GAPS.1;
-    }
+pub fn show_keys(ui: &mut Ui, keys: &[(&str, &str)], opacity: f32) {
+    let bar = View::row()
+        .gap(theme::WIDE_GAP)
+        .pad(theme::GAP)
+        .surface(theme::GLASS)
+        .anchor(Anchor::Bottom, theme::MARGIN);
+    ui.faded(opacity, |ui| {
+        bar.show(ui, |ui| {
+            for (key, action) in keys {
+                Key::new(key).action(action).show(ui);
+            }
+        });
+    });
 }

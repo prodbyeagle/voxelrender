@@ -2,10 +2,11 @@
 //! waterfall in a browser's network tools. Below it, what each step of a frame costs on the GPU
 //! while that is measured, and the most recent work with its duration.
 
-use crate::{icons, menu};
+use crate::menu;
 use brick_core::Config;
 use brick_core::trace::{self, Lane, Span};
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, theme};
+use brick_ui::theme::PX;
+use brick_ui::{Align, Button, Color, Fact, Fill, Group, Heading, Rect, Size, Toggle, Ui, theme};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
@@ -14,27 +15,27 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 /// How much time the timeline shows, up to now.
 const WINDOW: Duration = Duration::from_millis(2000);
 /// Width of the lane names, and the height of a lane.
-const LABEL: f32 = 104.0;
-const LANE_HEIGHT: f32 = 22.0;
+const LABEL: f32 = 66.0 * PX;
+const LANE_HEIGHT: f32 = 14.0 * PX;
 /// Spans listed below the timeline, newest first.
 const LISTED: usize = 14;
 /// Bars shorter than this get no text.
 const LABELED: f32 = 56.0;
-const GPU: Color = [0.56, 0.80, 1.0, 1.0];
+const GPU: Color = theme::SLATE;
 /// Steps on the GPU take turns with these, so that neighbors differ.
 const STEP_COLORS: [Color; 4] = [
-    [0.56, 0.80, 1.0, 1.0],
-    [0.70, 0.62, 1.0, 1.0],
-    [0.48, 0.90, 0.78, 1.0],
-    [1.0, 0.70, 0.84, 1.0],
+    theme::SLATE,
+    theme::rgb(0x8E86A8),
+    theme::rgb(0x7FA098),
+    theme::rgb(0xAE8A92),
 ];
 /// Where the last export was written, shown until the next one.
 static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
 fn color(span: &Span) -> Color {
     match span.lane {
-        Lane::Main => [0.98, 0.47, 0.63, 1.0],
-        Lane::Generation => theme::WARNING,
+        Lane::Main => theme::RUST,
+        Lane::Generation => theme::BRASS,
         Lane::Gpu => GPU,
         Lane::GpuSteps => {
             let hash = span.name.bytes().fold(0usize, |h, b| {
@@ -114,7 +115,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     let earliest = now - WINDOW;
     let spans = trace::spans_since(earliest);
 
-    if ui.button(("Bericht als CSV speichern", icons::DISK)) {
+    if Button::new("Bericht als CSV speichern").show(ui) {
         let result = match export(now) {
             Ok(path) => format!("{}", path.display()),
             Err(error) => format!("Fehler: {error}"),
@@ -126,53 +127,45 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
         .unwrap_or_else(PoisonError::into_inner)
         .clone()
     {
-        ui.line("Zuletzt gespeichert", &last);
+        Fact::new("Zuletzt gespeichert", last).show(ui);
     }
-    let measures = trace::measures_gpu_steps();
-    let label = if measures {
-        "GPU-Schritte messen: an"
-    } else {
-        "GPU-Schritte messen: aus"
-    };
-    if ui.button((label, icons::CLOCK)) {
-        trace::measure_gpu_steps(!measures);
-    }
+    Group::new("").show(ui, |ui| {
+        let mut measures = trace::measures_gpu_steps();
+        Toggle::new("GPU-Schritte messen", &mut measures).show(ui);
+        if measures != trace::measures_gpu_steps() {
+            trace::measure_gpu_steps(measures);
+        }
+    });
 
-    ui.space(theme::GAP);
-    let area = ui.reserve(LANE_HEIGHT * Lane::ALL.len() as f32 + 6.0);
+    Heading::new("Letzte 2 s").show(ui);
+    let area = ui.reserve(LANE_HEIGHT * Lane::ALL.len() as f32 + 2.0 * PX);
     let bars = Rect::new(area.x + LABEL, area.y, area.width - LABEL, area.height);
+    ui.painter.rect(bars, ui.look.groove);
+    let bars = bars.inset(PX);
     let per_second = bars.width / WINDOW.as_secs_f32();
+    let dim = ui.surface().dim;
     for (row, lane) in Lane::ALL.into_iter().enumerate() {
-        let y = area.y + row as f32 * LANE_HEIGHT;
+        let y = bars.y + row as f32 * LANE_HEIGHT;
         let middle = y + LANE_HEIGHT * 0.5;
-        ui.painter.text(
-            lane.name(),
-            [area.x, middle],
-            Style::Small,
-            Align::Left,
-            theme::TEXT_DIM,
-        );
+        let at = [area.x, middle];
+        ui.painter
+            .text(lane.name(), at, Size::Small, Align::Left, dim);
         for span in spans.iter().filter(|s| s.lane == lane) {
             let at = |t: Instant| {
                 bars.x + t.saturating_duration_since(earliest).as_secs_f32() * per_second
             };
             let (left, right) = (at(span.start), at(span.end));
             let width = (right - left).max(1.5);
-            let fill = Fill {
-                color: color(span),
-                radius: 3.0,
-                ..Fill::default()
-            };
-            ui.painter
-                .rect(Rect::new(left, y + 3.0, width, LANE_HEIGHT - 6.0), fill);
+            let bar = Rect::new(left, y + 2.0 * PX, width, LANE_HEIGHT - 4.0 * PX);
+            ui.painter.rect(bar, Fill::plain(color(span)));
             if width >= LABELED {
                 let text = name_of(span);
                 ui.painter.text(
                     &text,
-                    [left + 4.0, middle],
-                    Style::Small,
+                    [left + 2.0 * PX, middle],
+                    Size::Small,
                     Align::Left,
-                    [0.07, 0.07, 0.09, 1.0],
+                    theme::INK,
                 );
             }
         }
@@ -183,40 +176,42 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
         .max_by_key(|s| s.end.duration_since(s.start))
         .map(|s| (name_of(s), s.end.duration_since(s.start)));
     match slowest {
-        Some((name, duration)) => ui.line(
-            &format!("Längster Vorgang, letzte 2 s: {name}"),
-            &ms(duration),
-        ),
-        None => ui.line("Letzte 2 s", "nichts gerechnet"),
+        Some((name, duration)) => {
+            Fact::new(&format!("Längster Vorgang: {name}"), ms(duration)).show(ui);
+        }
+        None => Fact::new("Längster Vorgang", "nichts gerechnet").show(ui),
     }
 
     if trace::measures_gpu_steps() {
         let costs = step_costs(&spans);
         let total: f64 = costs.iter().map(|(_, ms)| ms).sum();
-        ui.heading("GPU pro Bild, letzte 2 s");
-        for (name, cost) in &costs {
-            let share = cost / total.max(f64::EPSILON) * 100.0;
-            let value = format!("{cost:.2} ms  ·  {share:.0} %").replace('.', ",");
-            ui.line(name, &value);
-        }
-        ui.line("Alle Schritte", &format!("{total:.2} ms").replace('.', ","));
+        Group::new("GPU pro Bild, letzte 2 s").show(ui, |ui| {
+            for (name, cost) in &costs {
+                let share = cost / total.max(f64::EPSILON) * 100.0;
+                let value = format!("{cost:.2} ms  ·  {share:.0} %").replace('.', ",");
+                Fact::new(name, value).show(ui);
+            }
+            let total = format!("{total:.2} ms").replace('.', ",");
+            Fact::new("Alle Schritte", total).show(ui);
+        });
     }
     menu::show_sections(ui, config, menu::TIMELINE);
-    ui.line("Schatten, Bloom, Kantenglättung", "Seite Bild");
+    Fact::new("Schatten, Bloom, Kantenglättung", "Seite Bild").show(ui);
 
     let mut latest: Vec<&Span> = spans.iter().collect();
     latest.sort_by_key(|s| std::cmp::Reverse(s.end));
-    ui.heading("Letzte Vorgänge");
-    for span in latest.into_iter().take(LISTED) {
-        let ago = now.saturating_duration_since(span.end);
-        let left = format!("{}  ·  vor {}", name_of(span), ms(ago));
-        let right = format!(
-            "{}  {}",
-            span.lane.name(),
-            ms(span.end.duration_since(span.start))
-        );
-        ui.line(&left, &right);
-    }
+    Group::new("Letzte Vorgänge").show(ui, |ui| {
+        for span in latest.into_iter().take(LISTED) {
+            let ago = now.saturating_duration_since(span.end);
+            let left = format!("{}  ·  vor {}", name_of(span), ms(ago));
+            let right = format!(
+                "{}  {}",
+                span.lane.name(),
+                ms(span.end.duration_since(span.start))
+            );
+            Fact::new(&left, right).size(Size::Small).show(ui);
+        }
+    });
 }
 
 #[cfg(test)]

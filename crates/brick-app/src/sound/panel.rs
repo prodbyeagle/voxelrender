@@ -1,15 +1,17 @@
 //! Shows what can be heard and why, and plays sounds on request.
 
 use super::{Bus, Note, SHOWN, Sound, Sounds};
-use brick_ui::{Align, Fill, Rect, Style, Ui, faded, theme};
+use crate::menu::small_buttons;
+use brick_ui::theme::PX;
+use brick_ui::{Align, Dropdown, Fill, Group, Heading, Rect, Size, Toggle, Ui, faded, theme};
 
-const WIDTH: f32 = 300.0;
-const RADAR: f32 = 124.0;
+const WIDTH: f32 = 220.0 * PX;
+const RADAR: f32 = 84.0 * PX;
 /// Meters from the middle of the radar to its edge.
 const RADAR_REACH: f32 = 50.0;
-const LINE: f32 = 15.0;
+const LINE: f32 = 10.0 * PX;
 const MOST_LINES: usize = 11;
-const SOUNDS_PER_ROW: usize = 4;
+const SOUNDS_PER_ROW: usize = 3;
 
 /// The choices that are only there for trying things out.
 #[derive(Default)]
@@ -28,25 +30,26 @@ pub struct Debug {
 
 /// The part of the debug menu about sound.
 pub fn show_controls(ui: &mut Ui, debug: &mut Debug) {
-    ui.switch("Ton-Anzeige", &mut debug.visible, false);
-    ui.switch("Wie unter Wasser", &mut debug.water, false);
-    ui.switch("Wie in einer Höhle", &mut debug.cave, false);
-    let buses = ["Alle", "Welt", "Wasser", "Körper", "Menü"];
-    ui.choice("Solo", &buses, &mut debug.solo, 0);
-    for (name, muted) in buses[1..].iter().zip(&mut debug.muted) {
-        ui.switch(format!("Stumm: {name}").as_str(), muted, false);
-    }
-    ui.heading("Klänge abspielen");
-    for row in Sound::ALL.chunks(SOUNDS_PER_ROW) {
-        let labels: Vec<&str> = row.iter().map(|sound| sound.recipe().label).collect();
-        if let Some(i) = ui.button_row(&labels, SOUNDS_PER_ROW) {
-            debug.play = Some(row[i]);
+    Group::new("Ton testen").show(ui, |ui| {
+        Toggle::new("Ton-Anzeige", &mut debug.visible).show(ui);
+        Toggle::new("Wie unter Wasser", &mut debug.water).show(ui);
+        Toggle::new("Wie in einer Höhle", &mut debug.cave).show(ui);
+        let buses = ["Alle", "Welt", "Wasser", "Körper", "Menü"];
+        Dropdown::new("Solo", &buses, &mut debug.solo).show(ui);
+        for (name, muted) in buses[1..].iter().zip(&mut debug.muted) {
+            Toggle::new(&format!("Stumm: {name}"), muted).show(ui);
         }
+    });
+    Heading::new("Klänge abspielen").show(ui);
+    let labels = Sound::ALL.iter().map(|sound| sound.recipe().label);
+    if let Some(i) = small_buttons(ui, SOUNDS_PER_ROW, labels) {
+        debug.play = Some(Sound::ALL[i]);
     }
 }
 
-/// Draws the panel with its top left corner at some place.
-pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
+/// Draws the panel at the left edge of the window, with its upper edge at some height.
+pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, y: f32) {
+    let x = theme::MARGIN;
     if !sounds.debug.visible {
         return;
     }
@@ -67,14 +70,15 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
     notes.truncate(MOST_LINES);
 
     let height = 82.0 + RADAR + 12.0 + LINE * MOST_LINES as f32 + theme::PADDING;
-    ui.backdrop(Rect::new(x, y, WIDTH, height));
+    let area = Rect::new(x, y, WIDTH, height);
+    ui.painter.rect(area, theme::GLASS.fill);
     let (left, right) = (x + theme::PADDING, x + WIDTH - theme::PADDING);
     let mut top = y + 20.0;
     let mut line = |ui: &mut Ui, name: &str, value: &str| {
         let painter = &mut ui.painter;
-        let dim = theme::TEXT_DIM;
-        painter.text(name, [left, top], Style::Small, Align::Left, dim);
-        painter.text(value, [right, top], Style::Small, Align::Right, theme::TEXT);
+        let dim = theme::GLASS.dim;
+        painter.text(name, [left, top], Size::Small, Align::Left, dim);
+        painter.text(value, [right, top], Size::Small, Align::Right, theme::BONE);
         top += LINE;
     };
     let percent = |share: f32| format!("{:.0} %", share * 100.0);
@@ -97,17 +101,13 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
             width: track.width * peak.sqrt().min(1.0),
             ..track
         };
-        let bar = |color| Fill {
-            color,
-            ..Fill::default()
-        };
-        ui.painter.rect(track, bar(ui.theme.sunk.color));
+        ui.painter.rect(track, Fill::plain(theme::STONE));
         let color = if peak > 0.9 {
-            theme::WARNING
+            theme::RUST
         } else {
-            ui.theme.accent
+            theme::GLASS.dim
         };
-        ui.painter.rect(filled, bar(color));
+        ui.painter.rect(filled, Fill::plain(color));
         top += 9.0;
     }
     top += 4.0;
@@ -139,16 +139,10 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         ("Boden", ground.into()),
     ] {
         let painter = &mut ui.painter;
-        let dim = theme::TEXT_DIM;
-        painter.text(name, [name_x, row], Style::Small, Align::Left, dim);
-        painter.text(
-            &value,
-            [right, row],
-            Style::Small,
-            Align::Right,
-            theme::TEXT,
-        );
-        row += 17.0;
+        let dim = theme::GLASS.dim;
+        painter.text(name, [name_x, row], Size::Small, Align::Left, dim);
+        painter.text(&value, [right, row], Size::Small, Align::Right, theme::BONE);
+        row += 11.0 * PX;
     }
 
     let mut row = top + RADAR + 16.0;
@@ -161,47 +155,43 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, [x, y]: [f32; 2]) {
         };
         let dull = format!("{:.1} kHz", note.cutoff / 1000.0).replace('.', ",");
         let painter = &mut ui.painter;
-        let [text, dim] = [theme::TEXT, theme::TEXT_DIM].map(|color| faded(color, fade));
+        let [text, dim] = [theme::BONE, theme::GLASS.dim].map(|color| faded(color, fade));
         let name = note.sound.recipe().label;
-        painter.text(name, [left, row], Style::Small, Align::Left, text);
+        painter.text(name, [left, row], Size::Small, Align::Left, text);
         let column = |share: f32| left + (right - left) * share;
         painter.text(
             &distance,
             [column(0.58), row],
-            Style::Small,
+            Size::Small,
             Align::Right,
             dim,
         );
-        painter.text(&dull, [column(0.80), row], Style::Small, Align::Right, dim);
+        painter.text(&dull, [column(0.80), row], Size::Small, Align::Right, dim);
         let gain = percent(note.gain);
-        painter.text(&gain, [right, row], Style::Small, Align::Right, text);
+        painter.text(&gain, [right, row], Size::Small, Align::Right, text);
         row += LINE;
     }
 }
 
 /// Where everything is, seen from above, with what is ahead at the top.
 fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
-    let dot = |color, size: f32| Fill {
-        color,
-        radius: size,
-        ..Fill::default()
-    };
     let middle = [x + RADAR * 0.5, y + RADAR * 0.5];
     let area = Rect::new(x, y, RADAR, RADAR);
     ui.painter.rect(
         area,
         Fill {
-            radius: RADAR * 0.5,
-            ..ui.theme.sunk
+            border: theme::STONE,
+            border_width: PX,
+            ..Fill::round(theme::INK, RADAR * 0.5)
         },
     );
-    let accent = ui.theme.accent;
+    let accent = theme::BRASS;
     let mut mark = |at: [f32; 2], size: f32, color| {
         let mark = Rect::new(at[0] - size * 0.5, at[1] - size * 0.5, size, size);
-        ui.painter.rect(mark, dot(color, size * 0.5));
+        ui.painter.rect(mark, Fill::round(color, size * 0.5));
     };
-    mark([middle[0], y + 7.0], 3.0, theme::TEXT_DIM);
-    mark(middle, 5.0, theme::TEXT);
+    mark([middle[0], y + 7.0], 3.0, theme::GLASS.dim);
+    mark(middle, 5.0, theme::BONE);
     let (sin, cos) = yaw.sin_cos();
     for note in notes {
         let [dx, _, dz] = note.at;
@@ -214,8 +204,8 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
         let reach = (distance / RADAR_REACH).min(1.0).sqrt() * RADAR * 0.47 / distance;
         let at = [middle[0] + right * reach, middle[1] - ahead * reach];
         let color = match note.sound.bus() {
-            Bus::Water => [0.45, 0.75, 1.0, 1.0],
-            Bus::World => [0.6, 0.95, 0.6, 1.0],
+            Bus::Water => theme::SLATE,
+            Bus::World => theme::MOSS,
             _ => accent,
         };
         mark(at, 4.0 + 8.0 * note.gain.sqrt().min(1.0), color);

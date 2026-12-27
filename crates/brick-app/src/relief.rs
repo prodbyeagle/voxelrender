@@ -4,7 +4,8 @@
 
 use brick_gen::{Terrain, WaterKind};
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Painter, Rect, Style, Ui, theme};
+use brick_ui::theme::PX;
+use brick_ui::{Align, Fill, Painter, Rect, Size, Ui, theme};
 
 /// Cells along each side of the map.
 const CELLS: i32 = 64;
@@ -153,22 +154,19 @@ impl Relief {
         let Some(grid) = &self.shown else {
             return;
         };
-        let title = 34.0;
-        let legend = 52.0;
+        let title = 22.0 * PX;
+        let legend = 36.0 * PX;
         let inner = SIDE - 2.0 * theme::PADDING;
-        let area = Rect::new(left, next_to.y, SIDE, title + inner + legend);
-        ui.backdrop(area);
-        let accent = ui.theme.accent;
+        // At the bottom, as the statistics are at the top.
+        let height = title + inner + legend;
+        let area = Rect::new(left, next_to.bottom() - height, SIDE, height);
+        ui.painter.rect(area, theme::GLASS.fill);
         let painter = &mut ui.painter;
         let top = area.y + title;
         let x0 = area.x + theme::PADDING;
-        painter.text(
-            &format!("Karte, {}", ZOOMS[self.zoom].0),
-            [x0, area.y + 20.0],
-            Style::Body,
-            Align::Left,
-            accent,
-        );
+        let name = format!("Karte, {}", ZOOMS[self.zoom].0);
+        let at = [x0, area.y + title * 0.5];
+        painter.text(&name, at, Size::Bold, Align::Left, theme::BONE);
 
         let size = inner / CELLS as f32;
         let meters_per_cell = grid.cell as f32 * terrain.settings().scale.meters();
@@ -204,33 +202,27 @@ impl Relief {
                     size + 0.5,
                     size + 0.5,
                 );
-                painter.rect(rect, solid([color[0], color[1], color[2], 1.0], 0.0));
+                painter.rect(rect, Fill::plain([color[0], color[1], color[2], 1.0]));
             }
         }
 
         let start = grid.middle.map(|c| (c - CELLS / 2) * grid.cell);
         let points = size / grid.cell as f32;
-        mark_camera(painter, camera, ([x0, top], start), points, accent);
+        mark_camera(painter, camera, ([x0, top], start), points);
 
         let [lowest, highest] = grid.range();
-        let line = top + inner + 18.0;
+        let line = top + inner + 11.0 * PX;
         let text = format!("Höchster Punkt {highest:.0} m, tiefster {lowest:.0} m");
-        painter.text(&text, [x0, line], Style::Small, Align::Left, theme::TEXT);
+        painter.text(&text, [x0, line], Size::Small, Align::Left, theme::BONE);
         // The colors of heights.
-        let swatches = HEIGHTS.len() as f32;
-        let width = inner / swatches;
-        for (i, (meters, color)) in HEIGHTS.iter().enumerate() {
-            let x = x0 + i as f32 * width;
-            let swatch = Rect::new(x, line + 12.0, 10.0, 10.0);
-            painter.rect(swatch, solid([color[0], color[1], color[2], 1.0], 2.0));
+        let width = inner / HEIGHTS.len() as f32;
+        for (i, (meters, [r, g, b])) in HEIGHTS.iter().enumerate() {
+            let (x, y) = (x0 + i as f32 * width, line + 13.0 * PX);
+            let swatch = Rect::new(x, y - 3.0 * PX, 6.0 * PX, 6.0 * PX);
+            painter.rect(swatch, Fill::plain([*r, *g, *b, 1.0]));
+            let at = [x + 8.0 * PX, y];
             let label = format!("{meters:.0}");
-            painter.text(
-                &label,
-                [x + 14.0, line + 17.0],
-                Style::Small,
-                Align::Left,
-                theme::TEXT_DIM,
-            );
+            painter.text(&label, at, Size::Small, Align::Left, theme::GLASS.dim);
         }
     }
 }
@@ -258,7 +250,6 @@ pub fn mark_camera(
     camera: &Camera,
     (corner, start): ([f32; 2], [i32; 2]),
     points: f32,
-    accent: Color,
 ) {
     let [x, _, z] = camera.position;
     let at = [
@@ -274,21 +265,12 @@ pub fn mark_camera(
             at[0] + flat[0] / length * reach,
             at[1] + flat[1] / length * reach,
         ];
-        painter.rect(
-            Rect::new(dot[0] - 1.5, dot[1] - 1.5, 3.0, 3.0),
-            solid(theme::TEXT, 1.5),
-        );
+        painter.rect(Rect::around(dot, [2.0 * PX; 2]), Fill::plain(theme::BONE));
     }
-    painter.rect(
-        Rect::new(at[0] - 4.0, at[1] - 4.0, 8.0, 8.0),
-        solid(accent, 4.0),
-    );
-}
-
-pub fn solid(color: Color, radius: f32) -> Fill {
-    Fill {
-        color,
-        radius,
-        ..Fill::default()
-    }
+    let mark = Fill {
+        border: theme::INK,
+        border_width: PX,
+        ..Fill::plain(theme::BRASS)
+    };
+    painter.rect(Rect::around(at, [6.0 * PX; 2]), mark);
 }

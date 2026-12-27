@@ -1,16 +1,19 @@
 //! The map that M opens: how it is moved and turned, the waypoints on it, and what is written
 //! around it. `brick-map` draws the land.
 
-use crate::icons;
 use crate::input::{BACKSPACE, Input, key};
 use crate::look::{shortest_turn, walk_direction};
-use crate::waypoints::{self, ICONS, LONGEST_NAME, Waypoint, Waypoints};
+use crate::waypoints::{self, KINDS, LONGEST_NAME, Waypoint, Waypoints};
 use brick_core::{Vec3, error, math::smoothstep};
 use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
 use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, faded, theme};
+use brick_ui::theme::PX;
+use brick_ui::{
+    Align, Badge, Button, Card, Choice, Color, Field, Fill, Item, Rect, Scroll, Size, Swatch, Ui,
+    View as Panel, theme,
+};
 use std::f32::consts::TAU;
 use std::fs;
 use std::path::PathBuf;
@@ -59,8 +62,11 @@ const DIVE: f32 = 0.85;
 const FALL: f32 = 0.45;
 
 /// Sizes on the map as a share of the width of the land, so that they stay the same on screen.
-const ICON_SIDE: f64 = 0.0369;
-const ICON_HEIGHT: f64 = 0.058;
+const MARK_BLOCK: f64 = 0.0041;
+const MARK_HEIGHT: f64 = 0.058;
+/// How many blocks the marks of waypoints reach from their middle.
+const MARK_REACH: i32 = 4;
+const MARK_EDGE: [f32; 3] = [0.06, 0.06, 0.07];
 const ARROW_PIXEL: f64 = 0.0062;
 const TRAIL_GAP: f64 = 0.011;
 const ROUTE_GAP: f64 = 0.021;
@@ -68,20 +74,19 @@ const ROUTE_GAP: f64 = 0.021;
 const TRAIL_STEP: f64 = 3.0;
 const TRAIL_MARKS: usize = 3000;
 
-/// Above the panel, for what grows on it.
-const GROWING: f32 = 14.0;
-const PANEL_WIDTH: f32 = 268.0;
-const MARGIN: f32 = 18.0;
-const COMPASS: f32 = 30.0;
+const PANEL_WIDTH: f32 = 196.0 * PX;
+const MARGIN: f32 = theme::MARGIN;
+/// From the middle of the compass to its edge.
+const COMPASS: f32 = 21.0 * PX;
 /// The switch between the two kinds of map.
 const MODES: [&str; 2] = ["Survival", "Creative"];
-const MODES_SIZE: (f32, f32) = (164.0, 30.0);
+const MODES_SIZE: (f32, f32) = (126.0 * PX, 20.0 * PX);
 
 /// Which way the player looks, seen from above. The tip is at the top.
 const ARROW: [&str; 7] = [
     "...#...", "...#...", "..###..", "..###..", ".#####.", ".##.##.", ".#...#.",
 ];
-const ARROW_COLOR: [f32; 3] = [0.98, 0.40, 0.60];
+const ARROW_COLOR: [f32; 3] = [0.94, 0.92, 0.87];
 
 /// What the player chose to do on the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -422,7 +427,7 @@ impl MapScreen {
             }
         } else if self.is_open {
             self.type_name(input, points);
-            request = self.steer(input, cursor, around, points, seconds);
+            self.steer(input, cursor, around, points, seconds);
         }
         self.glide(seconds);
         self.map.update(&self.view, &self.goal, seconds);
@@ -492,7 +497,7 @@ impl MapScreen {
     fn point_at(&self, cursor: [f32; 2], points: &Waypoints) -> Option<usize> {
         let near = |(i, point): (usize, &Waypoint)| {
             let (at, _) = self.within(point.at);
-            let [x, y] = self.on_screen(at, self.view.width * ICON_HEIGHT)?;
+            let [x, y] = self.on_screen(at, self.view.width * MARK_HEIGHT)?;
             let away = (x - cursor[0]).hypot(y - cursor[1]);
             (away < 26.0).then_some((i, away))
         };
@@ -528,7 +533,7 @@ impl MapScreen {
         around: &Around,
         points: &mut Waypoints,
         seconds: f32,
-    ) -> Option<Request> {
+    ) {
         let at = self.share(cursor);
         let is_free = !self.covered.iter().any(|area| area.contains(cursor));
         let lens = self.lens();
@@ -563,13 +568,6 @@ impl MapScreen {
         }
         if has_pressed && self.compass().contains(cursor) {
             self.goal.yaw = 0.0;
-        }
-        let modes = self.modes();
-        if has_pressed && modes.contains(cursor) {
-            let wants_creative = cursor[0] > modes.x + modes.width * 0.5;
-            if wants_creative != around.is_creative {
-                return Some(Request::SetCreative(wants_creative));
-            }
         }
         if is_turning && is_free && self.hold.is_none() {
             self.hold = Some(Hold::Turn);
@@ -613,7 +611,6 @@ impl MapScreen {
             }
             None => {}
         }
-        None
     }
 
     /// The middle of the blocks at a place that the mark covers.
@@ -815,7 +812,7 @@ impl MapScreen {
         let count = (length / gap) as usize;
         let phase = f64::from(self.seconds * 1.4) % 1.0;
         // Bright on dark, or it would get lost over a forest of the same color.
-        let color = linear(ICONS[target.icon].color.map(|c| 0.35 * c + 0.65));
+        let color = linear(KINDS[target.kind].color.map(|c| 0.35 * c + 0.65));
         let yaw = ((end[0] - start[0]) as f32).atan2(-(end[1] - start[1]) as f32);
         for i in 0..count {
             let t = (i as f64 + phase) / count as f64;
@@ -856,9 +853,8 @@ impl MapScreen {
                 let aside = (column.0 as f64 - 3.0) * size;
                 let ahead = (3.0 - row as f64) * size;
                 let half = size as f32 * 0.5;
-                // Wider white blocks below make an outline.
-                for (below, wide, color) in
-                    [(0.0, 1.0, ARROW_COLOR), (size * 0.9, 2.1, [1.0, 1.0, 1.0])]
+                // Wider dark blocks below make an outline.
+                for (below, wide, color) in [(0.0, 1.0, ARROW_COLOR), (size * 0.9, 2.1, MARK_EDGE)]
                 {
                     models.blocks.push(Block {
                         at: [
@@ -908,7 +904,7 @@ impl MapScreen {
     fn add_waypoints(&self, models: &mut Models, points: &Waypoints) {
         let width = self.view.width;
         for (i, point) in points.all().iter().enumerate() {
-            let icon = &ICONS[point.icon];
+            let color = KINDS[point.kind].color;
             let (at, is_near) = self.within(point.at);
             let is_target = points.target_index() == Some(i);
             let is_marked = self.selected == Some(i);
@@ -933,10 +929,8 @@ impl MapScreen {
                 () if is_target => 1.12,
                 () => 1.0,
             };
-            let image = icons::image(icon.picture);
-            let side = image.width as f64;
-            let size = width * ICON_SIDE / side * grow * f64::from(self.grown());
-            let y = ground + width * (ICON_HEIGHT + f64::from(fall) + float);
+            let size = width * MARK_BLOCK * grow * f64::from(self.grown());
+            let y = ground + width * (MARK_HEIGHT + f64::from(fall) + float);
             // Faces the eye, and sways a little. The chosen one does so more.
             let sway = if is_marked {
                 (self.seconds * 2.2).sin() * 0.7
@@ -945,19 +939,21 @@ impl MapScreen {
             };
             let yaw = self.view.yaw + sway;
             let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
-            let middle = (side - 1.0) * 0.5;
             let half = size as f32 * 0.5;
-            for (i, [r, g, b, alpha]) in image.pixels.iter().enumerate() {
-                if *alpha < 128 {
-                    continue;
-                }
-                let (column, row) = (i % image.width, i / image.width);
-                let color = [*r, *g, *b].map(|c| f32::from(c) / 255.0);
-                let aside = (column as f64 - middle) * size;
+            // A square on its corner, with a dark line around it.
+            for i in 0..(2 * MARK_REACH + 1).pow(2) {
+                let [column, row] = [i % (2 * MARK_REACH + 1), i / (2 * MARK_REACH + 1)];
+                let [aside, up] = [column - MARK_REACH, MARK_REACH - row];
+                let color = match aside.abs() + up.abs() {
+                    MARK_REACH => MARK_EDGE,
+                    0..MARK_REACH => color,
+                    _ => continue,
+                };
+                let aside = f64::from(aside) * size;
                 models.blocks.push(Block {
                     at: [
                         at[0] + aside * cos,
-                        y + (middle - row as f64) * size,
+                        y + f64::from(up) * size,
                         at[1] + aside * sin,
                     ],
                     size: [half, half, half * 1.7],
@@ -970,26 +966,26 @@ impl MapScreen {
                 continue;
             }
             // A thread of light down to the exact place, and a tall one for where the player goes.
-            let below = width * (ICON_HEIGHT + float) - size * middle;
+            let below = width * (MARK_HEIGHT + float) - size * f64::from(MARK_REACH);
             let thin = width * 0.0011;
             models
                 .beams
-                .push(beam(at, ground, below.max(thin), thin, icon.color, 0.95));
+                .push(beam(at, ground, below.max(thin), thin, color, 0.95));
             if is_target {
                 let tall = width * 0.30;
                 models
                     .beams
-                    .push(beam(at, ground, tall, thin * 3.2, icon.color, 0.55));
+                    .push(beam(at, ground, tall, thin * 3.2, color, 0.55));
             }
             if is_marked || is_target {
                 let t = (self.seconds * 0.55 + i as f32 * 0.37) % 1.0;
                 let reach = width * (0.008 + 0.028 * f64::from(t));
-                self.add_ring(models, at, reach, 1.0 - t, icon.color);
+                self.add_ring(models, at, reach, 1.0 - t, color);
             }
             if age < 2.2 {
                 let t = (age - 1.0) / 1.2;
                 let reach = width * (0.01 + 0.07 * f64::from(t));
-                self.add_ring(models, at, reach, 1.5 * (1.0 - t), icon.color);
+                self.add_ring(models, at, reach, 1.5 * (1.0 - t), color);
             }
         }
     }
@@ -1027,10 +1023,7 @@ impl MapScreen {
         if let Some((_, since)) = self.dive {
             // Into the light, where the loading screen takes over.
             let t = ((self.seconds - since) / DIVE).clamp(0.0, 1.0);
-            let dark = Fill {
-                color: [0.035, 0.04, 0.06, t * t * t],
-                ..Fill::default()
-            };
+            let dark = Fill::plain([0.035, 0.04, 0.06, t * t * t]);
             let all = Rect::new(0.0, 0.0, self.size.0, self.size.1);
             ui.painter.rect(all, dark);
             return None;
@@ -1038,19 +1031,21 @@ impl MapScreen {
         if opacity < 0.05 || !self.is_open {
             return None;
         }
-        self.show_names(ui, points, opacity);
-        self.show_place(ui, around, opacity);
-        self.show_compass(ui, opacity);
-        self.show_modes(ui, around, opacity);
-        self.show_scale(ui, opacity);
-        self.show_keys(ui, opacity);
-        if points.all().is_empty() || opacity < 0.9 {
-            return None;
-        }
-        self.show_panel(ui, around, points, top)
+        ui.faded(opacity, |ui| {
+            self.show_names(ui, points);
+            self.show_place(ui, around);
+            self.show_compass(ui);
+            self.show_scale(ui);
+            self.show_keys(ui);
+            let request = self.show_modes(ui, around);
+            if points.all().is_empty() || opacity < 0.9 {
+                return request;
+            }
+            request.or(self.show_panel(ui, around, points, top))
+        })
     }
 
-    fn show_names(&self, ui: &mut Ui, points: &Waypoints, opacity: f32) {
+    fn show_names(&self, ui: &mut Ui, points: &Waypoints) {
         let is_marked = |i: usize| self.selected == Some(i) || points.target_index() == Some(i);
         let mut order: Vec<usize> = (0..points.all().len()).collect();
         // Those that matter come first. Names that would lie over others are left out.
@@ -1062,12 +1057,13 @@ impl MapScreen {
             if point.name.is_empty() || !is_marked(i) && !is_near {
                 continue;
             }
-            let above = self.view.width * (ICON_HEIGHT * 1.75);
+            let above = self.view.width * (MARK_HEIGHT * 1.75);
             let Some([x, y]) = self.on_screen(at, above) else {
                 continue;
             };
-            let half = ui.painter.measure(&point.name, Style::Small) * 0.5 + 12.0;
-            let area = Rect::new(x - half, y - 14.0, half * 2.0, 28.0);
+            let badge = Badge::new(&point.name).at([x, y]);
+            let size = badge.area(ui).map(|side| side + theme::GAP);
+            let area = Rect::around([x, y], size);
             let overlaps = |other: &Rect| {
                 area.x < other.x + other.width
                     && other.x < area.x + area.width
@@ -1079,12 +1075,12 @@ impl MapScreen {
             }
             taken.push(area);
             let strength = if is_marked(i) { 1.0 } else { 0.75 };
-            label(ui, &point.name, [x, y], opacity * strength);
+            ui.faded(strength, |ui| badge.show(ui));
         }
     }
 
     /// What lies under the mouse, or where the player is.
-    fn show_place(&self, ui: &mut Ui, around: &Around, opacity: f32) {
+    fn show_place(&self, ui: &mut Ui, around: &Around) {
         let terrain = &around.terrain;
         let player = around.player();
         let at = self.hover.unwrap_or(player);
@@ -1115,58 +1111,42 @@ impl MapScreen {
             ),
             None => format!("{height}  ·  hier bist du"),
         };
-        let left = MARGIN + 6.0;
-        let bottom = self.size.1 - MARGIN;
-        bright(
-            ui,
-            name,
-            [left, bottom - 34.0],
-            (Style::Huge, Align::Left),
-            opacity,
-        );
-        bright(
-            ui,
-            &text,
-            [left, bottom - 8.0],
-            (Style::Body, Align::Left),
-            opacity * 0.75,
-        );
+        let (left, bottom) = (MARGIN, self.size.1 - MARGIN);
+        for (text, up, size, color) in [
+            (name, 27.0 * PX, Size::Large, theme::BONE),
+            (&text, 6.0 * PX, Size::Body, theme::GLASS.dim),
+        ] {
+            let at = [left, bottom - up];
+            ui.painter.text(text, at, size, Align::Left, color);
+        }
     }
 
     /// A round dial whose N is where north is. A click turns the map there.
-    fn show_compass(&mut self, ui: &mut Ui, opacity: f32) {
+    fn show_compass(&mut self, ui: &mut Ui) {
         let area = self.compass();
-        let middle = [area.x + COMPASS, area.y + COMPASS];
+        let [x, y] = area.middle();
         self.covered.push(area);
         let dial = Fill {
             radius: COMPASS,
-            ..ui.theme.sign
+            ..theme::GLASS.fill
         };
-        ui.painter.rect(area, dial.faded(opacity));
+        ui.painter.rect(area, dial);
         for (i, name) in ["N", "", "O", "", "S", "", "W", ""].iter().enumerate() {
             let angle = i as f32 * TAU / 8.0 - self.view.yaw;
             let (sin, cos) = angle.sin_cos();
-            let at = [
-                middle[0] + sin * (COMPASS - 9.0),
-                middle[1] - cos * (COMPASS - 9.0),
-            ];
+            let reach = COMPASS - 7.0 * PX;
+            let at = [x + sin * reach, y - cos * reach];
             if name.is_empty() {
-                let dot = Rect::new(at[0] - 1.0, at[1] - 1.0, 2.0, 2.0);
-                let fill = Fill {
-                    color: faded([1.0, 1.0, 1.0, 0.4], opacity),
-                    ..Fill::default()
-                };
-                ui.painter.rect(dot, fill);
+                let dot = Rect::around(at, [PX; 2]);
+                ui.painter.rect(dot, Fill::plain(theme::GLASS.dim));
                 continue;
             }
-            let color = if i == 0 {
-                ui.theme.accent
+            let (size, color) = if i == 0 {
+                (Size::Bold, theme::BRASS)
             } else {
-                theme::TEXT_DIM
+                (Size::Small, theme::GLASS.dim)
             };
-            let style = if i == 0 { Style::Body } else { Style::Small };
-            ui.painter
-                .text(name, at, style, Align::Center, faded(color, opacity));
+            ui.painter.text(name, at, size, Align::Center, color);
         }
     }
 
@@ -1174,30 +1154,19 @@ impl MapScreen {
         let (width, height) = MODES_SIZE;
         let compass = self.compass();
         let y = compass.y + (compass.height - height) * 0.5;
-        Rect::new(compass.x - 12.0 - width, y, width, height)
+        Rect::new(compass.x - theme::WIDE_GAP - width, y, width, height)
     }
 
-    /// Which of the two maps is shown. [`MapScreen::steer`] handles clicks.
-    fn show_modes(&mut self, ui: &mut Ui, around: &Around, opacity: f32) {
+    /// Which of the two maps is shown.
+    fn show_modes(&mut self, ui: &mut Ui, around: &Around) -> Option<Request> {
         let area = self.modes();
         self.covered.push(area);
-        ui.painter.rect(area, ui.theme.sunk.faded(opacity));
-        let half = area.width * 0.5;
-        for (i, name) in MODES.iter().enumerate() {
-            let part = Rect::new(area.x + half * i as f32, area.y, half, area.height);
-            let is_chosen = (i == 1) == around.is_creative;
-            if is_chosen {
-                ui.mark(part, opacity);
-            }
-            let color = if is_chosen {
-                theme::TEXT
-            } else {
-                theme::TEXT_DIM
-            };
-            let at = [part.x + half * 0.5, part.y + part.height * 0.5];
-            ui.painter
-                .text(name, at, Style::Small, Align::Center, faded(color, opacity));
-        }
+        let mut mode = usize::from(around.is_creative);
+        Panel::column().at(area).show(ui, |ui| {
+            Choice::new("", &MODES, &mut mode).show(ui);
+        });
+        let wants_creative = mode == 1;
+        (wants_creative != around.is_creative).then_some(Request::SetCreative(wants_creative))
     }
 
     /// Two lines about what the map is doing, for the statistics.
@@ -1224,7 +1193,7 @@ impl MapScreen {
     }
 
     /// How long a line of round length is.
-    fn show_scale(&self, ui: &mut Ui, opacity: f32) {
+    fn show_scale(&self, ui: &mut Ui) {
         let middle = self.view.focus;
         let (sin, cos) = self.view.yaw.sin_cos();
         // Meters for each point, in the middle of the window.
@@ -1250,23 +1219,21 @@ impl MapScreen {
             .rfind(|length| length / per_point < 130.0)
             .unwrap_or(lengths[0]);
         let width = (length / per_point) as f32;
-        let right = self.size.0 - MARGIN - 6.0;
-        let y = self.size.1 - MARGIN - 6.0;
-        let fill = Fill {
-            color: [1.0, 1.0, 1.0, 0.8 * opacity],
-            ..Fill::default()
-        };
-        ui.painter
-            .rect(Rect::new(right - width, y, width, 2.0), fill);
-        for x in [right - width, right - 2.0] {
-            ui.painter.rect(Rect::new(x, y - 5.0, 2.0, 7.0), fill);
+        let (right, y) = (self.size.0 - MARGIN, self.size.1 - MARGIN);
+        for line in [
+            Rect::new(right - width, y - 2.0 * PX, width, 2.0 * PX),
+            Rect::new(right - width, y - 5.0 * PX, 2.0 * PX, 5.0 * PX),
+            Rect::new(right - 2.0 * PX, y - 5.0 * PX, 2.0 * PX, 5.0 * PX),
+        ] {
+            ui.painter.rect(line, Fill::plain(theme::BONE));
         }
-        let at = [right - width * 0.5, y - 14.0];
+        let at = [right - width * 0.5, y - 10.0 * PX];
         let text = describe_distance(length);
-        bright(ui, &text, at, (Style::Small, Align::Center), opacity);
+        ui.painter
+            .text(&text, at, Size::Small, Align::Center, theme::BONE);
     }
 
-    fn show_keys(&self, ui: &mut Ui, opacity: f32) {
+    fn show_keys(&self, ui: &mut Ui) {
         const KEYS: [(&str, &str); 5] = [
             ("Ziehen", "Bewegen"),
             ("Rad", "Zoom"),
@@ -1277,14 +1244,14 @@ impl MapScreen {
         // Not over the name of the place and what is below it. Those change with the mouse, so
         // this is about long ones, or the keys would come and go.
         let longest = [
-            ("Unerforscht", Style::Huge),
-            ("100 m hoch  ·  10,0 km entfernt", Style::Body),
+            ("Unerforscht", Size::Large),
+            ("100 m hoch  ·  10,0 km entfernt", Size::Body),
         ];
-        let widths = longest.map(|(text, style)| ui.painter.measure(text, style));
-        let taken = MARGIN + 6.0 + widths[0].max(widths[1]) + 2.0 * theme::GAP;
+        let widths = longest.map(|(text, size)| ui.painter.measure(text, size));
+        let taken = MARGIN + widths[0].max(widths[1]) + theme::WIDE_GAP;
         let left = (self.size.0 - crate::stats::keys_width(ui, &KEYS)) * 0.5;
         if left > taken {
-            crate::stats::show_keys(ui, &KEYS, self.size, opacity * 0.9);
+            crate::stats::show_keys(ui, &KEYS, 1.0);
         }
     }
 
@@ -1297,15 +1264,11 @@ impl MapScreen {
         top: f32,
     ) -> Option<Request> {
         let player = around.player();
-        let area = |height: f32| {
-            let most = self.size.1 - top - GROWING - MARGIN - 90.0;
-            let height = Ui::panel_height(height);
-            Rect::new(
-                MARGIN,
-                top + GROWING,
-                PANEL_WIDTH,
-                height.min(most.max(120.0)),
-            )
+        // Not over the name of the place at the bottom.
+        let most = (self.size.1 - top - MARGIN - 44.0 * PX).max(90.0 * PX);
+        let card = |title: &'static str| {
+            let area = Rect::new(MARGIN, top, PANEL_WIDTH, 0.0);
+            Card::new(title).at(area).at_most(most)
         };
         let Some(i) = self.selected else {
             let mut order: Vec<(usize, f64)> = points
@@ -1315,21 +1278,22 @@ impl MapScreen {
                 .map(|(i, point)| (i, distance(point.at, player)))
                 .collect();
             order.sort_by(|a, b| a.1.total_cmp(&b.1));
-            let area = area(theme::ITEM * order.len() as f32);
-            self.covered.push(area);
             let mut chosen = None;
-            ui.panel("Wegpunkte", "", area, |ui| {
-                for (i, away) in order {
-                    let point = &points.all()[i];
-                    let detail = describe_distance(away);
-                    let is_target = points.target_index() == Some(i);
-                    let (picture, clicked) = ui.item(&point.name, &detail, is_target);
-                    ui.painter.picture(ICONS[point.icon].picture, picture, 1.0);
-                    if clicked {
-                        chosen = Some(i);
+            card("Wegpunkte").show(ui, |ui| {
+                Scroll::new().gap(0.0).show(ui, |ui| {
+                    for (i, away) in order {
+                        let point = &points.all()[i];
+                        let item = Item::new(&point.name)
+                            .color(KINDS[point.kind].paint())
+                            .detail(describe_distance(away))
+                            .chosen(points.target_index() == Some(i));
+                        if item.show(ui) {
+                            chosen = Some(i);
+                        }
                     }
-                }
+                });
             });
+            self.covered.push(ui.last_area());
             if let Some(i) = chosen {
                 self.selected = Some(i);
                 self.goal.focus = points.all()[i].at;
@@ -1339,41 +1303,43 @@ impl MapScreen {
 
         let point = points.all()[i].clone();
         let is_target = points.target_index() == Some(i);
-        let area = area(216.0);
-        self.covered.push(area);
         let away = describe_distance(distance(point.at, player));
-        let mut icon = point.icon;
+        let mut kind = point.kind;
         let (mut wants_walk, mut wants_travel, mut wants_removal) = (false, false, false);
         // Nobody travels to where they have never been.
         let is_known = self.is_known(point.at);
         let is_naming = self.is_naming;
         let mut clicked_name = false;
-        ui.panel("Wegpunkt", &away, area, |ui| {
-            clicked_name = ui.field(&point.name, is_naming);
-            ui.space(4.0);
-            ui.pictures(&ICONS.map(|icon| icon.picture), 6, &mut icon);
-            ui.space(6.0);
-            wants_walk = ui.button(if is_target {
-                "Ziel aufheben"
-            } else {
-                "Hinlaufen"
+        card("Wegpunkt").hint(away).show(ui, |ui| {
+            clicked_name = Field::new(&point.name)
+                .editing(is_naming)
+                .hint("Name")
+                .show(ui);
+            Panel::grid(6).gap(5.0 * PX).show(ui, |ui| {
+                for (i, choice) in KINDS.iter().enumerate() {
+                    let swatch = Swatch::new(choice.paint());
+                    if swatch.chosen(i == kind).show(ui) {
+                        kind = i;
+                    }
+                }
             });
-            let choices: &[&str] = if is_known {
-                &["Hinreisen", "Löschen"]
+            wants_walk = if is_target {
+                Button::new("Ziel aufheben").show(ui)
             } else {
-                &["Löschen"]
+                Button::new("Hinlaufen").primary().show(ui)
             };
-            if let Some(chosen) = ui.buttons(choices) {
-                wants_travel = is_known && chosen == 0;
-                wants_removal = !wants_travel;
-            }
+            Panel::grid(2).show(ui, |ui| {
+                wants_travel = Button::new("Hinreisen").disabled(!is_known).show(ui);
+                wants_removal = Button::new("Löschen").danger().show(ui);
+            });
         });
+        self.covered.push(ui.last_area());
         if clicked_name {
             self.is_naming = true;
         }
-        if icon != point.icon {
+        if kind != point.kind {
             if let Some(point) = points.get_mut(i) {
-                point.icon = icon;
+                point.kind = kind;
             }
             points.save();
         }
@@ -1478,26 +1444,6 @@ pub fn describe_distance(meters: f64) -> String {
     } else {
         format!("{:.1} km", meters / 1000.0).replace('.', ",")
     }
-}
-
-fn bright(ui: &mut Ui, text: &str, at: [f32; 2], (style, align): (Style, Align), opacity: f32) {
-    let color = [1.0, 1.0, 1.0, 0.95 * opacity];
-    ui.painter.text(text, at, style, align, color);
-}
-
-/// Text on a dark pill around a point.
-pub fn label(ui: &mut Ui, text: &str, [x, y]: [f32; 2], opacity: f32) {
-    let width = ui.painter.measure(text, Style::Small) + 16.0;
-    let area = Rect::new(x - width * 0.5, y - 10.0, width, 20.0);
-    let fill = Fill {
-        bevel: 0.0,
-        grain: 0.0,
-        ..ui.theme.sign
-    };
-    ui.painter.rect(area, fill.faded(opacity * 0.9));
-    let color = [1.0, 1.0, 1.0, 0.95 * opacity];
-    ui.painter
-        .text(text, [x, y], Style::Small, Align::Center, color);
 }
 
 #[cfg(test)]
@@ -1605,7 +1551,7 @@ mod tests {
         assert!(distance(player.points.all()[0].at, place) < width);
         // Its picture floats above the place.
         player.rest();
-        let height = player.screen.view.width * ICON_HEIGHT;
+        let height = player.screen.view.width * MARK_HEIGHT;
         let at = player.points.all()[0].at;
         let picture = player.screen.on_screen(at, height).unwrap();
         player.click([200.0, 700.0]);
@@ -1762,7 +1708,7 @@ mod tests {
             .map(|i| [here[0] + 250.0 + 20.0 * f64::from(i), here[1]])
             .find(|at| {
                 let at = player.screen.snap(*at);
-                waypoints::suggest(&player.around.terrain, at, &[]).icon != waypoints::FLAG
+                waypoints::suggest(&player.around.terrain, at, &[]).kind != waypoints::FLAG
             })
             .expect("only plain land");
         assert!(player.screen.is_known(there), "creative shows everything");
@@ -1775,7 +1721,7 @@ mod tests {
         player
             .screen
             .add_waypoint(there, &player.around, &mut player.points);
-        assert_eq!(player.points.all()[0].icon, waypoints::FLAG);
+        assert_eq!(player.points.all()[0].kind, waypoints::FLAG);
         // From higher up, one sees further.
         let meters = f64::from(player.around.terrain.settings().scale.meters());
         let far = [here[0] + 80.0, here[1]];
@@ -1789,15 +1735,29 @@ mod tests {
     fn a_click_changes_the_mode() {
         let _pool = AutoreleasePool::new();
         let mut player = Player::new();
+        let device = Device::system_default().expect("no Metal device");
+        let mut ui = Ui::new(&device, &[]).unwrap();
+        // Until the land has risen, there is nothing around it.
+        (0..100).for_each(|_| _ = player.step(MIDDLE, 0.02));
         let modes = player.screen.modes();
-        let at = |share: f32| [modes.x + modes.width * share, modes.y + 10.0];
-        player.input.set_button(0, true);
-        let request = player.step(at(0.2), 0.02);
-        assert_eq!(request, Some(Request::SetCreative(false)));
-        player.input.set_button(0, false);
-        player.step(at(0.2), 0.02);
-        player.input.set_button(0, true);
-        assert_eq!(player.step(at(0.8), 0.02), None, "it is creative already");
+        let mut click = |share: f32| {
+            let cursor = [modes.x + modes.width * share, modes.y + 10.0];
+            let mut request = None;
+            for pressed in [false, true] {
+                let input = brick_ui::Input {
+                    cursor,
+                    pressed,
+                    ..brick_ui::Input::default()
+                };
+                ui.begin(input, [SIZE.0, SIZE.1], 1.0, 0.02);
+                let screen = &mut player.screen;
+                request = screen.show(&mut ui, &player.around, &mut player.points, MARGIN);
+            }
+            request
+        };
+        assert_eq!(click(0.2), Some(Request::SetCreative(false)));
+        assert_eq!(click(0.8), None, "it is creative already");
+        assert!(player.screen.covered.contains(&modes));
     }
 
     #[test]

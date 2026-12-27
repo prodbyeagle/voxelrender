@@ -24,13 +24,9 @@ static IMAGES: LazyLock<Vec<Image>> = LazyLock::new(|| {
     files().iter().map(read).collect()
 });
 
-/// All of them, for [`brick_ui::Ui::new`].
+/// All of them, for [`brick_ui::Ui::new`]. No screen shows any at the moment.
 pub fn images() -> &'static [Image] {
     &IMAGES
-}
-
-pub fn image(icon: Picture) -> &'static Image {
-    &IMAGES[usize::from(icon.0)]
 }
 
 /// The icon that a file with settings asks for.

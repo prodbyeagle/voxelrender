@@ -23,7 +23,8 @@ pub const USAGE: &str = "usage: brickstorm [options]
   --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
                            info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
-                           controls, hearing, guide (the way to the target in waypoints.cfg).
+                           controls, hearing, components (all parts of the interface), guide
+                           (the way to the target in waypoints.cfg).
                            For the editor, there is --editor
   --map WIDTH              with --screenshot, only draw the map around the camera, with this many
                            meters of land
@@ -112,9 +113,7 @@ impl Args {
                 "--menu" => parsed.menu = true,
                 "--menu-page" => {
                     let name = value()?.to_lowercase();
-                    let page = PAGES
-                        .iter()
-                        .position(|(page, _)| page.to_lowercase() == name);
+                    let page = PAGES.iter().position(|page| page.to_lowercase() == name);
                     parsed.menu_page = page.ok_or(format!("there is no page `{name}`"))?;
                     parsed.menu = true;
                 }

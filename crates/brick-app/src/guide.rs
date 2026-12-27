@@ -1,12 +1,13 @@
 //! What leads the player to a waypoint while playing: a strip with the directions at the top, a
-//! picture where the waypoint is, and short notes.
+//! mark where the waypoint is, and short notes.
 
 use crate::look::{COMPASS, shortest_turn};
-use crate::map::{describe_distance, distance, label};
-use crate::waypoints::{ICONS, Waypoint, Waypoints};
+use crate::map::{describe_distance, distance};
+use crate::waypoints::{KINDS, Waypoint, Waypoints};
 use brick_gen::Terrain;
 use brick_render::Camera;
-use brick_ui::{Align, Color, Fill, Rect, Style, Ui, faded, theme};
+use brick_ui::theme::PX;
+use brick_ui::{Align, Badge, Fill, Painter, Rect, Size, Ui, faded, theme};
 use std::f32::consts::TAU;
 
 /// Closer than this, in meters, the player has arrived.
@@ -16,12 +17,13 @@ const LEFT: f64 = 5.0;
 const NOTE_SECONDS: f32 = 3.5;
 const FADE: f32 = 0.4;
 /// The strip: its width in points, and how much of the way around it shows, in radians.
-const STRIP: f32 = 380.0;
+const STRIP: f32 = 260.0 * PX;
 const STRIP_ANGLE: f32 = 2.4;
-const TOP: f32 = 30.0;
-/// Pictures of waypoints stay this far from the edges of the window.
+/// Height of its middle.
+const TOP: f32 = 22.0 * PX;
+/// The mark stays this far from the edges of the window.
 const MARGIN: f32 = 46.0;
-/// How high above the ground pictures float, in meters.
+/// How high above the ground it floats, in meters.
 const ABOVE: f64 = 2.2;
 
 #[derive(Default)]
@@ -93,37 +95,27 @@ impl Guide {
         let meters = f64::from(terrain.settings().scale.meters());
         let [x, z] = target.at;
         let at = [x, self.ground, z].map(|c| c / meters);
-        Some((at, ICONS[target.icon].color))
+        Some((at, KINDS[target.kind].color))
     }
 
-    pub fn show(
-        &self,
-        ui: &mut Ui,
-        terrain: &Terrain,
-        camera: &Camera,
-        points: &Waypoints,
-        size: (f32, f32),
-    ) {
+    pub fn show(&self, ui: &mut Ui, terrain: &Terrain, camera: &Camera, points: &Waypoints) {
         if let Some(target) = points.target().filter(|_| self.known.is_some()) {
             let eye = eye(camera, terrain);
-            show_strip(ui, camera, eye, target, size);
-            self.show_target(ui, camera, eye, target, size);
+            show_strip(ui, camera, eye, target);
+            self.show_target(ui, camera, eye, target);
         }
         if let Some((text, left)) = &self.note {
             let opacity = (left / FADE).min(1.0);
-            show_note(ui, text, size, opacity);
+            let [width, height] = ui.size();
+            let note = Badge::new(text).size(Size::Body);
+            let note = note.at([width * 0.5, height * 0.2]);
+            ui.faded(opacity, |ui| note.show(ui));
         }
     }
 
-    /// The picture where the target is, or at the edge of the window in its direction.
-    fn show_target(
-        &self,
-        ui: &mut Ui,
-        camera: &Camera,
-        eye: [f64; 3],
-        target: &Waypoint,
-        (width, height): (f32, f32),
-    ) {
+    /// The mark where the target is, or at the edge of the window in its direction.
+    fn show_target(&self, ui: &mut Ui, camera: &Camera, eye: [f64; 3], target: &Waypoint) {
+        let [width, height] = ui.size();
         let [x, z] = target.at;
         let away = distance([eye[0], eye[2]], target.at);
         let offset = [x - eye[0], self.ground + ABOVE - eye[1], z - eye[2]].map(|c| c as f32);
@@ -151,8 +143,6 @@ impl Guide {
             at = at.map(|c| c / out);
         }
         let at = [width * 0.5 + at[0], height * 0.5 + at[1]];
-        let icon = &ICONS[target.icon];
-        let side = 18.0;
         // In the way as little as possible, when looking right at it.
         let to_middle = (at[0] - width * 0.5).hypot(at[1] - height * 0.5);
         let opacity = if to_middle < 40.0 && away < 60.0 {
@@ -160,22 +150,30 @@ impl Guide {
         } else {
             1.0
         };
-        let backing = Fill {
-            color: [0.05, 0.055, 0.08, 0.55 * opacity],
-            border: [icon.color[0], icon.color[1], icon.color[2], 0.9 * opacity],
-            border_width: theme::BLOCK,
-            radius: 3.0,
-            ..Fill::default()
-        };
-        let frame = side + 12.0;
-        let area = Rect::new(at[0] - frame * 0.5, at[1] - frame * 0.5, frame, frame);
-        ui.painter.rect(area, backing);
-        ui.painter.picture(icon.picture, area.inset(6.0), opacity);
-        let below = [at[0], at[1] + frame * 0.5 + 13.0];
-        label(ui, &describe_distance(away), below, opacity);
+        /// Between the mark and what is written about it.
+        const APART: f32 = 15.0 * PX;
+        ui.faded(opacity, |ui| {
+            show_mark(&mut ui.painter, at, target);
+            let below = [at[0], at[1] + APART];
+            let away = describe_distance(away);
+            Badge::new(&away).at(below).show(ui);
+        });
         if is_seen && to_middle < 90.0 && !target.name.is_empty() {
-            let above = [at[0], at[1] - frame * 0.5 - 13.0];
-            label(ui, &target.name, above, 1.0);
+            let above = [at[0], at[1] - APART];
+            Badge::new(&target.name).at(above).show(ui);
+        }
+    }
+}
+
+/// Stands for the target: a square on its corner, with a dark line around it.
+fn show_mark(painter: &mut Painter, [x, y]: [f32; 2], target: &Waypoint) {
+    const REACH: i32 = 5;
+    let color = KINDS[target.kind].paint();
+    for (reach, color) in [(REACH + 1, theme::INK), (REACH, color)] {
+        for row in -reach..=reach {
+            let width = (2 * (reach - row.abs()) + 1) as f32 * PX;
+            let line = Rect::around([x, y + row as f32 * PX], [width, PX]);
+            painter.rect(line, Fill::plain(color));
         }
     }
 }
@@ -188,13 +186,8 @@ fn ground_at(terrain: &Terrain, at: [f64; 2]) -> f64 {
 }
 
 /// The directions around the player, with the target among them.
-fn show_strip(
-    ui: &mut Ui,
-    camera: &Camera,
-    eye: [f64; 3],
-    target: &Waypoint,
-    (width, _): (f32, f32),
-) {
+fn show_strip(ui: &mut Ui, camera: &Camera, eye: [f64; 3], target: &Waypoint) {
+    let [width, _] = ui.size();
     let strip = STRIP.min(width - 40.0);
     let middle = width * 0.5;
     // Where a direction is on the strip, and how well one can see it.
@@ -204,47 +197,31 @@ fn show_strip(
         let fade = ((1.0 - share.abs()) * 3.5).clamp(0.0, 1.0);
         (middle + share * strip * 0.5, share, fade)
     };
-    let (sign, raised) = (ui.theme.sign, ui.theme.raised);
     let painter = &mut ui.painter;
-    let area = Rect::new(middle - strip * 0.5, TOP - 15.0, strip, 30.0);
-    painter.rect(area, sign.faded(0.85));
+    let area = Rect::around([middle, TOP], [strip, 18.0 * PX]);
+    painter.rect(area, theme::GLASS.fill);
     for i in 0..24 {
         let (x, _, fade) = place(i as f32 * TAU / 24.0);
         if fade <= 0.0 {
             continue;
         }
         if i % 3 == 0 {
-            let is_main = i % 6 == 0;
-            let style = if is_main { Style::Body } else { Style::Small };
-            let color: Color = [1.0, 1.0, 1.0, fade * if is_main { 0.95 } else { 0.55 }];
-            painter.text(COMPASS[i / 3], [x, TOP], style, Align::Center, color);
-        } else {
-            let fill = Fill {
-                color: [1.0, 1.0, 1.0, 0.28 * fade],
-                ..Fill::default()
+            let (size, color) = if i % 6 == 0 {
+                (Size::Body, theme::GLASS.text)
+            } else {
+                (Size::Small, theme::GLASS.dim)
             };
-            painter.rect(Rect::new(x - 0.75, TOP - 3.0, theme::BLOCK, 6.0), fill);
+            let color = faded(color, fade);
+            painter.text(COMPASS[i / 3], [x, TOP], size, Align::Center, color);
+        } else {
+            let mark = Rect::around([x, TOP], [PX, 4.0 * PX]);
+            painter.rect(mark, Fill::plain(faded(theme::GLASS.dim, 0.5 * fade)));
         }
     }
     let angle = ((target.at[0] - eye[0]) as f32).atan2(-(target.at[1] - eye[2]) as f32);
     let (_, share, _) = place(angle);
-    let x = middle + share.clamp(-1.0, 1.0) * (strip * 0.5 - 10.0);
-    let icon = &ICONS[target.icon];
-    let side = 13.5;
-    let area = Rect::new(x - side * 0.5, TOP - side * 0.5, side, side);
-    painter.rect(area.inset(-6.0), raised);
-    painter.picture(icon.picture, area, 1.0);
-}
-
-fn show_note(ui: &mut Ui, text: &str, (width, height): (f32, f32), opacity: f32) {
-    let sign = ui.theme.sign;
-    let painter = &mut ui.painter;
-    let wide = painter.measure(text, Style::Title) + 44.0;
-    let area = Rect::new((width - wide) * 0.5, height * 0.17, wide, 44.0);
-    painter.rect(area, sign.faded(opacity));
-    let at = [width * 0.5, area.y + 22.0];
-    let color = faded(theme::TEXT, opacity);
-    painter.text(text, at, Style::Title, Align::Center, color);
+    let x = middle + share.clamp(-1.0, 1.0) * (strip * 0.5 - 8.0 * PX);
+    show_mark(painter, [x, TOP], target);
 }
 
 #[cfg(test)]
@@ -268,7 +245,7 @@ mod tests {
         let mut points = Waypoints::default();
         for x in [0.0, 100.0] {
             points.add(Waypoint {
-                icon: FLAG,
+                kind: FLAG,
                 at: [x, 0.0],
                 name: "Ziel".into(),
             });
