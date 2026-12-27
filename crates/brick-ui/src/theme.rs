@@ -1,14 +1,15 @@
 //! Colors and sizes. Change the look of everything here.
 //!
-//! The colors come from the name of the game: clouds, a storm, lightning and bricks. Menus have two
-//! [`Look`]s, [`NIGHT`] and [`DAY`], and [`Ui::look`](crate::Ui::look) says which one is shown. What
-//! lies over the world while playing is made of [`GLASS`] in both.
+//! The interface is quiet, as the world is colorful: coal, stone and bone, and [`BRASS`] for the one
+//! thing that matters. Surfaces are flat, with thin lines in between. Menus have two [`Look`]s,
+//! [`NIGHT`] and [`DAY`], and [`Ui::look`](crate::Ui::look) says which one is shown. What lies over
+//! the world while playing is made of [`GLASS`] in both.
 //!
 //! Things lie on a [`Surface`], which knows the colors that can be read on it. So components never
 //! ask where they are.
 //!
-//! Everything is drawn on one grid: a pixel of a letter, of an icon and of an outline are all [`PX`]
-//! points wide. Sizes are multiples of it.
+//! Everything is drawn on one grid: a pixel of a letter and of an outline are both [`PX`] points
+//! wide. Sizes are multiples of it.
 
 use crate::painter::{Color, Fill, Pattern};
 
@@ -20,23 +21,25 @@ pub const PX: f32 = 1.5;
 pub const GAP: f32 = 4.0 * PX;
 pub const WIDE_GAP: f32 = 8.0 * PX;
 /// Between the edge of a card and what is on it.
-pub const PADDING: f32 = 10.0 * PX;
+pub const PADDING: f32 = 12.0 * PX;
 /// Between menus and the edges of the window.
 pub const MARGIN: f32 = 12.0 * PX;
+/// How far a row lights up beyond what is on it. Less than [`PADDING`].
+pub(crate) const BLEED: f32 = 7.0 * PX;
 /// Height of a control with its name next to it.
-pub const ROW: f32 = 24.0 * PX;
+pub const ROW: f32 = 23.0 * PX;
 
-pub const INK: Color = rgb(0x171B2E);
-/// Around dark cards, where [`INK`] would be lost.
-const BLACK: Color = rgb(0x0B0E1C);
-pub const WHITE: Color = rgb(0xF9FBFF);
-pub const MIST: Color = rgb(0xB9C4DC);
-pub const STORM: Color = rgb(0x323C63);
-pub const DEEP_STORM: Color = rgb(0x222A48);
-pub const GOLD: Color = rgb(0xFFC42E);
-pub const BRICK: Color = rgb(0xD9563C);
-pub const LEAF: Color = rgb(0x63B83F);
-pub const SKY: Color = rgb(0x3D9BE9);
+/// Almost black, for what is behind everything.
+pub const INK: Color = rgb(0x0B0C0E);
+pub const COAL: Color = rgb(0x17181B);
+pub const STONE: Color = rgb(0x2A2C31);
+pub const BONE: Color = rgb(0xE4E0D6);
+/// For what is chosen.
+pub const BRASS: Color = rgb(0xC2A368);
+/// Colors with a meaning: danger, health, water.
+pub const RUST: Color = rgb(0xB0573F);
+pub const MOSS: Color = rgb(0x7F8F5C);
+pub const SLATE: Color = rgb(0x708A9C);
 
 /// Red, green and blue as they are written in hexadecimal.
 pub const fn rgb(hex: u32) -> Color {
@@ -66,7 +69,7 @@ pub struct Surface {
     pub text: Color,
     /// For what matters less.
     pub dim: Color,
-    /// For what matters most.
+    /// Marks what is chosen.
     pub accent: Color,
     /// Between rows.
     pub line: Color,
@@ -79,100 +82,28 @@ const EMPTY: Fill = Fill {
     radius: 0.0,
     border: [0.0; 4],
     border_width: 0.0,
-    light: [0.0; 4],
-    shade: [0.0; 4],
-    side: [0.0; 4],
-    depth: 0.0,
     pattern: Pattern::Plain,
-};
-
-/// A light card.
-const CLOUD: Surface = Surface {
-    fill: Fill {
-        color: rgb(0xDFE6F2),
-        radius: 4.0 * PX,
-        border: INK,
-        border_width: PX,
-        light: WHITE,
-        side: rgb(0x8E9CBB),
-        depth: CARD_DEPTH,
-        ..EMPTY
-    },
-    text: INK,
-    dim: rgb(0x4A5474),
-    accent: rgb(0xB23A22),
-    line: rgb(0xB4C0D8),
-    hover: faded(WHITE, 0.55),
-};
-
-/// A dark one.
-const DUSK: Surface = Surface {
-    fill: Fill {
-        color: rgb(0x232B48),
-        radius: 4.0 * PX,
-        border: BLACK,
-        border_width: PX,
-        light: rgb(0x3A4570),
-        side: rgb(0x141930),
-        depth: CARD_DEPTH,
-        ..EMPTY
-    },
-    text: rgb(0xEEF2FB),
-    dim: rgb(0xA3AFCE),
-    accent: rgb(0xFF9075),
-    line: rgb(0x3D4870),
-    hover: faded(WHITE, 0.08),
-};
-
-/// How far cards stand out.
-pub(crate) const CARD_DEPTH: f32 = 3.0 * PX;
-
-/// The upper part of a card.
-pub const WALL: Surface = Surface {
-    fill: Fill {
-        color: STORM,
-        radius: 4.0 * PX,
-        border: INK,
-        border_width: PX,
-        light: rgb(0x43507F),
-        shade: DEEP_STORM,
-        pattern: Pattern::Bricks,
-        ..EMPTY
-    },
-    text: WHITE,
-    dim: MIST,
-    accent: GOLD,
-    line: faded(WHITE, 0.16),
-    hover: faded(WHITE, 0.10),
 };
 
 /// Dark glass that one can see the world through.
 pub const GLASS: Surface = Surface {
     fill: Fill {
-        color: faded(rgb(0x12162A), 0.72),
-        radius: 3.0 * PX,
-        border: faded(rgb(0x0A0D1A), 0.80),
-        border_width: PX,
-        light: faded(WHITE, 0.16),
+        color: faded(INK, 0.76),
         ..EMPTY
     },
-    ..WALL
+    text: BONE,
+    dim: rgb(0xB8B5AC),
+    accent: BRASS,
+    line: faded(BONE, 0.14),
+    hover: faded(BONE, 0.08),
 };
 
-/// What lies below something that stands out.
-pub(crate) const SHADOW: Fill = Fill {
-    color: faded(rgb(0x05070F), 0.35),
-    radius: 4.0 * PX,
-    ..EMPTY
-};
-
-/// The colors of something that can be pressed: a brick that stands out.
+/// The colors of something that can be pressed.
 #[derive(Clone, Copy, Debug)]
 pub struct Paint {
     pub face: Color,
     pub hover: Color,
-    pub light: Color,
-    pub side: Color,
+    pub border: Color,
     pub text: Color,
 }
 
@@ -180,126 +111,118 @@ pub struct Paint {
 #[derive(Clone, Copy, Debug)]
 pub struct Look {
     pub card: Surface,
-    /// A group on a card.
-    pub group: Surface,
-    /// A button that is not special.
-    pub brick: Paint,
-    /// Where text can be typed: its face, and its upper edge, which lies in the shade.
-    pub field: [Color; 2],
+    /// A button that is not special, the one that most people want, and one that takes something
+    /// away for good.
+    pub button: Paint,
+    pub primary: Paint,
+    pub danger: Paint,
+    /// What values move in, and where text can be typed.
+    pub groove: Fill,
+    /// How far a value goes, or that something is on.
+    pub value: Color,
+    /// What one moves, and the option that is chosen.
+    pub handle: Color,
+    pub option: Color,
     /// A list that lies over everything else, and the entry that the mouse is at.
     pub list: [Color; 2],
-    /// Tabs that are not chosen, and their upper edge.
-    pub tab: [Color; 2],
-    /// The upper edge of the one that is.
-    pub chosen_tab: Color,
-    /// What sliders and the like move in, and its upper edge.
-    pub groove: [Color; 2],
-    /// The groove of a switch that is off.
-    pub off: [Color; 2],
 }
-
-pub const DAY: Look = Look {
-    card: CLOUD,
-    group: Surface {
-        fill: Fill {
-            color: rgb(0xCDD7E8),
-            border: rgb(0xA3B1CC),
-            ..GROUP
-        },
-        ..CLOUD
-    },
-    brick: WHITE_BRICK,
-    field: [rgb(0xEEF2FA), rgb(0xB9C5DB)],
-    list: [rgb(0xEEF2FA), rgb(0xC9D5EA)],
-    tab: [DEEP_STORM, rgb(0x35406A)],
-    chosen_tab: WHITE,
-    groove: [DEEP_STORM, rgb(0x151A30)],
-    off: [rgb(0x56618A), rgb(0x3A4468)],
-};
 
 pub const NIGHT: Look = Look {
-    card: DUSK,
-    group: Surface {
+    card: Surface {
         fill: Fill {
-            color: rgb(0x2C3557),
-            border: rgb(0x3F4A73),
-            ..GROUP
-        },
-        line: rgb(0x414C76),
-        ..DUSK
-    },
-    brick: Paint {
-        face: rgb(0x4B5888),
-        hover: rgb(0x5D6CA2),
-        light: rgb(0x7886BB),
-        side: rgb(0x2A3358),
-        text: WHITE,
-    },
-    field: [rgb(0x161B32), rgb(0x0C1020)],
-    list: [rgb(0x333D64), rgb(0x4B5888)],
-    tab: [rgb(0x171C34), rgb(0x2B3459)],
-    chosen_tab: GOLD,
-    groove: [rgb(0x12162B), rgb(0x090C1A)],
-    off: [rgb(0x465280), rgb(0x343E66)],
-};
-
-const GROUP: Fill = Fill {
-    radius: 3.0 * PX,
-    border_width: PX,
-    ..EMPTY
-};
-
-pub(crate) const WHITE_BRICK: Paint = Paint {
-    face: rgb(0xF3F6FC),
-    hover: rgb(0xFFFFFF),
-    light: rgb(0xFFFFFF),
-    side: rgb(0x93A1C0),
-    text: INK,
-};
-
-pub(crate) const GOLD_BRICK: Paint = Paint {
-    face: GOLD,
-    hover: rgb(0xFFD35C),
-    light: rgb(0xFFEBA6),
-    side: rgb(0xC47C10),
-    text: INK,
-};
-
-pub(crate) const RED_BRICK: Paint = Paint {
-    face: BRICK,
-    hover: rgb(0xEA6A4E),
-    light: rgb(0xF7A48C),
-    side: rgb(0x8C2A1B),
-    text: WHITE,
-};
-
-impl Look {
-    /// A dark groove for something that moves in it.
-    pub(crate) fn groove(&self) -> Fill {
-        let [color, light] = self.groove;
-        Fill {
-            color,
-            radius: 2.0 * PX,
-            border: INK,
+            color: COAL,
+            border: faded(BONE, 0.09),
             border_width: PX,
-            light,
             ..EMPTY
-        }
-    }
-}
+        },
+        text: BONE,
+        dim: rgb(0x98958D),
+        accent: BRASS,
+        line: faded(BONE, 0.08),
+        hover: faded(BONE, 0.05),
+    },
+    button: Paint {
+        face: STONE,
+        hover: rgb(0x3A3C42),
+        border: faded(BONE, 0.07),
+        text: BONE,
+    },
+    primary: Paint {
+        face: rgb(0xCFCABD),
+        hover: BONE,
+        border: [0.0; 4],
+        text: COAL,
+    },
+    danger: Paint {
+        face: rgb(0x4A2A24),
+        hover: rgb(0x6B372C),
+        border: faded(BONE, 0.07),
+        text: rgb(0xEBCFC6),
+    },
+    groove: Fill {
+        color: rgb(0x0E0F11),
+        border: faded(BONE, 0.09),
+        border_width: PX,
+        ..EMPTY
+    },
+    value: rgb(0x9D9A91),
+    handle: BONE,
+    option: rgb(0x34363C),
+    list: [rgb(0x202125), rgb(0x34363C)],
+};
+
+pub const DAY: Look = Look {
+    card: Surface {
+        fill: Fill {
+            color: rgb(0xCCC8BE),
+            border: faded(COAL, 0.35),
+            border_width: PX,
+            ..EMPTY
+        },
+        text: COAL,
+        dim: rgb(0x55534D),
+        accent: rgb(0x6E5018),
+        line: faded(COAL, 0.13),
+        hover: faded(BONE, 0.45),
+    },
+    button: Paint {
+        face: rgb(0xDEDAD1),
+        hover: rgb(0xECE9E1),
+        border: faded(COAL, 0.22),
+        text: COAL,
+    },
+    primary: Paint {
+        face: STONE,
+        hover: rgb(0x43464D),
+        border: [0.0; 4],
+        text: BONE,
+    },
+    danger: Paint {
+        face: rgb(0xC9A79B),
+        hover: rgb(0xD6B4A8),
+        border: faded(COAL, 0.22),
+        text: rgb(0x4A1A10),
+    },
+    groove: Fill {
+        color: rgb(0xB5B1A6),
+        border: faded(COAL, 0.22),
+        border_width: PX,
+        ..EMPTY
+    },
+    value: rgb(0x5F5D57),
+    handle: COAL,
+    option: rgb(0xE4E1D9),
+    list: [rgb(0xDEDAD1), rgb(0xCCC8BE)],
+};
 
 impl Paint {
-    /// A brick of this color. `glow` is how much the mouse is over it, and `press` how far it is
-    /// pushed down, both from 0 to 1.
-    pub fn fill(&self, glow: f32, press: f32, depth: f32) -> Fill {
+    /// `glow` is how much the mouse is over it, and `press` how far it is pushed down, both from 0
+    /// to 1.
+    pub fn fill(&self, glow: f32, press: f32) -> Fill {
         Fill {
-            color: mix(self.face, self.hover, glow),
-            radius: 2.0 * PX,
-            border: INK,
+            color: mix(self.face, self.hover, glow * (1.0 - press)),
+            border: self.border,
             border_width: PX,
-            light: self.light,
-            side: self.side,
-            depth: depth * (1.0 - press),
             ..EMPTY
         }
     }
@@ -322,16 +245,21 @@ mod tests {
     fn text_can_be_read_on_every_surface() {
         // Glass is hardest to read on when there is snow behind it.
         let over_snow = |c: Color| mix(rgb(0xFFFFFF), [c[0], c[1], c[2], 1.0], c[3]);
-        for surface in [DAY.card, DAY.group, NIGHT.card, NIGHT.group, WALL, GLASS] {
+        for surface in [DAY.card, NIGHT.card, GLASS] {
             let ground = over_snow(surface.fill.color);
             assert!(contrast(surface.text, ground) > 6.0, "{surface:?}");
             assert!(contrast(surface.accent, ground) > 4.0, "{surface:?}");
             assert!(contrast(surface.dim, ground) > 4.0, "{surface:?}");
         }
-        for paint in [DAY.brick, GOLD_BRICK] {
-            assert!(contrast(paint.text, paint.face) > 7.0, "{paint:?}");
+        for look in [DAY, NIGHT] {
+            for paint in [look.button, look.primary, look.danger] {
+                for face in [paint.face, paint.hover] {
+                    assert!(contrast(paint.text, face) > 5.0, "{paint:?}");
+                }
+            }
+            for color in [look.option, look.list[0], look.list[1], look.groove.color] {
+                assert!(contrast(look.card.text, color) > 6.0, "{color:?}");
+            }
         }
-        assert!(contrast(RED_BRICK.text, RED_BRICK.face) > 3.5);
-        assert!(contrast(NIGHT.brick.text, NIGHT.brick.face) > 4.5);
     }
 }

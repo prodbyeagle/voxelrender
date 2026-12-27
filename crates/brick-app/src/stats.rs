@@ -99,9 +99,9 @@ impl Stats {
         for (i, ms) in self.recent.iter().enumerate() {
             let height = ((ms / GRAPH_MS).min(1.0) * GRAPH_HEIGHT / PX).ceil() * PX;
             let color = if *ms > SLOW_MS {
-                theme::BRICK
+                theme::RUST
             } else {
-                theme::GOLD
+                theme::GLASS.dim
             };
             let bar = Rect::new(start + i as f32 * PX, area.bottom() - height, PX, height);
             ui.painter.rect(bar, Fill::plain(color));

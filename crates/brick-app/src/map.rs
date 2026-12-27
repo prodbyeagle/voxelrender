@@ -1,10 +1,9 @@
 //! The map that M opens: how it is moved and turned, the waypoints on it, and what is written
 //! around it. `brick-map` draws the land.
 
-use crate::icons;
 use crate::input::{BACKSPACE, Input, key};
 use crate::look::{shortest_turn, walk_direction};
-use crate::waypoints::{self, ICONS, LONGEST_NAME, Waypoint, Waypoints};
+use crate::waypoints::{self, KINDS, LONGEST_NAME, Waypoint, Waypoints};
 use brick_core::{Vec3, error, math::smoothstep};
 use brick_gen::{Terrain, WaterKind};
 use brick_gpu::{Commands, Device, Texture};
@@ -12,7 +11,7 @@ use brick_map::{Block, Explored, Lens, Light, Map, Scene, View, WIDTHS};
 use brick_render::Camera;
 use brick_ui::theme::PX;
 use brick_ui::{
-    Align, Badge, Button, Card, Choice, Color, Field, Fill, Item, Rect, Scroll, Size, Slot, Ui,
+    Align, Badge, Button, Card, Choice, Color, Field, Fill, Item, Rect, Scroll, Size, Swatch, Ui,
     View as Panel, theme,
 };
 use std::f32::consts::TAU;
@@ -63,8 +62,11 @@ const DIVE: f32 = 0.85;
 const FALL: f32 = 0.45;
 
 /// Sizes on the map as a share of the width of the land, so that they stay the same on screen.
-const ICON_SIDE: f64 = 0.0369;
-const ICON_HEIGHT: f64 = 0.058;
+const MARK_BLOCK: f64 = 0.0041;
+const MARK_HEIGHT: f64 = 0.058;
+/// How many blocks the marks of waypoints reach from their middle.
+const MARK_REACH: i32 = 4;
+const MARK_EDGE: [f32; 3] = [0.06, 0.06, 0.07];
 const ARROW_PIXEL: f64 = 0.0062;
 const TRAIL_GAP: f64 = 0.011;
 const ROUTE_GAP: f64 = 0.021;
@@ -84,7 +86,7 @@ const MODES_SIZE: (f32, f32) = (126.0 * PX, 20.0 * PX);
 const ARROW: [&str; 7] = [
     "...#...", "...#...", "..###..", "..###..", ".#####.", ".##.##.", ".#...#.",
 ];
-const ARROW_COLOR: [f32; 3] = [0.98, 0.40, 0.60];
+const ARROW_COLOR: [f32; 3] = [0.94, 0.92, 0.87];
 
 /// What the player chose to do on the map.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -495,7 +497,7 @@ impl MapScreen {
     fn point_at(&self, cursor: [f32; 2], points: &Waypoints) -> Option<usize> {
         let near = |(i, point): (usize, &Waypoint)| {
             let (at, _) = self.within(point.at);
-            let [x, y] = self.on_screen(at, self.view.width * ICON_HEIGHT)?;
+            let [x, y] = self.on_screen(at, self.view.width * MARK_HEIGHT)?;
             let away = (x - cursor[0]).hypot(y - cursor[1]);
             (away < 26.0).then_some((i, away))
         };
@@ -810,7 +812,7 @@ impl MapScreen {
         let count = (length / gap) as usize;
         let phase = f64::from(self.seconds * 1.4) % 1.0;
         // Bright on dark, or it would get lost over a forest of the same color.
-        let color = linear(ICONS[target.icon].color.map(|c| 0.35 * c + 0.65));
+        let color = linear(KINDS[target.kind].color.map(|c| 0.35 * c + 0.65));
         let yaw = ((end[0] - start[0]) as f32).atan2(-(end[1] - start[1]) as f32);
         for i in 0..count {
             let t = (i as f64 + phase) / count as f64;
@@ -851,9 +853,8 @@ impl MapScreen {
                 let aside = (column.0 as f64 - 3.0) * size;
                 let ahead = (3.0 - row as f64) * size;
                 let half = size as f32 * 0.5;
-                // Wider white blocks below make an outline.
-                for (below, wide, color) in
-                    [(0.0, 1.0, ARROW_COLOR), (size * 0.9, 2.1, [1.0, 1.0, 1.0])]
+                // Wider dark blocks below make an outline.
+                for (below, wide, color) in [(0.0, 1.0, ARROW_COLOR), (size * 0.9, 2.1, MARK_EDGE)]
                 {
                     models.blocks.push(Block {
                         at: [
@@ -903,7 +904,7 @@ impl MapScreen {
     fn add_waypoints(&self, models: &mut Models, points: &Waypoints) {
         let width = self.view.width;
         for (i, point) in points.all().iter().enumerate() {
-            let icon = &ICONS[point.icon];
+            let color = KINDS[point.kind].color;
             let (at, is_near) = self.within(point.at);
             let is_target = points.target_index() == Some(i);
             let is_marked = self.selected == Some(i);
@@ -928,10 +929,8 @@ impl MapScreen {
                 () if is_target => 1.12,
                 () => 1.0,
             };
-            let image = icons::image(icon.picture);
-            let side = image.width as f64;
-            let size = width * ICON_SIDE / side * grow * f64::from(self.grown());
-            let y = ground + width * (ICON_HEIGHT + f64::from(fall) + float);
+            let size = width * MARK_BLOCK * grow * f64::from(self.grown());
+            let y = ground + width * (MARK_HEIGHT + f64::from(fall) + float);
             // Faces the eye, and sways a little. The chosen one does so more.
             let sway = if is_marked {
                 (self.seconds * 2.2).sin() * 0.7
@@ -940,19 +939,21 @@ impl MapScreen {
             };
             let yaw = self.view.yaw + sway;
             let (sin, cos) = (f64::from(yaw.sin()), f64::from(yaw.cos()));
-            let middle = (side - 1.0) * 0.5;
             let half = size as f32 * 0.5;
-            for (i, [r, g, b, alpha]) in image.pixels.iter().enumerate() {
-                if *alpha < 128 {
-                    continue;
-                }
-                let (column, row) = (i % image.width, i / image.width);
-                let color = [*r, *g, *b].map(|c| f32::from(c) / 255.0);
-                let aside = (column as f64 - middle) * size;
+            // A square on its corner, with a dark line around it.
+            for i in 0..(2 * MARK_REACH + 1).pow(2) {
+                let [column, row] = [i % (2 * MARK_REACH + 1), i / (2 * MARK_REACH + 1)];
+                let [aside, up] = [column - MARK_REACH, MARK_REACH - row];
+                let color = match aside.abs() + up.abs() {
+                    MARK_REACH => MARK_EDGE,
+                    0..MARK_REACH => color,
+                    _ => continue,
+                };
+                let aside = f64::from(aside) * size;
                 models.blocks.push(Block {
                     at: [
                         at[0] + aside * cos,
-                        y + (middle - row as f64) * size,
+                        y + f64::from(up) * size,
                         at[1] + aside * sin,
                     ],
                     size: [half, half, half * 1.7],
@@ -965,26 +966,26 @@ impl MapScreen {
                 continue;
             }
             // A thread of light down to the exact place, and a tall one for where the player goes.
-            let below = width * (ICON_HEIGHT + float) - size * middle;
+            let below = width * (MARK_HEIGHT + float) - size * f64::from(MARK_REACH);
             let thin = width * 0.0011;
             models
                 .beams
-                .push(beam(at, ground, below.max(thin), thin, icon.color, 0.95));
+                .push(beam(at, ground, below.max(thin), thin, color, 0.95));
             if is_target {
                 let tall = width * 0.30;
                 models
                     .beams
-                    .push(beam(at, ground, tall, thin * 3.2, icon.color, 0.55));
+                    .push(beam(at, ground, tall, thin * 3.2, color, 0.55));
             }
             if is_marked || is_target {
                 let t = (self.seconds * 0.55 + i as f32 * 0.37) % 1.0;
                 let reach = width * (0.008 + 0.028 * f64::from(t));
-                self.add_ring(models, at, reach, 1.0 - t, icon.color);
+                self.add_ring(models, at, reach, 1.0 - t, color);
             }
             if age < 2.2 {
                 let t = (age - 1.0) / 1.2;
                 let reach = width * (0.01 + 0.07 * f64::from(t));
-                self.add_ring(models, at, reach, 1.5 * (1.0 - t), icon.color);
+                self.add_ring(models, at, reach, 1.5 * (1.0 - t), color);
             }
         }
     }
@@ -1056,7 +1057,7 @@ impl MapScreen {
             if point.name.is_empty() || !is_marked(i) && !is_near {
                 continue;
             }
-            let above = self.view.width * (ICON_HEIGHT * 1.75);
+            let above = self.view.width * (MARK_HEIGHT * 1.75);
             let Some([x, y]) = self.on_screen(at, above) else {
                 continue;
             };
@@ -1112,8 +1113,8 @@ impl MapScreen {
         };
         let (left, bottom) = (MARGIN, self.size.1 - MARGIN);
         for (text, up, size, color) in [
-            (name, 27.0 * PX, Size::Large, theme::WHITE),
-            (&text, 6.0 * PX, Size::Body, theme::MIST),
+            (name, 27.0 * PX, Size::Large, theme::BONE),
+            (&text, 6.0 * PX, Size::Body, theme::GLASS.dim),
         ] {
             let at = [left, bottom - up];
             ui.painter.text(text, at, size, Align::Left, color);
@@ -1127,7 +1128,6 @@ impl MapScreen {
         self.covered.push(area);
         let dial = Fill {
             radius: COMPASS,
-            light: [0.0; 4],
             ..theme::GLASS.fill
         };
         ui.painter.rect(area, dial);
@@ -1138,13 +1138,13 @@ impl MapScreen {
             let at = [x + sin * reach, y - cos * reach];
             if name.is_empty() {
                 let dot = Rect::around(at, [PX; 2]);
-                ui.painter.rect(dot, Fill::plain(theme::MIST));
+                ui.painter.rect(dot, Fill::plain(theme::GLASS.dim));
                 continue;
             }
             let (size, color) = if i == 0 {
-                (Size::Bold, theme::GOLD)
+                (Size::Bold, theme::BRASS)
             } else {
-                (Size::Small, theme::MIST)
+                (Size::Small, theme::GLASS.dim)
             };
             ui.painter.text(name, at, size, Align::Center, color);
         }
@@ -1225,12 +1225,12 @@ impl MapScreen {
             Rect::new(right - width, y - 5.0 * PX, 2.0 * PX, 5.0 * PX),
             Rect::new(right - 2.0 * PX, y - 5.0 * PX, 2.0 * PX, 5.0 * PX),
         ] {
-            ui.painter.rect(line, Fill::plain(theme::WHITE));
+            ui.painter.rect(line, Fill::plain(theme::BONE));
         }
         let at = [right - width * 0.5, y - 10.0 * PX];
         let text = describe_distance(length);
         ui.painter
-            .text(&text, at, Size::Small, Align::Center, theme::WHITE);
+            .text(&text, at, Size::Small, Align::Center, theme::BONE);
     }
 
     fn show_keys(&self, ui: &mut Ui) {
@@ -1284,7 +1284,7 @@ impl MapScreen {
                     for (i, away) in order {
                         let point = &points.all()[i];
                         let item = Item::new(&point.name)
-                            .icon(ICONS[point.icon].picture)
+                            .color(KINDS[point.kind].paint())
                             .detail(describe_distance(away))
                             .chosen(points.target_index() == Some(i));
                         if item.show(ui) {
@@ -1304,7 +1304,7 @@ impl MapScreen {
         let point = points.all()[i].clone();
         let is_target = points.target_index() == Some(i);
         let away = describe_distance(distance(point.at, player));
-        let mut icon = point.icon;
+        let mut kind = point.kind;
         let (mut wants_walk, mut wants_travel, mut wants_removal) = (false, false, false);
         // Nobody travels to where they have never been.
         let is_known = self.is_known(point.at);
@@ -1315,11 +1315,11 @@ impl MapScreen {
                 .editing(is_naming)
                 .hint("Name")
                 .show(ui);
-            Panel::grid(6).gap(2.0 * PX).show(ui, |ui| {
-                for (i, choice) in ICONS.iter().enumerate() {
-                    let slot = Slot::new().icon(choice.picture).chosen(i == icon);
-                    if slot.show(ui) {
-                        icon = i;
+            Panel::grid(6).gap(5.0 * PX).show(ui, |ui| {
+                for (i, choice) in KINDS.iter().enumerate() {
+                    let swatch = Swatch::new(choice.paint());
+                    if swatch.chosen(i == kind).show(ui) {
+                        kind = i;
                     }
                 }
             });
@@ -1337,9 +1337,9 @@ impl MapScreen {
         if clicked_name {
             self.is_naming = true;
         }
-        if icon != point.icon {
+        if kind != point.kind {
             if let Some(point) = points.get_mut(i) {
-                point.icon = icon;
+                point.kind = kind;
             }
             points.save();
         }
@@ -1551,7 +1551,7 @@ mod tests {
         assert!(distance(player.points.all()[0].at, place) < width);
         // Its picture floats above the place.
         player.rest();
-        let height = player.screen.view.width * ICON_HEIGHT;
+        let height = player.screen.view.width * MARK_HEIGHT;
         let at = player.points.all()[0].at;
         let picture = player.screen.on_screen(at, height).unwrap();
         player.click([200.0, 700.0]);
@@ -1708,7 +1708,7 @@ mod tests {
             .map(|i| [here[0] + 250.0 + 20.0 * f64::from(i), here[1]])
             .find(|at| {
                 let at = player.screen.snap(*at);
-                waypoints::suggest(&player.around.terrain, at, &[]).icon != waypoints::FLAG
+                waypoints::suggest(&player.around.terrain, at, &[]).kind != waypoints::FLAG
             })
             .expect("only plain land");
         assert!(player.screen.is_known(there), "creative shows everything");
@@ -1721,7 +1721,7 @@ mod tests {
         player
             .screen
             .add_waypoint(there, &player.around, &mut player.points);
-        assert_eq!(player.points.all()[0].icon, waypoints::FLAG);
+        assert_eq!(player.points.all()[0].kind, waypoints::FLAG);
         // From higher up, one sees further.
         let meters = f64::from(player.around.terrain.settings().scale.meters());
         let far = [here[0] + 80.0, here[1]];
@@ -1736,7 +1736,7 @@ mod tests {
         let _pool = AutoreleasePool::new();
         let mut player = Player::new();
         let device = Device::system_default().expect("no Metal device");
-        let mut ui = Ui::new(&device, icons::images()).unwrap();
+        let mut ui = Ui::new(&device, &[]).unwrap();
         // Until the land has risen, there is nothing around it.
         (0..100).for_each(|_| _ = player.step(MIDDLE, 0.02));
         let modes = player.screen.modes();

@@ -7,9 +7,8 @@ it.
 ![All components](ui.jpg)
 
 To see and try all of them: debug menu (Tab) → Welt → **UI-Bausteine**. Without the game:
-`cargo run -p brick-ui --example gallery -- gallery.png`, with `LOOK=day` in front for the light colors. The
-code of that screen is
-`crates/brick-ui/src/gallery.rs`, and good to copy from.
+`cargo run -p brick-ui --example gallery -- gallery.png`, with `LOOK=day` in front for the light
+colors. The code of that screen is `crates/brick-ui/src/gallery.rs`, and good to copy from.
 
 ## How it works
 
@@ -17,10 +16,10 @@ The interface is built anew in every frame. A component is made with `new`, gets
 after the other, and is there after `show`:
 
 ```rust
-Text::new("Angekommen").size(Size::Large).color(theme::GOLD).show(ui);
+Text::new("Angekommen").size(Size::Large).color(theme::BRASS).show(ui);
 
-if Button::new("Spielen").icon(icons::PLAY).primary().show(ui) {
-    start();
+if Button::new("Speichern").primary().show(ui) {
+    save();
 }
 
 Slider::new("Lautstärke", &mut volume, (0.0, 1.0)).step(0.05).usual(0.8).text("80 %").show(ui);
@@ -50,11 +49,11 @@ Slider::new("Lautstärke", &mut volume, (0.0, 1.0)).step(0.05).usual(0.8).text("
 | `Badge::new(text)` | `icon`, `size`, `at` | A short note over the world |
 | `Progress::new(share)` | `color`, `width`, `height`, `steps` | Health, or how far something is |
 | `Line::show(ui)` | | |
-| `Bricks::new(word)` | `color`, `brick`, `width`, `storm` | A word made of bricks |
+| `Bricks::new(word)` | `color`, `side` | A word with a brick for each pixel, for the name of the game |
 
 | To press | Properties | |
 |---|---|---|
-| `Button::new(label)` | `icon`, `primary`, `danger`, `large`, `small`, `align`, `width`, `fit`, `disabled` | |
+| `Button::new(label)` | `icon`, `primary`, `danger`, `quiet`, `large`, `small`, `align`, `width`, `fit`, `disabled` | `quiet` is only text, for menus over the world |
 | `Item::new(label)` | `detail`, `icon`, `color`, `chosen` | An entry of a list |
 | `Slot::new()` | `icon`, `count`, `key`, `chosen` | A square of an inventory |
 | `Swatch::new(color)` | `chosen` | A color |
@@ -95,21 +94,25 @@ In a row, things are as wide as they need to be. In a column, controls and butto
 
 ## The look
 
-Everything is in `theme.rs`: colors, sizes, and the surfaces that things lie on.
+The world is colorful, so the interface is not: coal, stone and bone, flat, with thin lines in
+between. Everything is in `theme.rs`: colors, sizes, and the surfaces that things lie on.
 
-- **One grid.** A pixel of a letter, an icon and an outline are all `theme::PX` points wide. Sizes are
+- **One accent.** `BRASS` marks what is chosen: a line below a tab or an option, or next to an entry.
+  Nothing is filled with it. `RUST`, `MOSS` and `SLATE` are for things with a meaning, such as health.
+  A `danger` button takes something away for good.
+- **One light button.** `primary` is what most people want to do next. At most one is in sight.
+- **Text before boxes.** The main menu and the pause menu are only text over the darkened world.
+  Cards are for what needs room, such as settings. Titles are large, and headings small and dim.
+- **No icons.** Names say what things are. Many components can show a picture with `icon`, and `Slot`
+  is made for things that one carries, but no screen uses that at the moment.
+- **One grid.** A pixel of a letter and of an outline are both `theme::PX` points wide. Sizes are
   multiples of it, as in `4.0 * PX`. Nothing is scaled: larger letters have more pixels, not larger
   ones. `Ui::sharp_scale` picks a scale at which these cover whole pixels of the screen.
-- **Dark and light.** `ui.look` is `theme::NIGHT` or `theme::DAY`, and holds the colors of cards, groups,
+- **Dark and light.** `ui.look` is `theme::NIGHT` or `theme::DAY`, and holds the colors of cards,
   buttons and so on. The player chooses with **Dunkle Menüs** in the settings, and dark is the
   default. Whatever is over the world while playing is the same in both.
-- **Surfaces.** `ui.look.card` and `ui.look.group` in menus, `WALL` for titles, `GLASS` over the world. A
-  surface knows which colors can be read on it, and components take them from there. So the same
-  `Text` works on all of them.
-- **Bricks.** What can be pressed stands out and has an outline. What holds a value is a dark groove.
-  `GOLD` is what is on or chosen, and the one button that most people want. `BRICK` red takes
-  something away.
-- **Icons** get their outline by themselves, and are smoothed when they are large.
+- **Surfaces.** `ui.look.card` in menus, `GLASS` over the world. A surface knows which colors can be
+  read on it, and components take them from there. So the same `Text` works on both.
 
 ## A component of one's own
 
@@ -118,8 +121,8 @@ there, and `ui.surface()` has the colors:
 
 ```rust
 let area = ui.reserve(20.0 * PX);
-ui.painter.rect(area, Fill::round(theme::SKY, 2.0 * PX));
-ui.painter.text("Hallo", area.middle(), Size::Body, Align::Center, theme::WHITE);
+ui.painter.rect(area, Fill::plain(theme::SLATE));
+ui.painter.text("Hallo", area.middle(), Size::Body, Align::Center, theme::INK);
 ```
 
 For one that is used more than once, add it to `brick-ui` next to the others, and show it in the

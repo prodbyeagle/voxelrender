@@ -38,14 +38,14 @@ A switch on the map chooses between two kinds. In **Survival**, land that you ha
 | Wheel | Zoom towards the mouse |
 | Drag with the right button | Turn and tilt |
 | Q and E | Turn |
-| Double click, or N | Set a waypoint. Its picture and name fit the place, and both can be changed |
+| Double click, or N | Set a waypoint. Its color and name fit the place, and both can be changed |
 | Click on a waypoint | Walk there, travel there at once if you know the place, or remove it |
 | Space | Back to where you are |
 | Click on the compass | North up |
 | H, Tab | Statistics on and off |
 | M, Esc | Close |
 
-On the way to a waypoint, a column of light stands over it in the world, a strip at the top shows the direction, and its picture shows where it is and how far. Waypoints are kept for every world in `waypoints.cfg`.
+On the way to a waypoint, a column of light stands over it in the world, a strip at the top shows the direction, and a mark in its color shows where it is and how far. Waypoints are kept for every world in `waypoints.cfg`.
 
 ![The map](docs/map.jpg)
 
@@ -60,8 +60,6 @@ The look of the world is in these files, which the running game picks up as you 
 | `assets/trees.cfg` | Shape, size and colors of every kind of tree and bush |
 | `assets/particles/*.cfg` | Effects made of particles, like snow and fire. [README.md](assets/particles/README.md) explains them, `cargo run --release -- --stage` shows them all on a testing ground, and `--editor` changes them in the game |
 | `assets/presets.cfg` | Presets in the debug menu |
-
-Icons are PNG files of 9x9 pixels in `assets/icons`. A new one only has to be put there: after the next build, `icon = name` shows it next to a biome or preset.
 
 Menus and the HUD are built from components, such as buttons, cards and dropdowns. [docs/ui.md](docs/ui.md) lists them with their properties, and the debug menu shows all of them under **UI-Bausteine**.
 

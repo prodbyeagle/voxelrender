@@ -166,7 +166,7 @@ impl Relief {
         let x0 = area.x + theme::PADDING;
         let name = format!("Karte, {}", ZOOMS[self.zoom].0);
         let at = [x0, area.y + title * 0.5];
-        painter.text(&name, at, Size::Bold, Align::Left, theme::WHITE);
+        painter.text(&name, at, Size::Bold, Align::Left, theme::BONE);
 
         let size = inner / CELLS as f32;
         let meters_per_cell = grid.cell as f32 * terrain.settings().scale.meters();
@@ -213,16 +213,16 @@ impl Relief {
         let [lowest, highest] = grid.range();
         let line = top + inner + 11.0 * PX;
         let text = format!("Höchster Punkt {highest:.0} m, tiefster {lowest:.0} m");
-        painter.text(&text, [x0, line], Size::Small, Align::Left, theme::WHITE);
+        painter.text(&text, [x0, line], Size::Small, Align::Left, theme::BONE);
         // The colors of heights.
         let width = inner / HEIGHTS.len() as f32;
         for (i, (meters, [r, g, b])) in HEIGHTS.iter().enumerate() {
             let (x, y) = (x0 + i as f32 * width, line + 13.0 * PX);
             let swatch = Rect::new(x, y - 3.0 * PX, 6.0 * PX, 6.0 * PX);
-            painter.rect(swatch, Fill::round([*r, *g, *b, 1.0], PX));
+            painter.rect(swatch, Fill::plain([*r, *g, *b, 1.0]));
             let at = [x + 8.0 * PX, y];
             let label = format!("{meters:.0}");
-            painter.text(&label, at, Size::Small, Align::Left, theme::MIST);
+            painter.text(&label, at, Size::Small, Align::Left, theme::GLASS.dim);
         }
     }
 }
@@ -265,12 +265,12 @@ pub fn mark_camera(
             at[0] + flat[0] / length * reach,
             at[1] + flat[1] / length * reach,
         ];
-        painter.rect(Rect::around(dot, [2.0 * PX; 2]), Fill::plain(theme::WHITE));
+        painter.rect(Rect::around(dot, [2.0 * PX; 2]), Fill::plain(theme::BONE));
     }
     let mark = Fill {
         border: theme::INK,
         border_width: PX,
-        ..Fill::round(theme::GOLD, 2.0 * PX)
+        ..Fill::plain(theme::BRASS)
     };
     painter.rect(Rect::around(at, [6.0 * PX; 2]), mark);
 }

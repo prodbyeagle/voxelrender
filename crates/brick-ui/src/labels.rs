@@ -3,14 +3,14 @@
 use crate::layout::Wide;
 use crate::painter::{Align, Color, Fill, Picture, Rect, Vec2};
 use crate::text::Size;
-use crate::theme::{self, PX, WHITE_BRICK};
+use crate::theme::{self, PX};
 use crate::ui::Ui;
 use std::borrow::Cow;
 
 /// Text, in one line or in several.
 ///
 /// ```ignore
-/// Text::new("Angekommen").size(Size::Large).color(theme::GOLD).show(ui);
+/// Text::new("Angekommen").size(Size::Large).color(theme::BRASS).show(ui);
 /// Text::new(description).dim().wrap().show(ui);
 /// ```
 #[must_use = "it is only there after `show`"]
@@ -175,19 +175,23 @@ impl<'a> Key<'a> {
 
     pub fn show(self, ui: &mut Ui) {
         let area = ui.place(Wide::Fixed(self.width(ui)), KEY_HEIGHT);
+        let surface = ui.surface();
         let cap = Rect {
             width: Self::cap(ui, self.name),
             ..area
         };
-        ui.painter.rect(cap, WHITE_BRICK.fill(0.0, 0.0, 2.0 * PX));
+        let fill = Fill {
+            color: surface.hover,
+            border: theme::faded(surface.text, 0.22),
+            border_width: PX,
+            ..Fill::default()
+        };
+        let painter = &mut ui.painter;
+        painter.rect(cap, fill);
         let [x, y] = cap.middle();
-        let at = [x, y - PX];
-        ui.painter
-            .text(self.name, at, Size::Body, Align::Center, theme::INK);
-        let at = [cap.right() + theme::GAP, y - PX];
-        let color = ui.surface().text;
-        ui.painter
-            .text(self.action, at, Size::Body, Align::Left, color);
+        painter.text(self.name, [x, y], Size::Body, Align::Center, surface.text);
+        let at = [cap.right() + theme::GAP, y];
+        painter.text(self.action, at, Size::Body, Align::Left, surface.dim);
     }
 }
 
@@ -257,7 +261,7 @@ impl<'a> Badge<'a> {
         }
         let at = [area.right() - 5.0 * PX, y];
         ui.painter
-            .text(self.text, at, self.size, Align::Right, theme::WHITE);
+            .text(self.text, at, self.size, Align::Right, theme::GLASS.text);
     }
 }
 
@@ -326,13 +330,14 @@ impl<'a> Heading<'a> {
 
     pub fn show(self, ui: &mut Ui) {
         // Closer to what it belongs to than to what comes before.
-        let above = if ui.is_first() { 0.0 } else { 6.0 * PX };
-        let wanted = ui.painter.measure(self.text, Size::Bold);
-        let area = ui.place(Wide::Fill(wanted), Size::Bold.line() + above);
-        let text = ui.painter.shorten(self.text, Size::Bold, area.width);
-        let at = [area.x + PX, area.bottom() - Size::Bold.line() * 0.5];
-        let color = ui.surface().accent;
-        ui.painter.text(&text, at, Size::Bold, Align::Left, color);
+        let above = if ui.is_first() { 0.0 } else { 9.0 * PX };
+        let line = Size::Small.line() + 2.0 * PX;
+        let wanted = ui.painter.measure(self.text, Size::Small);
+        let area = ui.place(Wide::Fill(wanted), line + above);
+        let text = ui.painter.shorten(self.text, Size::Small, area.width);
+        let at = [area.x, area.bottom() - line * 0.5];
+        let color = ui.surface().dim;
+        ui.painter.text(&text, at, Size::Small, Align::Left, color);
     }
 }
 
@@ -350,7 +355,7 @@ impl Line {
 /// How much there is of something: health, or how far something is done.
 ///
 /// ```ignore
-/// Progress::new(health).color(theme::BRICK).steps(10).show(ui);
+/// Progress::new(health).color(theme::RUST).steps(10).show(ui);
 /// ```
 #[must_use = "it is only there after `show`"]
 pub struct Progress {
@@ -366,8 +371,8 @@ impl Progress {
     pub fn new(share: f32) -> Self {
         Self {
             share: share.clamp(0.0, 1.0),
-            color: theme::GOLD,
-            height: 8.0 * PX,
+            color: theme::BONE,
+            height: 6.0 * PX,
             width: None,
             steps: 0,
         }
@@ -399,33 +404,24 @@ impl Progress {
     pub fn show(self, ui: &mut Ui) {
         let wide = self.width.map_or(Wide::Fill(60.0 * PX), Wide::Fixed);
         let area = ui.place(wide, self.height);
-        ui.painter.rect(area, ui.look.groove());
-        ui.painter.pour(area, self.share, self.color);
+        // It may lie over the world, so it is the same in all looks.
+        let fill = Fill {
+            border: theme::GLASS.line,
+            border_width: PX,
+            ..theme::GLASS.fill
+        };
+        ui.painter.rect(area, fill);
         let inside = area.inset(PX);
+        let filled = Rect {
+            width: inside.width * self.share,
+            ..inside
+        };
+        ui.fill(filled, self.color);
         for step in 1..self.steps {
             let x = inside.x + inside.width * step as f32 / self.steps as f32;
             let line = Rect::new((x / PX).round() * PX, inside.y, PX, inside.height);
-            ui.fill(line, theme::faded(theme::INK, 0.55));
+            ui.fill(line, theme::faded(theme::INK, 0.6));
         }
-    }
-}
-
-impl crate::Painter {
-    /// Fills a groove with a color, up to a share of its width.
-    pub(crate) fn pour(&mut self, groove: Rect, share: f32, color: Color) {
-        let inside = groove.inset(PX);
-        let fill = Fill {
-            color,
-            radius: PX,
-            light: theme::mix(color, theme::WHITE, 0.55),
-            shade: theme::mix(color, theme::INK, 0.25),
-            ..Fill::default()
-        };
-        let filled = Rect {
-            width: inside.width * share,
-            ..inside
-        };
-        self.rect(filled, fill);
     }
 }
 

@@ -23,7 +23,7 @@ pub struct Dropdown<'a> {
 const BUTTON: f32 = 19.0 * PX;
 const ENTRY: f32 = 19.0 * PX;
 /// Between the edge of the list and its entries.
-const EDGE: f32 = 3.0 * PX;
+const EDGE: f32 = 2.0 * PX;
 
 impl<'a> Dropdown<'a> {
     /// Without a name, it takes up the whole width.
@@ -75,18 +75,17 @@ impl<'a> Dropdown<'a> {
             ui.answer(Feedback::Pressed);
         }
 
-        let brick = ui.look.brick;
+        let paint = ui.look.button;
         let glow = if popup.is_some() { 1.0 } else { response.glow };
-        ui.painter.rect(button, brick.fill(glow, 0.0, 2.0 * PX));
+        ui.painter.rect(button, paint.fill(glow, 0.0));
         let face = Rect {
             x: button.x + 6.0 * PX,
             width: button.width - 22.0 * PX,
-            height: button.height - 2.0 * PX,
             ..button
         };
         let name = self.options.get(*self.chosen).copied().unwrap_or_default();
         let picture = self.pictures.get(*self.chosen).copied();
-        ui.caption(face, name, picture, Size::Body, Align::Left, brick.text);
+        ui.caption(face, name, picture, Size::Body, Align::Left, paint.text);
         // An arrow that points down, or up while it is open.
         let middle = [button.right() - 10.0 * PX, face.middle()[1]];
         for i in 0..3 {
@@ -98,7 +97,7 @@ impl<'a> Dropdown<'a> {
                 2.0 * half - PX,
                 PX,
             );
-            ui.fill(row, brick.text);
+            ui.fill(row, paint.text);
         }
         if let Some(popup) = popup {
             self.show_list(ui, &popup);
@@ -107,7 +106,7 @@ impl<'a> Dropdown<'a> {
 
     /// Where the list goes: below the button, or above it if there is more room.
     fn open(&self, ui: &Ui, owner: Id, button: Rect) -> Popup {
-        let height = ENTRY * self.options.len() as f32 + 2.0 * EDGE + 3.0 * PX;
+        let height = ENTRY * self.options.len() as f32 + 2.0 * EDGE;
         let below = button.bottom() + PX;
         let above = button.y - PX - height;
         let fits_below = below + height <= ui.size()[1] - theme::GAP;
@@ -157,35 +156,31 @@ impl<'a> Dropdown<'a> {
     fn show_list(&self, ui: &mut Ui, popup: &Popup) {
         ui.painter.raise(true);
         ui.painter.set_clip(None);
-        let shadow = Rect {
-            y: popup.area.y + 3.0 * PX,
-            ..popup.area
-        };
-        ui.painter.rect(shadow, theme::SHADOW);
         let card = ui.look.card;
         let [face, marked] = ui.look.list;
+        // Dark around it, so that it can be told from what is below.
+        let around = theme::faded(theme::INK, 0.5);
+        ui.fill(popup.area.inset(-PX), around);
         let mut fill = card.fill;
-        (fill.radius, fill.color) = (3.0 * PX, face);
+        fill.color = face;
         ui.painter.rect(popup.area, fill);
         for (i, option) in self.options.iter().enumerate() {
             let entry = Self::entry(popup, i);
             if i == popup.marked {
-                let lit = crate::Fill::round(marked, 2.0 * PX);
-                ui.painter.rect(entry, lit);
+                ui.fill(entry, marked);
             }
             let is_chosen = i == *self.chosen;
             if is_chosen {
                 let mark = Rect::new(entry.x, entry.y + 3.0 * PX, 2.0 * PX, ENTRY - 6.0 * PX);
-                ui.fill(mark, theme::BRICK);
+                ui.fill(mark, card.accent);
             }
             let inside = Rect {
                 x: entry.x + 5.0 * PX,
                 width: entry.width - 8.0 * PX,
                 ..entry
             };
-            let size = if is_chosen { Size::Bold } else { Size::Body };
             let picture = self.pictures.get(i).copied();
-            ui.caption(inside, option, picture, size, Align::Left, card.text);
+            ui.caption(inside, option, picture, Size::Body, Align::Left, card.text);
         }
         ui.painter.raise(false);
         let outer = ui.scrolls.last().map(|(_, view)| *view);

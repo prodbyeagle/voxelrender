@@ -618,7 +618,7 @@ impl Editor {
             self.finish_name();
             self.go_to(i);
         }
-        let button = small_buttons(ui, 2, [("Neu", None), ("Kopieren", None)]);
+        let button = small_buttons(ui, 2, ["Neu", "Kopieren"]);
         if let Some(button) = button {
             let names: Vec<_> = self.drafts.iter().map(|d| d.effect.name.clone()).collect();
             let mut effect = if button == 0 {
@@ -663,7 +663,7 @@ impl Editor {
         }
         let chosen = self.layer;
         let layers = &mut self.drafts[self.chosen].effect.layers;
-        let buttons = [("Neu", None), ("Kopieren", None), ("Löschen", None)];
+        let buttons = ["Neu", "Kopieren", "Löschen"];
         match small_buttons(ui, buttons.len(), buttons) {
             Some(button @ (0 | 1)) => {
                 let names: Vec<_> = layers.iter().map(|layer| layer.name.clone()).collect();
@@ -882,7 +882,7 @@ fn change_colors(
     if let Some(i) = swatches(ui, MOST_COLORS, &shown, marked) {
         *chosen = (marked != Some(i)).then(|| (i, hue_of(screen(&layer.colors[i]))));
     }
-    match small_buttons(ui, 2, [("Mehr", None), ("Weniger", None)]) {
+    match small_buttons(ui, 2, ["Mehr", "Weniger"]) {
         Some(0) if layer.colors.len() < MOST_COLORS => {
             // Next to the chosen one, as something in between is easier to change than to find.
             let at = marked.unwrap_or(layer.colors.len() - 1);

@@ -1,17 +1,17 @@
-//! The windows of the interface: cards with a wall of bricks at the top, and groups on them.
+//! The windows of the interface: cards with a title, and groups on them.
 
 use crate::labels::Heading;
 use crate::layout::{Anchor, At, High, Shape};
-use crate::painter::{Align, Fill, Picture, Rect};
+use crate::painter::{Align, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, INK, PADDING, PX, WALL};
+use crate::theme::{self, PADDING, PX};
 use crate::ui::{Feedback, Ui};
 use std::borrow::Cow;
 
 /// A window with a title. What is in it goes from top to bottom.
 ///
 /// ```ignore
-/// Card::new("Einstellungen").icon(icons::GEAR).tabs(&PAGES, &mut page).at(area).show(ui, |ui| {
+/// Card::new("Einstellungen").tabs(&PAGES, &mut page).at(area).show(ui, |ui| {
 ///     Scroll::new().show(ui, |ui| show_page(ui, page));
 ///     is_done = Button::new("Fertig").primary().show(ui);
 /// });
@@ -21,12 +21,12 @@ pub struct Card<'a> {
     title: Cow<'a, str>,
     hint: Cow<'a, str>,
     picture: Option<Picture>,
-    tabs: Option<(&'a [(&'a str, Picture)], &'a mut usize)>,
+    tabs: Option<(&'a [&'a str], &'a mut usize)>,
     shape: Shape,
 }
 
-const TITLE: f32 = 30.0 * PX;
-const TAB: f32 = 21.0 * PX;
+const TITLE: f32 = 34.0 * PX;
+const TAB: f32 = 19.0 * PX;
 
 impl<'a> Card<'a> {
     pub fn new(title: impl Into<Cow<'a, str>>) -> Self {
@@ -36,7 +36,6 @@ impl<'a> Card<'a> {
             picture: None,
             tabs: None,
             shape: Shape {
-                has_shadow: true,
                 gap: theme::GAP,
                 ..Shape::default()
             },
@@ -55,9 +54,9 @@ impl<'a> Card<'a> {
         self
     }
 
-    /// Pages to choose from. Without room for their names, there are only pictures, and a name
-    /// shows up under the mouse.
-    pub fn tabs(mut self, pages: &'a [(&'a str, Picture)], chosen: &'a mut usize) -> Self {
+    /// Pages to choose from. Without room for their names, those are cut off, and a whole one shows
+    /// up under the mouse.
+    pub fn tabs(mut self, pages: &'a [&'a str], chosen: &'a mut usize) -> Self {
         self.tabs = Some((pages, chosen));
         self
     }
@@ -96,9 +95,8 @@ impl<'a> Card<'a> {
     pub fn show<R>(mut self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> R {
         let tabs = if self.tabs.is_some() { TAB } else { 0.0 };
         let head = TITLE + tabs;
-        let foot = PADDING + theme::CARD_DEPTH;
         self.shape.surface = Some(ui.look.card);
-        self.shape.pad = [PADDING, head + PADDING, PADDING, foot];
+        self.shape.pad = [PADDING, head + PADDING, PADDING, PADDING];
         ui.contain("card", self.shape, |ui, area| {
             let head = Rect {
                 height: head,
@@ -110,129 +108,115 @@ impl<'a> Card<'a> {
     }
 
     fn show_head(self, ui: &mut Ui, head: Rect) {
-        // The wall goes on below, where it is cut off, so that only its upper corners are round.
-        ui.painter.set_clip(Some(head));
-        let wall = Rect {
-            height: head.height + 2.0 * WALL.fill.radius,
-            ..head
-        };
-        ui.painter.rect(wall, WALL.fill);
+        let surface = ui.surface();
         let y = head.y + TITLE * 0.5 + PX;
-        let mut left = head.x + PADDING;
+        let (mut left, end) = (head.x + PADDING, head.right() - PADDING);
+        let painter = &mut ui.painter;
         if let Some(picture) = self.picture {
-            let side = ui.painter.picture_side(picture, true);
-            let at = [left + side * 0.5, y];
-            ui.painter.picture(picture, at, true, 1.0);
+            let side = painter.picture_side(picture, true);
+            painter.picture(picture, [left + side * 0.5, y], true, 1.0);
             left += side + 6.0 * PX;
         }
-        let end = head.right() - PADDING;
-        let painter = &mut ui.painter;
         let room = end - left;
         let title = painter.shorten(&self.title, Size::Large, room);
-        painter.text(&title, [left, y], Size::Large, Align::Left, WALL.text);
+        painter.text(&title, [left, y], Size::Large, Align::Left, surface.text);
         let room = room - painter.measure(&title, Size::Large) - 2.0 * theme::GAP;
         if painter.measure(&self.hint, Size::Small) <= room {
-            painter.text(&self.hint, [end, y], Size::Small, Align::Right, WALL.dim);
+            let at = [end, y + 2.0 * PX];
+            painter.text(&self.hint, at, Size::Small, Align::Right, surface.dim);
         }
+        let edge = Rect::new(head.x + PX, head.bottom() - PX, head.width - 2.0 * PX, PX);
+        ui.fill(edge, surface.line);
         if let Some((pages, chosen)) = self.tabs {
-            let area = Rect::new(
-                head.x + 5.0 * PX,
-                head.bottom() - TAB,
-                head.width - 10.0 * PX,
-                TAB,
-            );
+            let width = head.width - 2.0 * PADDING;
+            let area = Rect::new(head.x + PADDING, head.bottom() - TAB, width, TAB);
             show_tabs(ui, area, pages, chosen);
-        } else {
-            let edge = Rect::new(head.x, head.bottom() - PX, head.width, PX);
-            ui.fill(edge, INK);
         }
-        let outer = ui.scrolls.last().map(|(_, view)| *view);
-        ui.painter.set_clip(outer);
     }
 }
 
-/// Tabs like those of folders: the chosen one belongs to the page below.
-fn show_tabs(ui: &mut Ui, area: Rect, pages: &[(&str, Picture)], chosen: &mut usize) {
+/// Names next to each other, with a line below the chosen one.
+fn show_tabs(ui: &mut Ui, area: Rect, pages: &[&str], chosen: &mut usize) {
+    const WIDEST: f32 = 16.0 * PX;
+    const CLOSEST: f32 = 5.0 * PX;
     let id = ui.id("tabs");
     let response = ui.interact(id, area);
-    let gap = 2.0 * PX;
-    let width = (area.width + gap) / pages.len() as f32;
+    let count = pages.len() as f32;
+    let widths = |size| -> Vec<f32> {
+        let names = pages.iter();
+        names.map(|name| ui.painter.measure(name, size)).collect()
+    };
+    let gap = |widths: &[f32]| (area.width - widths.iter().sum::<f32>()) / (count - 1.0).max(1.0);
+    let (mut size, mut wide) = (Size::Body, widths(Size::Body));
+    if gap(&wide) < CLOSEST {
+        (size, wide) = (Size::Small, widths(Size::Small));
+    }
+    // Without room for that either, names are cut off and all are equally wide.
+    let is_tight = gap(&wide) < CLOSEST;
+    if is_tight {
+        wide.fill((area.width + CLOSEST) / count - CLOSEST);
+    }
+    let gap = gap(&wide).min(WIDEST);
+    let mut left = area.x;
+    let tabs: Vec<Rect> = wide
+        .into_iter()
+        .map(|width| {
+            let tab = Rect::new(left, area.y, width, area.height);
+            left += width + gap;
+            tab
+        })
+        .collect();
     let cursor = ui.input.cursor;
+    let is_over = |tab: &Rect| {
+        let around = Rect::new(tab.x - gap * 0.5, tab.y, tab.width + gap, tab.height);
+        around.contains(cursor)
+    };
     let before = *chosen;
-    if response.is_clicked {
-        *chosen = ((cursor[0] - area.x) / width) as usize;
+    if response.is_clicked
+        && let Some(tab) = tabs.iter().position(is_over)
+    {
+        *chosen = tab;
     }
     let step = response.change.signum() as isize;
     *chosen = chosen.saturating_add_signed(step).min(pages.len() - 1);
     if *chosen != before {
         ui.answer(Feedback::Pressed);
     }
-    let has_room = |(name, picture): &(&str, Picture)| {
-        let side = ui.painter.picture_side(*picture, false);
-        ui.painter.measure(name, Size::Bold) + side + 12.0 * PX <= width - gap
-    };
-    let has_names = pages.iter().all(has_room);
-    let look = ui.look;
-    let edge = area.bottom() - PX;
-    ui.fill(
-        Rect::new(area.x - 5.0 * PX, edge, area.width + 10.0 * PX, PX),
-        INK,
-    );
-    for (i, (name, picture)) in pages.iter().enumerate() {
-        let is_chosen = i == *chosen;
-        let tab = Rect::new(area.x + width * i as f32, area.y, width - gap, TAB);
-        let is_lit = response.is_hovered && tab.contains(cursor);
-        let lower = if is_chosen { 0.0 } else { 2.0 * PX };
-        let (color, light, text) = if is_chosen {
-            (look.card.fill.color, look.chosen_tab, look.card.text)
-        } else if is_lit {
-            (theme::rgb(0x5C6A9C), theme::rgb(0x7D8BBC), WALL.text)
+    let surface = ui.surface();
+    for (i, (name, tab)) in pages.iter().zip(&tabs).enumerate() {
+        let is_lit = response.is_hovered && is_over(tab);
+        let color = if i == *chosen || is_lit {
+            surface.text
         } else {
-            (look.tab[0], look.tab[1], WALL.dim)
+            surface.dim
         };
-        let face = Fill {
-            color,
-            radius: 3.0 * PX,
-            border: INK,
-            border_width: PX,
-            light,
-            ..Fill::default()
-        };
-        // Its lower end is hidden: behind the page, or behind the line above it.
-        let shape = Rect {
-            y: tab.y + lower,
-            height: TAB + 6.0 * PX,
-            ..tab
-        };
-        ui.painter.rect(shape, face);
-        if !is_chosen {
-            ui.fill(Rect::new(tab.x, edge, tab.width, PX), INK);
-        }
-        let label = Rect {
-            y: tab.y + lower,
-            height: TAB - lower,
-            ..tab
-        };
-        let size = if is_chosen { Size::Bold } else { Size::Body };
-        let shown = if has_names { name } else { "" };
-        ui.caption(label, shown, Some(*picture), size, Align::Center, text);
-        if is_lit && !has_names {
+        let shown = ui.painter.shorten(name, size, tab.width);
+        let at = [tab.x, tab.middle()[1] - PX];
+        ui.painter.text(&shown, at, size, Align::Left, color);
+        if is_lit && is_tight {
             ui.tip = Some(((*name).into(), [tab.middle()[0], tab.bottom() + 2.0 * PX]));
         }
     }
+    let goal = tabs[*chosen];
+    let mark = Rect {
+        x: ui.approach(id, 1, goal.x - area.x) + area.x,
+        y: area.bottom() - 2.0 * PX,
+        width: goal.width,
+        height: 2.0 * PX,
+    };
+    ui.fill(mark, surface.accent);
     if response.is_focused {
-        let y = area.bottom() - 4.0 * PX;
-        let mark = Rect::new(
-            area.x + width * *chosen as f32 + 3.0 * PX,
-            y,
-            width - gap - 6.0 * PX,
-            2.0 * PX,
+        let around = Rect::new(
+            goal.x - 2.0 * PX,
+            goal.y + PX,
+            goal.width + 4.0 * PX,
+            goal.height - 5.0 * PX,
         );
-        ui.fill(mark, theme::SKY);
+        ui.mark_focus(&response, around);
     }
 }
 
-/// Rows that belong together, on a darker part of a card, with a title above.
+/// Rows that belong together, with a title above.
 ///
 /// ```ignore
 /// Group::new("Licht").show(ui, |ui| {
@@ -256,8 +240,7 @@ impl<'a> Group<'a> {
             Heading::new(self.title).show(ui);
         }
         let shape = Shape {
-            surface: Some(ui.look.group),
-            pad: [8.0 * PX, PX, 8.0 * PX, PX],
+            bleed: theme::BLEED,
             gap: 0.0,
             ..Shape::default()
         };

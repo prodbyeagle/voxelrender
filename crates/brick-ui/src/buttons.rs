@@ -3,7 +3,7 @@
 use crate::layout::Wide;
 use crate::painter::{Align, Color, Fill, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, GOLD_BRICK, PX, Paint, RED_BRICK};
+use crate::theme::{self, PX, Paint, Surface};
 use crate::ui::{Feedback, Ui};
 use std::borrow::Cow;
 
@@ -16,6 +16,8 @@ pub enum Kind {
     Primary,
     /// Takes something away for good.
     Danger,
+    /// Only text, for a menu that lies over the world. At the left if nothing else is asked for.
+    Quiet,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -25,11 +27,11 @@ enum Height {
     Large,
 }
 
-/// A brick that can be pressed.
+/// Something that can be pressed.
 ///
 /// ```ignore
-/// if Button::new("Spielen").icon(icons::PLAY).primary().large().show(ui) {
-///     start();
+/// if Button::new("Speichern").primary().show(ui) {
+///     save();
 /// }
 /// ```
 #[must_use = "it is only there after `show`"]
@@ -38,7 +40,7 @@ pub struct Button<'a> {
     picture: Option<Picture>,
     kind: Kind,
     height: Height,
-    align: Align,
+    align: Option<Align>,
     width: Option<f32>,
     fits: bool,
     is_disabled: bool,
@@ -51,7 +53,7 @@ impl<'a> Button<'a> {
             picture: None,
             kind: Kind::Normal,
             height: Height::Normal,
-            align: Align::Center,
+            align: None,
             width: None,
             fits: false,
             is_disabled: false,
@@ -76,6 +78,10 @@ impl<'a> Button<'a> {
         self.kind(Kind::Danger)
     }
 
+    pub fn quiet(self) -> Self {
+        self.kind(Kind::Quiet)
+    }
+
     /// For the main menu, and other places with only a few buttons.
     pub fn large(mut self) -> Self {
         self.height = Height::Large;
@@ -90,7 +96,7 @@ impl<'a> Button<'a> {
 
     /// Where the label is.
     pub fn align(mut self, align: Align) -> Self {
-        self.align = align;
+        self.align = Some(align);
         self
     }
 
@@ -115,17 +121,16 @@ impl<'a> Button<'a> {
     /// Returns whether it was pressed.
     pub fn show(self, ui: &mut Ui) -> bool {
         let is_large = self.height == Height::Large;
-        let (height, depth, pad) = match self.height {
-            Height::Large => (36.0 * PX, 4.0 * PX, 12.0 * PX),
-            Height::Normal => (22.0 * PX, 3.0 * PX, 8.0 * PX),
-            Height::Small => (19.0 * PX, 2.0 * PX, 4.0 * PX),
+        let (height, pad) = match self.height {
+            Height::Large => (30.0 * PX, 12.0 * PX),
+            Height::Normal => (22.0 * PX, 8.0 * PX),
+            Height::Small => (18.0 * PX, 4.0 * PX),
         };
-        let size = if is_large { Size::Large } else { Size::Body };
         let gap = if is_large { 8.0 * PX } else { 4.0 * PX };
         let side = self
             .picture
             .map_or(0.0, |p| ui.painter.picture_side(p, is_large) + gap);
-        let wanted = ui.painter.measure(&self.label, size) + side + 2.0 * pad;
+        let wanted = ui.painter.measure(&self.label, self.size()) + side + 2.0 * pad;
         let wide = match self.width {
             Some(width) => Wide::Fixed(width),
             None if self.fits => Wide::Fixed(wanted),
@@ -133,22 +138,20 @@ impl<'a> Button<'a> {
         };
         let area = ui.place(wide, height);
         let id = ui.id(&self.label);
-        let paint = match self.kind {
-            Kind::Normal => ui.look.brick,
-            Kind::Primary => GOLD_BRICK,
-            Kind::Danger => RED_BRICK,
-        };
         if self.is_disabled {
-            ui.faded(0.45, |ui| {
-                self.draw(ui, area, &paint, (0.0, 0.0), depth, pad)
-            });
+            ui.faded(0.4, |ui| self.draw(ui, area, (0.0, 0.0), pad));
             return false;
         }
         let response = ui.interact(id, area);
         let is_down = response.is_held && response.is_hovered;
         let press = ui.approach(id, 1, f32::from(is_down));
-        self.draw(ui, area, &paint, (response.glow, press), depth, pad);
-        ui.mark_focus(&response, area);
+        if self.kind == Kind::Quiet {
+            let glow = response.glow.max(f32::from(response.is_focused));
+            self.draw_quiet(ui, area, glow, press);
+        } else {
+            self.draw(ui, area, (response.glow, press), pad);
+            ui.mark_focus(&response, area);
+        }
         let is_pressed = response.is_released || response.is_activated;
         if is_pressed {
             ui.answer(Feedback::Pressed);
@@ -156,42 +159,50 @@ impl<'a> Button<'a> {
         is_pressed
     }
 
-    fn draw(
-        &self,
-        ui: &mut Ui,
-        area: Rect,
-        paint: &Paint,
-        (glow, press): (f32, f32),
-        depth: f32,
-        pad: f32,
-    ) {
-        let down = (depth * press / PX).round() * PX;
-        let area = Rect {
-            y: area.y + down,
-            height: area.height - down,
-            ..area
+    fn size(&self) -> Size {
+        match self.height {
+            Height::Large => Size::Large,
+            _ => Size::Body,
+        }
+    }
+
+    fn draw(&self, ui: &mut Ui, area: Rect, (glow, press): (f32, f32), pad: f32) {
+        let look = &ui.look;
+        let paint: Paint = match self.kind {
+            Kind::Primary => look.primary,
+            Kind::Danger => look.danger,
+            Kind::Normal | Kind::Quiet => look.button,
         };
-        let depth = depth - down;
-        ui.painter.rect(area, paint.fill(glow, 0.0, depth));
+        ui.painter.rect(area, paint.fill(glow, press));
         let face = Rect {
             x: area.x + pad,
             width: area.width - 2.0 * pad,
-            height: area.height - depth,
             ..area
         };
-        let size = if self.height == Height::Large {
-            Size::Large
-        } else {
-            Size::Body
+        let align = self.align.unwrap_or(Align::Center);
+        let picture = self.picture;
+        ui.caption(face, &self.label, picture, self.size(), align, paint.text);
+    }
+
+    /// Moves aside for a mark when the mouse or the keyboard is at it.
+    fn draw_quiet(&self, ui: &mut Ui, area: Rect, glow: f32, press: f32) {
+        let surface = ui.surface();
+        let aside = (glow * 8.0).round() * PX;
+        let mark = Rect {
+            y: area.y + 7.0 * PX,
+            width: 2.0 * PX,
+            height: area.height - 14.0 * PX,
+            ..area
         };
-        ui.caption(
-            face,
-            &self.label,
-            self.picture,
-            size,
-            self.align,
-            paint.text,
-        );
+        ui.fill(mark, theme::faded(surface.accent, glow));
+        let face = Rect {
+            x: area.x + aside,
+            width: area.width - aside,
+            ..area
+        };
+        let color = theme::mix(surface.dim, surface.text, glow * (1.0 - press));
+        let align = self.align.unwrap_or_default();
+        ui.caption(face, &self.label, self.picture, self.size(), align, color);
     }
 }
 
@@ -233,7 +244,7 @@ impl Ui {
 /// An entry of a list that can be clicked.
 ///
 /// ```ignore
-/// if Item::new(&point.name).detail("120 m").icon(icon).chosen(is_target).show(ui) {
+/// if Item::new(&point.name).detail("120 m").chosen(is_target).show(ui) {
 ///     go_to(point);
 /// }
 /// ```
@@ -293,10 +304,10 @@ impl<'a> Item<'a> {
         ui.fill(behind, theme::faded(surface.hover, strength));
         if self.is_chosen {
             let mark = Rect {
-                width: 3.0 * PX,
+                width: 2.0 * PX,
                 ..behind
             };
-            ui.fill(mark, theme::GOLD);
+            ui.fill(mark, surface.accent);
         }
         let y = area.middle()[1];
         let mut left = area.x;
@@ -307,22 +318,18 @@ impl<'a> Item<'a> {
             left += side + 5.0 * PX;
         }
         if let Some(color) = self.color {
-            let side = 10.0 * PX;
+            let side = 6.0 * PX;
             let dot = Rect::around([left + side * 0.5, y], [side; 2]);
-            ui.painter.rect(dot, swatch(color, theme::INK, PX));
-            left += side + 5.0 * PX;
+            ui.painter.rect(dot, sample(color, surface));
+            left += side + 6.0 * PX;
         }
         let painter = &mut ui.painter;
         let end = [area.right(), y];
         painter.text(&self.detail, end, Size::Small, Align::Right, surface.dim);
         let detail = painter.measure(&self.detail, Size::Small);
-        let size = if self.is_chosen {
-            Size::Bold
-        } else {
-            Size::Body
-        };
-        let label = painter.shorten(self.label, size, end[0] - detail - theme::GAP - left);
-        painter.text(&label, [left, y], size, Align::Left, surface.text);
+        let room = end[0] - detail - theme::GAP - left;
+        let label = painter.shorten(self.label, Size::Body, room);
+        painter.text(&label, [left, y], Size::Body, Align::Left, surface.text);
         ui.mark_focus(&response, area);
         let is_pressed = response.is_clicked || response.is_activated;
         if is_pressed {
@@ -382,28 +389,20 @@ impl<'a> Slot<'a> {
         let area = ui.place(Wide::Fixed(Self::SIDE), Self::SIDE);
         let id = ui.id("slot");
         let response = ui.interact(id, area);
-        let surface = ui.surface();
-        let is_bright = theme::brightness(surface.fill.color) > 0.5;
-        let face = if is_bright {
-            theme::rgb(0xEEF2FA)
-        } else {
-            theme::faded(theme::rgb(0x12162A), 0.72)
-        };
+        let surface = theme::GLASS;
         let fill = Fill {
-            color: theme::mix(face, theme::WHITE, 0.25 * response.glow),
-            radius: 3.0 * PX,
+            color: theme::mix(surface.fill.color, theme::BONE, 0.15 * response.glow),
             border: if self.is_chosen {
-                theme::GOLD
+                surface.text
             } else {
-                theme::INK
+                surface.line
             },
-            border_width: if self.is_chosen { 2.0 * PX } else { PX },
+            border_width: PX,
             ..Fill::default()
         };
         if self.is_chosen {
-            // Dark around the gold, or it would be lost on sand.
-            let around = Fill::round(theme::INK, 4.0 * PX);
-            ui.painter.rect(area.inset(-PX), around);
+            // Dark around the outline, or it would be lost on sand.
+            ui.fill(area.inset(-PX), theme::INK);
         }
         ui.painter.rect(area, fill);
         if let Some(picture) = self.picture {
@@ -418,9 +417,9 @@ impl<'a> Slot<'a> {
             // With an outline, as it lies over the picture.
             for [x, y] in [[-PX, 0.0], [PX, 0.0], [0.0, -PX], [0.0, PX]] {
                 let at = [at[0] + x, at[1] + y];
-                painter.text(&count, at, Size::Bold, Align::Right, theme::INK);
+                painter.text(&count, at, Size::Body, Align::Right, theme::INK);
             }
-            painter.text(&count, at, Size::Bold, Align::Right, theme::WHITE);
+            painter.text(&count, at, Size::Body, Align::Right, surface.text);
         }
         ui.mark_focus(&response, area);
         let is_pressed = response.is_clicked || response.is_activated;
@@ -431,13 +430,12 @@ impl<'a> Slot<'a> {
     }
 }
 
-fn swatch(color: Color, border: Color, border_width: f32) -> Fill {
+/// Shows a color, with an edge so that it can be seen on any surface.
+fn sample(color: Color, on: Surface) -> Fill {
     Fill {
         color,
-        radius: 2.0 * PX,
-        border,
-        border_width,
-        light: theme::faded(theme::WHITE, 0.35),
+        border: theme::faded(on.text, 0.18),
+        border_width: PX,
         ..Fill::default()
     }
 }
@@ -467,16 +465,17 @@ impl Swatch {
         let area = ui.place(Wide::Fixed(16.0 * PX), 14.0 * PX);
         let id = ui.id("swatch");
         let response = ui.interact_with_mouse(id, area);
-        if self.is_chosen {
-            let around = Fill::round(theme::INK, 3.0 * PX);
-            ui.painter.rect(area.inset(-PX), around);
+        if self.is_chosen || response.is_hovered {
+            // A ring with a gap, so that it can be told from any color.
+            let ring = Fill {
+                border: ui.surface().text,
+                border_width: PX,
+                ..Fill::default()
+            };
+            ui.painter.rect(area.inset(-2.0 * PX), ring);
         }
-        let is_lit = self.is_chosen || response.is_hovered;
-        let (border, width) = match is_lit {
-            true => (theme::WHITE, 2.0 * PX),
-            false => (theme::INK, PX),
-        };
-        ui.painter.rect(area, swatch(self.color, border, width));
+        let surface = ui.surface();
+        ui.painter.rect(area, sample(self.color, surface));
         if response.is_clicked {
             ui.answer(Feedback::Pressed);
         }

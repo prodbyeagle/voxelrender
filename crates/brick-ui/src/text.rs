@@ -186,19 +186,18 @@ impl Fonts {
         Self { glyphs, drawings }
     }
 
-    /// Every pixel of a line of capital letters in the body font: its column and row, and which
-    /// letter it belongs to.
-    pub fn pixels(&self, text: &str) -> Vec<([usize; 2], usize)> {
+    /// Column and row of every pixel of a line of capital letters in the body font.
+    pub fn pixels(&self, text: &str) -> Vec<[usize; 2]> {
         let mut pixels = Vec::new();
         let mut left = 0;
-        for (i, letter) in text.chars().enumerate() {
+        for letter in text.chars() {
             let Some(drawing) = self.drawings.get(&letter) else {
                 left += SPACE + GAP;
                 continue;
             };
             for y in 0..CAPITAL {
                 let row = drawing.row(ABOVE + y).iter().enumerate();
-                pixels.extend(row.filter(|(_, on)| **on).map(|(x, _)| ([left + x, y], i)));
+                pixels.extend(row.filter(|(_, on)| **on).map(|(x, _)| [left + x, y]));
             }
             left += drawing.width + GAP;
         }

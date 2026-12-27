@@ -1,6 +1,5 @@
 //! The debug menu: every setting, and tools to look into the world, on pages.
 
-use crate::icons;
 use crate::look::COMPASS;
 use crate::presets::{LAND_GROUP, Preset};
 use crate::relief::{self, Relief};
@@ -11,8 +10,8 @@ use brick_gen::{Biome, Terrain, WaterKind};
 use brick_render::{Camera, Holes, RingState};
 use brick_ui::theme::PX;
 use brick_ui::{
-    Align, Button, Card, Choice, Color, Dropdown, Fact, Fill, Group, Heading, Picture, Rect,
-    Scroll, Size, Slider, Toggle, Ui, View, theme,
+    Align, Button, Card, Choice, Color, Dropdown, Fact, Fill, Group, Heading, Rect, Scroll, Size,
+    Slider, Toggle, Ui, View, theme,
 };
 use brick_world::{Voxel, is_plant, main_material, materials};
 
@@ -28,16 +27,8 @@ const LOOK_METERS: f32 = 60.0;
 /// How far "higher" lifts the camera, in meters.
 const RISE_METERS: f32 = 50.0;
 
-pub const PAGES: [(&str, Picture); 9] = [
-    ("Welt", icons::GLOBE),
-    ("Land", icons::HILL),
-    ("Biome", icons::FIR),
-    ("Himmel", icons::SUN_AND_CLOUD),
-    ("Bild", icons::CAMERA),
-    ("Spieler", icons::PERSON),
-    ("Ton", icons::LOUDSPEAKER),
-    ("Info", icons::INFORMATION),
-    ("Ablauf", icons::SPANS),
+pub const PAGES: [&str; 9] = [
+    "Welt", "Land", "Biome", "Himmel", "Bild", "Spieler", "Ton", "Info", "Ablauf",
 ];
 const WORLD: usize = 0;
 const LAND: usize = 1;
@@ -216,29 +207,18 @@ pub const VOLUMES: &[&str] = &[
     "sound_in_background",
 ];
 
-/// Times of day to jump to: name, picture and hour.
-const TIMES: [(&str, Picture, f32); 4] = [
-    ("Morgen", icons::SUNRISE, 7.0),
-    ("Mittag", icons::SUN, 12.5),
-    ("Abend", icons::SUNSET, 19.3),
-    ("Nacht", icons::MOON, 0.5),
+/// Times of day to jump to, in hours.
+const TIMES: [(&str, f32); 4] = [
+    ("Morgen", 7.0),
+    ("Mittag", 12.5),
+    ("Abend", 19.3),
+    ("Nacht", 0.5),
 ];
-/// Weather to jump to: name, picture, and clouds, storm and wind.
-const WEATHER: [(&str, Picture, [f32; 3]); 3] = [
-    ("Klar", icons::SUN, [0.1, 0.0, 2.0]),
-    ("Wolkig", icons::CLOUD, [0.75, 0.0, 6.0]),
-    ("Sturm", icons::THUNDER, [0.9, 1.0, 14.0]),
-];
-/// For the names of the setting `debug_view`, in the same order.
-const VIEWS: [Picture; 8] = [
-    icons::EYE,
-    icons::BULB,
-    icons::RINGS,
-    icons::CUBE,
-    icons::PALETTE,
-    icons::DISTANCE,
-    icons::SUN,
-    icons::HOLES,
+/// Weather to jump to: clouds, storm and wind.
+const WEATHER: [(&str, [f32; 3]); 3] = [
+    ("Klar", [0.1, 0.0, 2.0]),
+    ("Wolkig", [0.75, 0.0, 6.0]),
+    ("Sturm", [0.9, 1.0, 14.0]),
 ];
 
 /// Something to do that is more than changing a setting.
@@ -316,8 +296,8 @@ pub fn show(
         height - 2.0 * theme::MARGIN,
     );
     let page = menu.page;
-    let (name, icon) = PAGES[page];
-    let card = Card::new(name).icon(icon).hint("Rechtsklick: Standardwert");
+    let name = PAGES[page];
+    let card = Card::new(name).hint("Rechtsklick: Standardwert");
     let mut chosen = page;
     let action = card.tabs(&PAGES, &mut chosen).at(area).show(ui, |ui| {
         Scroll::new().name(name).show(ui, |ui| {
@@ -374,12 +354,12 @@ pub fn show_sections(ui: &mut Ui, config: &mut Config, page: usize) {
 pub fn small_buttons<'a>(
     ui: &mut Ui,
     across: usize,
-    buttons: impl IntoIterator<Item = (&'a str, Option<Picture>)>,
+    labels: impl IntoIterator<Item = &'a str>,
 ) -> Option<usize> {
     let mut pressed = None;
     View::grid(across).gap(3.0 * PX).show(ui, |ui| {
-        for (i, (label, picture)) in buttons.into_iter().enumerate() {
-            if Button::new(label).icon(picture).small().show(ui) {
+        for (i, label) in labels.into_iter().enumerate() {
+            if Button::new(label).small().show(ui) {
                 pressed = Some(i);
             }
         }
@@ -390,15 +370,15 @@ pub fn small_buttons<'a>(
 fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> Option<Action> {
     let mut action = None;
     View::grid(2).show(ui, |ui| {
-        for (label, icon, wanted) in [
-            ("Zum Start", icons::HOUSE, Action::GoToStart),
-            ("Neue Welt", icons::GLOBE, Action::NewWorld),
-            ("Partikel-Editor", icons::CAMPFIRE, Action::OpenEditor),
-            ("UI-Bausteine", icons::CUBE, Action::ShowComponents),
-            ("Als Preset sichern", icons::DISK, Action::SavePreset),
-            ("Alles auf Standard", icons::RESET, Action::ResetSettings),
+        for (label, wanted) in [
+            ("Zum Start", Action::GoToStart),
+            ("Neue Welt", Action::NewWorld),
+            ("Partikel-Editor", Action::OpenEditor),
+            ("UI-Bausteine", Action::ShowComponents),
+            ("Als Preset sichern", Action::SavePreset),
+            ("Alles auf Standard", Action::ResetSettings),
         ] {
-            if Button::new(label).icon(icon).show(ui) {
+            if Button::new(label).show(ui) {
                 action = Some(wanted);
             }
         }
@@ -417,11 +397,10 @@ fn world_page(ui: &mut Ui, menu: &mut Menu, config: &Config, world: &World) -> O
 fn land_page(ui: &mut Ui, menu: &mut Menu, config: &mut Config, world: &World) -> Option<Action> {
     let mut action = None;
     View::grid(2).show(ui, |ui| {
-        if Button::new("Neue Welt").icon(icons::GLOBE).show(ui) {
+        if Button::new("Neue Welt").show(ui) {
             action = Some(Action::NewWorld);
         }
-        let reset = Button::new("Land auf Standard").icon(icons::RESET);
-        if reset.show(ui) {
+        if Button::new("Land auf Standard").show(ui) {
             let defaults = Config::default();
             let land = SECTIONS.iter().filter(|(page, ..)| *page == LAND);
             for key in land.flat_map(|(_, _, keys)| *keys) {
@@ -455,7 +434,7 @@ fn preset_buttons(ui: &mut Ui, world: &World, shown: impl Fn(&str) -> bool) -> O
     {
         if shown(&group[0].group) {
             Heading::new(&group[0].group).show(ui);
-            let names = group.iter().map(|p| (p.name.as_str(), p.icon));
+            let names = group.iter().map(|preset| preset.name.as_str());
             if let Some(i) = small_buttons(ui, PRESETS_PER_ROW, names) {
                 action = Some(Action::ApplyPreset(first + i));
             }
@@ -474,18 +453,14 @@ fn biomes_page(ui: &mut Ui, world: &mut World) -> Option<Action> {
     let reachable: Vec<usize> = (0..world.biomes.len())
         .filter(|&i| world.enabled[i])
         .collect();
-    let names = reachable.iter().map(|&i| biome_label(&world.biomes[i]));
+    let names = reachable.iter().map(|&i| world.biomes[i].name.as_str());
     if let Some(i) = small_buttons(ui, BIOMES_PER_ROW, names) {
         action = Some(Action::GoToBiome(reachable[i]));
     }
 
     Heading::new("An und aus").show(ui);
     let before = world.enabled.to_vec();
-    let all = [
-        ("Alle an", None),
-        ("Nur das hier", None),
-        ("Alle umkehren", None),
-    ];
+    let all = ["Alle an", "Nur das hier", "Alle umkehren"];
     match small_buttons(ui, all.len(), all) {
         Some(0) => world.enabled.fill(true),
         Some(1) => {
@@ -498,8 +473,7 @@ fn biomes_page(ui: &mut Ui, world: &mut World) -> Option<Action> {
     }
     Group::new("").show(ui, |ui| {
         for (on, biome) in world.enabled.iter_mut().zip(world.biomes) {
-            let (name, icon) = biome_label(biome);
-            Toggle::new(name, on).icon(icon).usual(true).show(ui);
+            Toggle::new(&biome.name, on).usual(true).show(ui);
         }
     });
     if !world.enabled.contains(&true) {
@@ -510,26 +484,22 @@ fn biomes_page(ui: &mut Ui, world: &mut World) -> Option<Action> {
     action
 }
 
-fn biome_label(biome: &Biome) -> (&str, Option<Picture>) {
-    let icon = biome.icon.as_deref().and_then(icons::by_name);
-    (&biome.name, icon)
-}
-
 fn sky_tools(ui: &mut Ui, config: &mut Config) {
     Heading::new("Tageszeit").show(ui);
-    let times = TIMES.map(|(name, picture, _)| (name, Some(picture)));
+    let times = TIMES.map(|(name, _)| name);
     if let Some(i) = small_buttons(ui, times.len(), times) {
-        config.time = TIMES[i].2;
+        config.time = TIMES[i].1;
     }
     Heading::new("Wetter").show(ui);
-    let weather = WEATHER.map(|(name, picture, _)| (name, Some(picture)));
+    let weather = WEATHER.map(|(name, _)| name);
     if let Some(i) = small_buttons(ui, weather.len(), weather) {
-        [config.clouds, config.storm, config.wind] = WEATHER[i].2;
+        [config.clouds, config.storm, config.wind] = WEATHER[i].1;
     }
     let mut stopped = config.time_speed == 0.0;
     Group::new("").show(ui, |ui| {
-        let toggle = Toggle::new("Zeit anhalten", &mut stopped).icon(icons::CLOCK);
-        toggle.usual(true).show(ui);
+        Toggle::new("Zeit anhalten", &mut stopped)
+            .usual(true)
+            .show(ui);
     });
     if stopped {
         config.time_speed = 0.0;
@@ -542,10 +512,10 @@ fn player_tools(ui: &mut Ui, menu: &mut Menu, flying: &mut bool) -> Option<Actio
     let mut action = None;
     View::grid(2).show(ui, |ui| {
         let rise = format!("{RISE_METERS:.0} m höher");
-        if Button::new(rise).icon(icons::UP).show(ui) {
+        if Button::new(rise).show(ui) {
             action = Some(Action::Rise(RISE_METERS));
         }
-        if Button::new("Auf den Boden").icon(icons::DOWN).show(ui) {
+        if Button::new("Auf den Boden").show(ui) {
             action = Some(Action::Land);
         }
     });
@@ -774,13 +744,8 @@ fn draw_map(ui: &mut Ui, menu: &mut Menu, world: &World) {
         for (color, name, is_on) in water.into_iter().chain(biomes) {
             let line = ui.reserve(11.0 * PX);
             let y = line.middle()[1];
-            let dot = Rect::around([line.x + 4.0 * PX, y], [8.0 * PX; 2]);
-            let fill = Fill {
-                border: theme::INK,
-                border_width: PX,
-                ..Fill::round(color, PX)
-            };
-            ui.painter.rect(dot, fill);
+            let dot = Rect::around([line.x + 3.0 * PX, y], [6.0 * PX; 2]);
+            ui.painter.rect(dot, Fill::plain(color));
             let surface = ui.surface();
             let shade = if is_on { surface.text } else { surface.dim };
             let at = [line.x + 12.0 * PX, y];
@@ -821,7 +786,6 @@ pub fn bent_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: 
         let default = default as usize;
         if setting.key == "debug_view" {
             Dropdown::new(setting.label, setting.names, &mut chosen)
-                .icons(&VIEWS)
                 .usual(default)
                 .show(ui);
         } else {
@@ -848,7 +812,6 @@ pub fn bent_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::presets;
 
     #[test]
     fn every_setting_with_a_label_is_shown_once() {
@@ -864,18 +827,6 @@ mod tests {
     #[test]
     fn sections_are_on_pages_that_exist() {
         assert!(SECTIONS.iter().all(|(page, ..)| *page < PAGES.len()));
-    }
-
-    #[test]
-    fn everything_that_should_have_an_icon_has_one() {
-        assert_eq!(find("debug_view").unwrap().names.len(), VIEWS.len());
-        for biome in &brick_gen::included().0 {
-            assert!(biome_label(biome).1.is_some(), "{}", biome.name);
-        }
-        let presets = presets::parse(presets::INCLUDED).unwrap();
-        for preset in presets.iter().filter(|preset| preset.group == "Wetter") {
-            assert!(preset.icon.is_some(), "{}", preset.name);
-        }
     }
 
     #[test]

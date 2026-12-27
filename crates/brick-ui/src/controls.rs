@@ -4,7 +4,7 @@
 use crate::layout::Wide;
 use crate::painter::{Align, Picture, Rect};
 use crate::text::Size;
-use crate::theme::{self, GOLD_BRICK, PX, WHITE_BRICK};
+use crate::theme::{self, PX};
 use crate::ui::{Feedback, Response, Ui};
 
 /// How much of a row belongs to the control. The rest is for its name.
@@ -39,7 +39,7 @@ impl Ui {
         };
         let color = surface.text;
         self.caption(label, name, picture, Size::Body, Align::Left, color);
-        self.mark_focus(&response, area);
+        self.mark_focus(&response, area.inset(2.0 * PX));
         (response, control)
     }
 
@@ -85,7 +85,7 @@ impl<'a> Toggle<'a> {
     }
 
     pub fn show(self, ui: &mut Ui) {
-        let (width, height) = (26.0 * PX, 12.0 * PX);
+        let (width, height) = (24.0 * PX, 12.0 * PX);
         let (response, control) = ui.named_row(self.name, self.picture, width);
         let before = *self.on;
         *self.on ^= response.is_clicked || response.is_activated;
@@ -104,24 +104,14 @@ impl<'a> Toggle<'a> {
         }
         let slide = ui.approach(response.id, 1, f32::from(*self.on));
         let track = Rect::around(control.middle(), [width, height]);
-        let mut groove = ui.look.groove();
-        let [off, off_light] = ui.look.off;
-        groove.radius = 3.0 * PX;
-        groove.color = theme::mix(off, theme::GOLD, slide);
-        groove.light = theme::mix(off_light, theme::rgb(0xD0901A), slide);
+        let look = ui.look;
+        let mut groove = look.groove;
+        groove.color = theme::mix(groove.color, look.value, slide);
         ui.painter.rect(track, groove);
-        let handle = [12.0 * PX, 16.0 * PX];
-        let x = track.x - PX + (width + 2.0 * PX - handle[0]) * slide;
-        let handle = Rect::new(x, track.middle()[1] - handle[1] * 0.5, handle[0], handle[1]);
-        ui.handle(handle, response.glow);
-    }
-}
-
-impl Ui {
-    /// What one moves: a small white brick.
-    fn handle(&mut self, area: Rect, glow: f32) {
-        self.painter
-            .rect(area, WHITE_BRICK.fill(glow, 0.0, 2.0 * PX));
+        let side = height - 4.0 * PX;
+        let x = track.x + 2.0 * PX + (width - 4.0 * PX - side) * slide;
+        let handle = Rect::new(x, track.y + 2.0 * PX, side, side);
+        ui.fill(handle, theme::mix(look.value, look.handle, slide));
     }
 }
 
@@ -203,13 +193,13 @@ impl<'a> Slider<'a> {
     pub fn show(self, ui: &mut Ui) {
         /// Room for the value next to it.
         const TEXT: f32 = 46.0 * PX;
-        const HANDLE: f32 = 9.0 * PX;
+        const HANDLE: f32 = 5.0 * PX;
         let (response, control) = ui.named_row(self.name, None, ui.width() * SHARE);
         let track = Rect::new(
             control.x,
-            control.middle()[1] - 3.0 * PX,
+            control.middle()[1] - PX,
             control.width - TEXT,
-            6.0 * PX,
+            2.0 * PX,
         );
         // The handle stays on the track.
         let start = track.x + HANDLE * 0.5;
@@ -218,7 +208,7 @@ impl<'a> Slider<'a> {
         if response.is_clicked {
             // Grabbing the handle off its middle must not move it.
             let gap = cursor[0] - start - length * self.share(*self.value);
-            ui.grab = if gap.abs() < HANDLE { gap } else { 0.0 };
+            ui.grab = if gap.abs() < 2.0 * HANDLE { gap } else { 0.0 };
         }
         let mut wanted = None;
         if response.wants_reset {
@@ -241,15 +231,16 @@ impl<'a> Slider<'a> {
             }
         }
         let share = self.share(*self.value);
-        ui.painter.rect(track, ui.look.groove());
+        let look = ui.look;
         let middle = start + length * share;
-        let filled = (middle - track.x) / track.width;
-        ui.painter.pour(track, filled, theme::GOLD);
+        ui.fill(track, theme::faded(ui.surface().text, 0.16));
+        let filled = Rect {
+            width: middle - track.x,
+            ..track
+        };
+        ui.fill(filled, look.value);
         let y = track.middle()[1];
-        ui.handle(
-            Rect::around([middle, y], [HANDLE, 15.0 * PX]),
-            response.glow,
-        );
+        ui.fill(Rect::around([middle, y], [HANDLE, 12.0 * PX]), look.handle);
         let room = TEXT - theme::GAP;
         let size = if ui.painter.measure(self.text, Size::Body) <= room {
             Size::Body
@@ -307,7 +298,7 @@ impl<'a> Choice<'a> {
             return dropdown.usual(self.usual).show(ui);
         };
         let (response, control) = if self.name.is_empty() {
-            let area = ui.place(Wide::Fill(0.0), TRACK + 2.0 * PX);
+            let area = ui.place(Wide::Fill(0.0), TRACK);
             let id = ui.id("choice");
             let response = ui.interact(id, area);
             ui.mark_focus(&response, area);
@@ -333,27 +324,26 @@ impl<'a> Choice<'a> {
         *self.chosen = (*self.chosen).min(count - 1);
         ui.note_choice(before, *self.chosen);
         let slide = ui.approach(response.id, 1, *self.chosen as f32);
-        ui.painter.rect(track, ui.look.groove());
-        let brick = part(slide);
-        let brick = Rect {
-            y: brick.y - PX,
-            height: TRACK + 2.0 * PX,
-            ..brick
+        let (look, surface) = (ui.look, ui.surface());
+        ui.painter.rect(track, look.groove);
+        let shown = part(slide).inset(PX);
+        ui.fill(shown, look.option);
+        let mark = Rect {
+            y: shown.bottom() - PX,
+            height: PX,
+            ..shown
         };
-        ui.painter.rect(brick, GOLD_BRICK.fill(0.0, 0.0, 2.0 * PX));
+        ui.fill(mark, surface.accent);
         for (i, option) in self.options.iter().enumerate() {
             let part = part(i as f32);
             let is_lit = response.is_hovered && part.contains(cursor);
-            let color = if i == *self.chosen {
-                theme::INK
-            } else if is_lit {
-                theme::WHITE
+            let color = if i == *self.chosen || is_lit {
+                surface.text
             } else {
-                theme::MIST
+                surface.dim
             };
-            let [x, y] = part.middle();
-            let at = [x, y - PX];
-            ui.painter.text(option, at, size, Align::Center, color);
+            ui.painter
+                .text(option, part.middle(), size, Align::Center, color);
         }
     }
 }
@@ -397,14 +387,12 @@ impl<'a> Field<'a> {
         let area = ui.place(Wide::Fill(80.0 * PX), 22.0 * PX);
         let id = ui.id("field");
         let response = ui.interact(id, area);
-        let (card, [face, light]) = (ui.look.card, ui.look.field);
-        let mut fill = ui.look.group.fill;
-        fill.color = theme::mix(face, theme::WHITE, 0.08 * response.glow);
-        fill.border = card.fill.border;
-        fill.light = light;
+        let card = ui.look.card;
+        let mut fill = ui.look.groove;
         if self.is_editing {
-            fill.border = theme::SKY;
-            fill.border_width = 2.0 * PX;
+            fill.border = card.accent;
+        } else {
+            fill.border[3] *= 1.0 + response.glow;
         }
         ui.painter.rect(area, fill);
         let [left, y] = [area.x + 6.0 * PX, area.middle()[1]];
@@ -505,7 +493,8 @@ impl<'a> Curve<'a> {
                 }
             }
         }
-        ui.painter.rect(groove, ui.look.groove());
+        let look = ui.look;
+        ui.painter.rect(groove, look.groove);
         for (i, value) in self.values.iter().enumerate() {
             let height = inside.height * (value / self.most).clamp(0.0, 1.0);
             let bar = Rect::new(
@@ -514,9 +503,7 @@ impl<'a> Curve<'a> {
                 wide - PX,
                 height,
             );
-            let mut fill = GOLD_BRICK.fill(response.glow, 0.0, 0.0);
-            (fill.border_width, fill.radius) = (0.0, 0.0);
-            ui.painter.rect(bar, fill);
+            ui.fill(bar, theme::mix(look.value, look.handle, response.glow));
         }
         ui.mark_focus(&response, area);
     }

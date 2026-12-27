@@ -504,7 +504,7 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, place: &str) -> Result<
             return Ok(());
         }
         "components" => {
-            gallery::Gallery::default().show(ui, &icons::EXAMPLES);
+            gallery::Gallery::default().show(ui);
             return Ok(());
         }
         _ => return Err(format!("there is no screen `{name}`")),
@@ -1217,7 +1217,7 @@ impl Session {
             }
         }
         if self.screen == Screen::Components {
-            self.gallery.show(&mut self.ui, &icons::EXAMPLES);
+            self.gallery.show(&mut self.ui);
         }
         if self.screen != Screen::Game || self.loading.is_some() {
             return Ok(());

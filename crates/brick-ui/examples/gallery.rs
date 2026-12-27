@@ -8,23 +8,11 @@
 use brick_core::png;
 use brick_gpu::Device;
 use brick_sys::AutoreleasePool;
-use brick_ui::{Input, Picture, Rect, Ui, gallery, theme};
+use brick_ui::{Input, Rect, Ui, gallery, theme};
 use std::path::Path;
 
 const SIZE: [f32; 2] = [1000.0, 700.0];
 const SCALE: f32 = 2.0;
-/// Files in `assets/icons`.
-const ICONS: [&str; gallery::PICTURES] = [
-    "gear",
-    "cloud",
-    "palette",
-    "cube",
-    "loudspeaker",
-    "play",
-    "campfire",
-    "gem",
-    "heart",
-];
 
 fn main() -> Result<(), String> {
     let mut args = std::env::args().skip(1);
@@ -35,14 +23,7 @@ fn main() -> Result<(), String> {
     let cursor = number()?.zip(number()?).map(|(x, y)| [x, y]);
     let _pool = AutoreleasePool::new();
     let device = Device::system_default().ok_or("no Metal device")?;
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/icons");
-    let mut images = Vec::new();
-    for name in ICONS {
-        let bytes = std::fs::read(folder.join(name).with_extension("png"));
-        images.push(png::decode(&bytes.map_err(|e| format!("{name}: {e}"))?)?);
-    }
-    let pictures: Vec<_> = (0..images.len() as u16).map(Picture).collect();
-    let mut ui = Ui::new(&device, &images)?;
+    let mut ui = Ui::new(&device, &[])?;
     if std::env::var("LOOK").is_ok_and(|look| look == "day") {
         ui.look = theme::DAY;
     }
@@ -66,7 +47,7 @@ fn main() -> Result<(), String> {
         let grass = Rect::new(0.0, 420.0, SIZE[0], SIZE[1]);
         ui.painter
             .rect(grass, brick_ui::Fill::plain(theme::rgb(0x6F9E2E)));
-        gallery.show(&mut ui, &pictures);
+        gallery.show(&mut ui);
     }
     let mut commands = device.new_queue().new_commands();
     ui.render(&mut commands, &image);

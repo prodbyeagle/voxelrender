@@ -7,20 +7,15 @@ struct Quad {
     float4 clip;   // Left, top, right, bottom.
     float4 color;  // Not multiplied by alpha, like all others.
     float4 border; // The outline.
-    float4 light;  // A line along the upper edge.
-    float4 shade;  // A line along the lower edge.
-    float4 side;   // What one sees of its lower side.
     float4 atlas;  // Position and size in the atlas. A width of 0 makes a shape instead.
     float radius;
     float border_width;
-    float depth; // How high the lower side is.
     float pixel; // Size of the steps that everything is made of.
     uint pattern;
-    uint unused[3];
 };
 
 // `Pattern` in `src/painter.rs`.
-constant uint BRICKS = 1;
+constant uint FADING = 1;
 
 struct Corner {
     float4 position [[position]];
@@ -66,14 +61,6 @@ static float4 cut_out(texture2d<float> atlas, float2 at, float2 texel) {
     return saturate(sum);
 }
 
-// A random number from 0 to 1 for a place.
-static float random(int2 at) {
-    uint state = uint(at.x) * 73856093u ^ uint(at.y) * 19349663u;
-    state = state * 747796405u + 2891336453u;
-    uint word = ((state >> ((state >> 28) + 4)) ^ state) * 277803737u;
-    return float((word >> 22 ^ word) & 0xFFFF) / 65535.0;
-}
-
 // Whether a point belongs to a rectangle whose corners are quarter circles of square steps.
 static bool covers(float2 at, float2 size, float radius, float pixel) {
     float2 half_size = size * 0.5;
@@ -83,21 +70,6 @@ static bool covers(float2 at, float2 size, float radius, float pixel) {
     if (max(inward.x, inward.y) >= radius) return true;
     float2 middle = (floor(inward / pixel) + 0.5) * pixel;
     return distance(middle, float2(radius)) <= radius;
-}
-
-static float3 blend(float3 below, float4 above) { return mix(below, above.rgb, above.a); }
-
-// Rows of bricks, each moved by half of one against the last.
-static float3 bricks(float2 at, const device Quad &quad) {
-    const float2 brick = float2(18.0, 8.0);
-    float2 place = floor(at / quad.pixel);
-    int row = int(floor(place.y / brick.y));
-    place.x += (row & 1) != 0 ? brick.x * 0.5 : 0.0;
-    int2 number = int2(int(floor(place.x / brick.x)), row);
-    float2 inside = place - float2(number) * brick;
-    float3 color = quad.color.rgb * (0.94 + 0.12 * random(number));
-    if (inside.x == brick.x - 1.0 || inside.y == brick.y - 1.0) return blend(color, quad.shade);
-    return inside.y == 0.0 ? blend(color, quad.light) : color;
 }
 
 fragment float4 quad_fragment(Corner in [[stage_in]], const device Quad *quads [[buffer(0)]],
@@ -110,29 +82,12 @@ fragment float4 quad_fragment(Corner in [[stage_in]], const device Quad *quads [
     float2 at = in.local, size = quad.rect.zw;
     float outline = quad.border_width, pixel = quad.pixel, radius = quad.radius;
     if (!covers(at, size, radius, pixel)) discard_fragment();
-    // The outline and the lines follow the steps of the corners: they are where the shape ends
-    // close by.
+    float4 color = float4(quad.color.rgb, 1.0) * quad.color.a;
+    if (quad.pattern == FADING) return color * (1.0 - smoothstep(0.3, 1.0, at.x / size.x));
+    // The outline follows the steps of the corners: it is where the shape ends close by.
     float2 out = select(float2(-1.0), float2(1.0), at > size * 0.5);
     if (outline > 0.0 && (!covers(at + float2(out.x * outline, 0.0), size, radius, pixel) ||
                           !covers(at + float2(0.0, out.y * outline), size, radius, pixel)))
-        return float4(quad.border.rgb * quad.border.a, quad.border.a);
-
-    float2 face = size - float2(0.0, quad.depth);
-    if (quad.depth > 0.0 && !covers(at + float2(0.0, outline), face, radius, pixel) &&
-        at.y > face.y * 0.5)
-        return float4(quad.side.rgb * quad.side.a, quad.side.a);
-    float3 color;
-    if (quad.pattern == BRICKS) {
-        color = bricks(at, quad);
-    } else {
-        color = quad.color.rgb;
-        float reach = outline + pixel;
-        if (quad.light.a > 0.0 && at.y < size.y * 0.5 &&
-            !covers(at - float2(0.0, reach), size, radius, pixel))
-            color = blend(color, quad.light);
-        if (quad.shade.a > 0.0 && at.y > face.y * 0.5 &&
-            !covers(at + float2(0.0, reach), face, radius, pixel))
-            color = blend(color, quad.shade);
-    }
-    return float4(color * quad.color.a, quad.color.a);
+        color = float4(quad.border.rgb, 1.0) * quad.border.a + color * (1.0 - quad.border.a);
+    return color;
 }

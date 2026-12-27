@@ -5,7 +5,7 @@
 //! already drawn if that was wrong. A container that is new and whose contents depend on its size
 //! is hidden for one frame.
 
-use crate::painter::{Align, Fill, Rect, Vec2};
+use crate::painter::{Align, Rect, Vec2};
 use crate::theme::{self, PX, Surface};
 use crate::ui::{Id, Ui};
 
@@ -145,7 +145,8 @@ pub(crate) struct Shape {
     pub parts: usize,
     pub at: Option<At>,
     pub surface: Option<Surface>,
-    pub has_shadow: bool,
+    /// How far rows light up at the sides if there is no surface.
+    pub bleed: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -167,7 +168,7 @@ impl Default for Shape {
             parts: 0,
             at: None,
             surface: None,
-            has_shadow: false,
+            bleed: 0.0,
         }
     }
 }
@@ -320,8 +321,7 @@ impl Ui {
                 place
             }
         };
-        let backs = usize::from(shape.surface.is_some()) * 2;
-        let back = self.painter.reserve(backs);
+        let back = self.painter.reserve(usize::from(shape.surface.is_some()));
         let most = match shape.height {
             High::AtMost(most) => most,
             _ if is_fixed => height,
@@ -349,18 +349,21 @@ impl Ui {
             align: shape.align,
             bleed: shape
                 .surface
-                .map_or(0.0, |surface| left - surface.fill.border_width),
+                .map_or(shape.bleed, |surface| left - surface.fill.border_width),
             parts: shape.parts,
             is_loose: !is_fixed,
             is_new: known.is_none() && fits,
             ..Layout::window([0.0; 2])
         });
+        let was_over_world = self.painter.is_over_world;
         if let Some(surface) = shape.surface {
             self.surfaces.push(surface);
+            self.painter.is_over_world = surface.fill.color[3] < 1.0;
         }
         let result = contents(self, outer);
         if shape.surface.is_some() {
             self.surfaces.pop();
+            self.painter.is_over_world = was_over_world;
         }
         let size = self.finish(is_fixed);
         if fits && !shape.is_row {
@@ -380,14 +383,7 @@ impl Ui {
         let wanted = shape.width.unwrap_or(size[0] + left + right);
         let outer = self.settle(shape, outer, (real, wanted), first);
         if let Some(surface) = shape.surface {
-            if shape.has_shadow {
-                let below = Rect {
-                    y: outer.y + 3.0 * PX,
-                    ..outer
-                };
-                self.painter.rect_at(back, below, theme::SHADOW);
-            }
-            self.painter.rect_at(back + 1, outer, surface.fill);
+            self.painter.rect_at(back, outer, surface.fill);
         }
         // Everything in the outermost container appears at once.
         let is_outermost = shape.at.is_some() || self.layouts.len() == 1;
@@ -662,8 +658,8 @@ impl Default for Scroll<'_> {
 }
 
 /// Of the bar at the side: how wide it is, and how far it is from the contents.
-const BAR: f32 = 4.0 * PX;
-const BAR_GAP: f32 = 4.0 * PX;
+const BAR: f32 = 2.0 * PX;
+const BAR_GAP: f32 = 8.0 * PX;
 
 impl<'a> Scroll<'a> {
     pub fn new() -> Self {
@@ -704,11 +700,11 @@ impl<'a> Scroll<'a> {
 
         // What cannot be seen of the contents.
         let hidden = (content - height).max(0.0);
-        // Outlines of what is at the edges may lie a little outside.
+        // Rows light up a little outside of it, and there are lines around what is chosen.
         let seen = Rect::new(
-            view.x - 3.0 * PX,
+            view.x - theme::BLEED,
             view.y - 2.0 * PX,
-            view.width + 6.0 * PX,
+            view.width + 2.0 * theme::BLEED,
             view.height + 3.0 * PX,
         );
         let bar = (hidden > 0.0).then(|| ui.scroll_bar(id, view, content));
@@ -771,7 +767,7 @@ impl Ui {
             ..view
         };
         // Easier to hit than it looks.
-        let response = self.interact_with_mouse(id, track.inset(-2.0 * PX));
+        let response = self.interact_with_mouse(id, track.inset(-3.0 * PX));
         let height = (track.height * share).max(16.0 * PX);
         let room = track.height - height;
         let hidden = content - view.height;
@@ -788,11 +784,10 @@ impl Ui {
             (memory.goal, memory.scrolled) = (goal, goal.clamp(0.0, hidden));
         }
         let surface = self.surface();
-        self.painter
-            .rect(track, Fill::round(surface.line, 2.0 * PX));
+        self.fill(track, surface.line);
         let y = track.y + room * self.memory(owner).scrolled.clamp(0.0, hidden) / hidden;
         let color = theme::mix(surface.dim, surface.text, response.glow);
         let bar = Rect::new(track.x, y, BAR, height);
-        self.painter.rect(bar, Fill::round(color, 2.0 * PX));
+        self.fill(bar, color);
     }
 }

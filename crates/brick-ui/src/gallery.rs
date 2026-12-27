@@ -1,12 +1,12 @@
 //! Every component with its properties, to look at and to try out.
 
 use crate::layout::{Anchor, Scroll, Space, View};
-use crate::painter::{Align, Picture};
+use crate::painter::Align;
 use crate::text::Size;
 use crate::theme;
 use crate::{
-    Badge, Bricks, Button, Card, Choice, Curve, Dropdown, Fact, Field, Group, Heading, Icon, Item,
-    Key, Line, Progress, Slider, Slot, Swatch, Text, Toggle, Ui,
+    Badge, Bricks, Button, Card, Choice, Curve, Dropdown, Fact, Field, Group, Heading, Item, Key,
+    Line, Progress, Slider, Slot, Swatch, Text, Toggle, Ui,
 };
 
 /// What the components of the gallery change.
@@ -44,12 +44,9 @@ impl Default for Gallery {
     }
 }
 
-/// Needs at least this many pictures.
-pub const PICTURES: usize = 9;
-
 impl Gallery {
-    /// Fills the window. `pictures` are any that go next to names.
-    pub fn show(&mut self, ui: &mut Ui, pictures: &[Picture]) {
+    /// Fills the window.
+    pub fn show(&mut self, ui: &mut Ui) {
         let [width, height] = ui.size();
         let half = ((width - 3.0 * theme::MARGIN) * 0.5).min(480.0);
         let high = height - 2.0 * theme::MARGIN - 78.0;
@@ -57,36 +54,29 @@ impl Gallery {
             let x = theme::MARGIN + i * (half + theme::MARGIN);
             crate::Rect::new(x, theme::MARGIN, half, high)
         };
-        let pages = [
-            ("Zum Ändern", pictures[0]),
-            ("Text", pictures[1]),
-            ("Farben", pictures[2]),
-        ];
+        let pages = ["Zum Ändern", "Text", "Farben"];
         let mut page = self.page;
         Card::new("Bausteine")
-            .icon(pictures[3])
             .hint("Rechtsklick: Standardwert")
             .tabs(&pages, &mut page)
             .at(area(0.0))
             .show(ui, |ui| match self.page {
-                0 => Scroll::new().show(ui, |ui| self.values(ui, pictures)),
-                1 => Scroll::new()
-                    .name("text")
-                    .show(ui, |ui| texts(ui, pictures)),
+                0 => Scroll::new().show(ui, |ui| self.values(ui)),
+                1 => Scroll::new().name("text").show(ui, texts),
                 _ => Scroll::new().name("colors").show(ui, |ui| self.colors(ui)),
             });
         self.page = page;
         let card = Card::new("Knöpfe").hint("Esc: zurück");
         card.at(area(1.0)).show(ui, |ui| {
-            Scroll::new().show(ui, |ui| self.buttons(ui, pictures));
+            Scroll::new().show(ui, |ui| self.buttons(ui));
             Line::show(ui);
             let text = format!("{} Mal gedrückt", self.pressed);
             Fact::new("Bleibt unten stehen", text).show(ui);
         });
-        self.playing(ui, pictures);
+        self.playing(ui);
     }
 
-    fn values(&mut self, ui: &mut Ui, pictures: &[Picture]) {
+    fn values(&mut self, ui: &mut Ui) {
         Group::new("Regler").show(ui, |ui| {
             let text = format!("{:.0} %", self.volume * 100.0);
             Slider::new("Lautstärke", &mut self.volume, (0.0, 1.0))
@@ -105,15 +95,11 @@ impl Gallery {
             Toggle::new("Schatten", &mut self.is_on)
                 .usual(true)
                 .show(ui);
-            Toggle::new("Ton", &mut self.is_loud)
-                .icon(pictures[4])
-                .show(ui);
+            Toggle::new("Ton", &mut self.is_loud).show(ui);
             let levels = ["Aus", "Wenig", "Viel"];
             Choice::new("Bewegung", &levels, &mut self.quality).show(ui);
             let views = ["Normal", "Licht", "Tiefe", "Kanten"];
-            Dropdown::new("Ansicht", &views, &mut self.view)
-                .icons(&pictures[..4])
-                .show(ui);
+            Dropdown::new("Ansicht", &views, &mut self.view).show(ui);
             Curve::new("Größe", &mut self.curve, 1.0).show(ui);
         });
         Heading::new("Feld").show(ui);
@@ -123,14 +109,14 @@ impl Gallery {
 
     fn colors(&mut self, ui: &mut Ui) {
         let colors = [
-            theme::BRICK,
-            theme::GOLD,
-            theme::LEAF,
-            theme::SKY,
-            theme::STORM,
-            theme::DEEP_STORM,
-            theme::MIST,
-            theme::WHITE,
+            theme::RUST,
+            theme::BRASS,
+            theme::MOSS,
+            theme::SLATE,
+            theme::INK,
+            theme::COAL,
+            theme::STONE,
+            theme::BONE,
         ];
         View::grid(8).gap(theme::GAP).show(ui, |ui| {
             for (i, color) in colors.into_iter().enumerate() {
@@ -145,29 +131,26 @@ impl Gallery {
         Progress::new(self.volume).steps(10).height(18.0).show(ui);
     }
 
-    fn buttons(&mut self, ui: &mut Ui, pictures: &[Picture]) {
-        let mut is_pressed = Button::new("Spielen")
-            .icon(pictures[5])
-            .primary()
-            .large()
-            .show(ui);
+    fn buttons(&mut self, ui: &mut Ui) {
+        let mut is_pressed = Button::new("Spielen").primary().large().show(ui);
         View::grid(3).show(ui, |ui| {
             is_pressed |= Button::new("Normal").show(ui);
             is_pressed |= Button::new("Löschen").danger().show(ui);
             is_pressed |= Button::new("Gesperrt").disabled(true).show(ui);
         });
         View::row().show(ui, |ui| {
-            is_pressed |= Button::new("So breit wie nötig").icon(pictures[6]).show(ui);
+            is_pressed |= Button::new("So breit wie nötig").show(ui);
             Space::fill(ui);
             is_pressed |= Button::new("Klein").small().show(ui);
         });
+        is_pressed |= Button::new("Nur Text").quiet().show(ui);
         self.pressed += u32::from(is_pressed);
         Group::new("Liste").show(ui, |ui| {
             for (i, name) in ["Startpunkt", "Birkenwald", "Höhle"]
                 .into_iter()
                 .enumerate()
             {
-                let item = Item::new(name).icon(pictures[i]).detail("120 m");
+                let item = Item::new(name).detail("120 m");
                 if item.chosen(self.item == i).show(ui) {
                     self.item = i;
                 }
@@ -175,18 +158,16 @@ impl Gallery {
         });
         Heading::new("Fächer").show(ui);
         View::row().gap(3.0 * theme::PX).show(ui, |ui| {
-            for (i, picture) in pictures[..5].iter().enumerate() {
-                let slot = Slot::new().icon(*picture).count(i * 3);
-                if slot.chosen(self.slot == i).show(ui) {
+            for i in 0..6 {
+                if Slot::new().count(i * 3).chosen(self.slot == i).show(ui) {
                     self.slot = i;
                 }
             }
-            Slot::new().show(ui);
         });
     }
 
     /// How components could be used while playing: health, gold and what one carries.
-    fn playing(&mut self, ui: &mut Ui, pictures: &[Picture]) {
+    fn playing(&mut self, ui: &mut Ui) {
         View::column()
             .gap(theme::GAP)
             .align(Align::Center)
@@ -194,21 +175,16 @@ impl Gallery {
             .show(ui, |ui| {
                 View::row().gap(theme::WIDE_GAP).fit().show(ui, |ui| {
                     Progress::new(self.volume)
-                        .color(theme::BRICK)
+                        .color(theme::RUST)
                         .steps(10)
                         .width(200.0)
                         .show(ui);
-                    Badge::new("250")
-                        .icon(pictures[7])
-                        .size(Size::Bold)
-                        .show(ui);
+                    Badge::new("250 Gold").show(ui);
                 });
                 View::row().gap(3.0 * theme::PX).fit().show(ui, |ui| {
                     let keys = ["1", "2", "3", "4", "5", "6", "7", "8", "9"];
                     for (i, key) in keys.into_iter().enumerate() {
-                        let picture = pictures.get(i).copied().filter(|_| i < 6);
-                        let slot = Slot::new().key(key).icon(picture).count(i);
-                        if slot.chosen(self.slot == i).show(ui) {
+                        if Slot::new().key(key).chosen(self.slot == i).show(ui) {
                             self.slot = i;
                         }
                     }
@@ -217,7 +193,7 @@ impl Gallery {
     }
 }
 
-fn texts(ui: &mut Ui, pictures: &[Picture]) {
+fn texts(ui: &mut Ui) {
     Text::new("Riesig").size(Size::Huge).show(ui);
     Text::new("Groß: Übung macht Bäume")
         .size(Size::Large)
@@ -231,7 +207,7 @@ fn texts(ui: &mut Ui, pictures: &[Picture]) {
         .show(ui);
     Text::new("Gedämpft").dim().show(ui);
     Text::new("Mit Farbe und rechts")
-        .color(theme::BRICK)
+        .color(theme::RUST)
         .align(Align::Right)
         .show(ui);
     Text::new(
@@ -241,14 +217,6 @@ fn texts(ui: &mut Ui, pictures: &[Picture]) {
     .dim()
     .wrap()
     .show(ui);
-    View::row().show(ui, |ui| {
-        pictures[..4]
-            .iter()
-            .for_each(|picture| Icon::new(*picture).show(ui));
-        pictures[4..7]
-            .iter()
-            .for_each(|picture| Icon::new(*picture).large().show(ui));
-    });
     View::row()
         .surface(theme::GLASS)
         .pad(theme::GAP)
@@ -258,5 +226,5 @@ fn texts(ui: &mut Ui, pictures: &[Picture]) {
             Key::new("Esc").action("Zurück").show(ui);
             Key::new("M").action("Karte").show(ui);
         });
-    Bricks::new("STORM").color(theme::GOLD).storm(1.0).show(ui);
+    Bricks::new("STORM").show(ui);
 }

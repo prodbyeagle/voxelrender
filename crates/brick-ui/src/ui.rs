@@ -362,9 +362,8 @@ impl Ui {
     pub(crate) fn mark_focus(&mut self, response: &Response, around: Rect) {
         if response.is_focused {
             let ring = Fill {
-                radius: 4.0 * PX,
-                border: theme::SKY,
-                border_width: 2.0 * PX,
+                border: self.surface().accent,
+                border_width: PX,
                 ..Fill::default()
             };
             self.painter.rect(around.inset(-2.0 * PX), ring);

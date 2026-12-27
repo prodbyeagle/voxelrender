@@ -1,14 +1,13 @@
 //! What leads the player to a waypoint while playing: a strip with the directions at the top, a
-//! picture where the waypoint is, and short notes.
+//! mark where the waypoint is, and short notes.
 
-use crate::icons;
 use crate::look::{COMPASS, shortest_turn};
 use crate::map::{describe_distance, distance};
-use crate::waypoints::{ICONS, Waypoint, Waypoints};
+use crate::waypoints::{KINDS, Waypoint, Waypoints};
 use brick_gen::Terrain;
 use brick_render::Camera;
 use brick_ui::theme::PX;
-use brick_ui::{Align, Badge, Fill, Rect, Size, Ui, faded, theme};
+use brick_ui::{Align, Badge, Fill, Painter, Rect, Size, Ui, faded, theme};
 use std::f32::consts::TAU;
 
 /// Closer than this, in meters, the player has arrived.
@@ -22,9 +21,9 @@ const STRIP: f32 = 260.0 * PX;
 const STRIP_ANGLE: f32 = 2.4;
 /// Height of its middle.
 const TOP: f32 = 22.0 * PX;
-/// Pictures of waypoints stay this far from the edges of the window.
+/// The mark stays this far from the edges of the window.
 const MARGIN: f32 = 46.0;
-/// How high above the ground pictures float, in meters.
+/// How high above the ground it floats, in meters.
 const ABOVE: f64 = 2.2;
 
 #[derive(Default)]
@@ -96,7 +95,7 @@ impl Guide {
         let meters = f64::from(terrain.settings().scale.meters());
         let [x, z] = target.at;
         let at = [x, self.ground, z].map(|c| c / meters);
-        Some((at, ICONS[target.icon].color))
+        Some((at, KINDS[target.kind].color))
     }
 
     pub fn show(&self, ui: &mut Ui, terrain: &Terrain, camera: &Camera, points: &Waypoints) {
@@ -108,13 +107,13 @@ impl Guide {
         if let Some((text, left)) = &self.note {
             let opacity = (left / FADE).min(1.0);
             let [width, height] = ui.size();
-            let note = Badge::new(text).icon(icons::FLAG).size(Size::Bold);
+            let note = Badge::new(text).size(Size::Body);
             let note = note.at([width * 0.5, height * 0.2]);
             ui.faded(opacity, |ui| note.show(ui));
         }
     }
 
-    /// The picture where the target is, or at the edge of the window in its direction.
+    /// The mark where the target is, or at the edge of the window in its direction.
     fn show_target(&self, ui: &mut Ui, camera: &Camera, eye: [f64; 3], target: &Waypoint) {
         let [width, height] = ui.size();
         let [x, z] = target.at;
@@ -144,7 +143,6 @@ impl Guide {
             at = at.map(|c| c / out);
         }
         let at = [width * 0.5 + at[0], height * 0.5 + at[1]];
-        let icon = &ICONS[target.icon];
         // In the way as little as possible, when looking right at it.
         let to_middle = (at[0] - width * 0.5).hypot(at[1] - height * 0.5);
         let opacity = if to_middle < 40.0 && away < 60.0 {
@@ -152,28 +150,30 @@ impl Guide {
         } else {
             1.0
         };
-        let [r, g, b] = icon.color;
-        let frame = Fill {
-            border: [r, g, b, 1.0],
-            border_width: 2.0 * PX,
-            light: [0.0; 4],
-            ..theme::GLASS.fill
-        };
-        const SIDE: f32 = 20.0 * PX;
+        /// Between the mark and what is written about it.
+        const APART: f32 = 15.0 * PX;
         ui.faded(opacity, |ui| {
-            let area = Rect::around(at, [SIDE; 2]);
-            // Dark around the color, or it would be lost on some land.
-            let around = Fill::round(theme::INK, 4.0 * PX);
-            ui.painter.rect(area.inset(-PX), around);
-            ui.painter.rect(area, frame);
-            ui.painter.picture(icon.picture, at, false, 1.0);
-            let below = [at[0], at[1] + SIDE * 0.5 + 9.0 * PX];
+            show_mark(&mut ui.painter, at, target);
+            let below = [at[0], at[1] + APART];
             let away = describe_distance(away);
             Badge::new(&away).at(below).show(ui);
         });
         if is_seen && to_middle < 90.0 && !target.name.is_empty() {
-            let above = [at[0], at[1] - SIDE * 0.5 - 9.0 * PX];
+            let above = [at[0], at[1] - APART];
             Badge::new(&target.name).at(above).show(ui);
+        }
+    }
+}
+
+/// Stands for the target: a square on its corner, with a dark line around it.
+fn show_mark(painter: &mut Painter, [x, y]: [f32; 2], target: &Waypoint) {
+    const REACH: i32 = 5;
+    let color = KINDS[target.kind].paint();
+    for (reach, color) in [(REACH + 1, theme::INK), (REACH, color)] {
+        for row in -reach..=reach {
+            let width = (2 * (reach - row.abs()) + 1) as f32 * PX;
+            let line = Rect::around([x, y + row as f32 * PX], [width, PX]);
+            painter.rect(line, Fill::plain(color));
         }
     }
 }
@@ -207,28 +207,21 @@ fn show_strip(ui: &mut Ui, camera: &Camera, eye: [f64; 3], target: &Waypoint) {
         }
         if i % 3 == 0 {
             let (size, color) = if i % 6 == 0 {
-                (Size::Bold, theme::WHITE)
+                (Size::Body, theme::GLASS.text)
             } else {
-                (Size::Small, theme::MIST)
+                (Size::Small, theme::GLASS.dim)
             };
             let color = faded(color, fade);
             painter.text(COMPASS[i / 3], [x, TOP], size, Align::Center, color);
         } else {
             let mark = Rect::around([x, TOP], [PX, 4.0 * PX]);
-            painter.rect(mark, Fill::plain(faded(theme::MIST, 0.5 * fade)));
+            painter.rect(mark, Fill::plain(faded(theme::GLASS.dim, 0.5 * fade)));
         }
     }
     let angle = ((target.at[0] - eye[0]) as f32).atan2(-(target.at[1] - eye[2]) as f32);
     let (_, share, _) = place(angle);
     let x = middle + share.clamp(-1.0, 1.0) * (strip * 0.5 - 8.0 * PX);
-    let frame = Fill {
-        color: theme::GOLD,
-        border: theme::INK,
-        border_width: PX,
-        ..Fill::round(theme::GOLD, 2.0 * PX)
-    };
-    painter.rect(Rect::around([x, TOP], [17.0 * PX, 22.0 * PX]), frame);
-    painter.picture(ICONS[target.icon].picture, [x, TOP], false, 1.0);
+    show_mark(painter, [x, TOP], target);
 }
 
 #[cfg(test)]
@@ -252,7 +245,7 @@ mod tests {
         let mut points = Waypoints::default();
         for x in [0.0, 100.0] {
             points.add(Waypoint {
-                icon: FLAG,
+                kind: FLAG,
                 at: [x, 0.0],
                 name: "Ziel".into(),
             });

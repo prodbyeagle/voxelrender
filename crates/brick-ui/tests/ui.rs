@@ -4,8 +4,8 @@ use brick_sys::AutoreleasePool;
 use brick_ui::theme::{self, PX, ROW};
 use brick_ui::{
     Align, Anchor, Bricks, Button, Card, Choice, Curve, Dropdown, Feedback, Field, Fill, Group,
-    Input, Item, Picture, Rect, Scroll, Size, Slider, Slot, Space, Swatch, Text, Toggle, Ui, View,
-    gallery,
+    Input, Item, Pattern, Picture, Rect, Scroll, Size, Slider, Slot, Space, Swatch, Text, Toggle,
+    Ui, View, gallery,
 };
 
 const WINDOW: [f32; 2] = [400.0, 400.0];
@@ -15,7 +15,7 @@ fn pictures() -> Vec<Image> {
         width: 9,
         pixels: vec![[255; 4]; 81],
     };
-    vec![white; gallery::PICTURES]
+    vec![white]
 }
 
 fn new_ui() -> Ui {
@@ -115,7 +115,7 @@ fn change(inputs: &[Input]) -> Values {
 /// Where the handle of a slider is for a share of its range, in a window of 400 points.
 fn handle(share: f32) -> f32 {
     let (start, end) = (400.0 * 0.44, 400.0 - 46.0 * PX);
-    start + 4.5 * PX + (end - start - 9.0 * PX) * share
+    start + 2.5 * PX + (end - start - 5.0 * PX) * share
 }
 
 const AWAY: Input = Input {
@@ -408,7 +408,12 @@ fn curves_are_drawn_in_one_go() {
 fn tabs_are_chosen_with_the_mouse_and_the_keyboard() {
     let _pool = AutoreleasePool::new();
     let mut ui = new_ui();
-    let pages = ["A", "B", "C", "D"].map(|name| (name, Picture(0)));
+    let pages = ["Eins", "Zwei", "Drei", "Vier"];
+    // The first two, and room after each of them.
+    let before = pages[..2]
+        .iter()
+        .map(|name| ui.painter.measure(name, Size::Body) + 16.0 * PX);
+    let third = theme::PADDING + before.sum::<f32>() + 5.0;
     let mut page = 0;
     let mut show = |input| {
         frame(&mut ui, input, |ui| {
@@ -418,9 +423,11 @@ fn tabs_are_chosen_with_the_mouse_and_the_keyboard() {
         });
         page
     };
-    let tabs = 40.0 * PX;
-    assert_eq!(show(at(250.0, tabs)), 0);
-    assert_eq!(show(press(250.0, tabs)), 2);
+    let tabs = 42.0 * PX;
+    assert_eq!(show(at(third, tabs)), 0);
+    assert_eq!(show(press(third, tabs)), 2);
+    show(AWAY);
+    assert_eq!(show(press(390.0, tabs)), 2, "there is nothing at the end");
     show(AWAY);
     show(key(1, 0));
     assert_eq!(show(key(0, 1)), 3);
@@ -463,11 +470,12 @@ fn scrolling_stops_at_the_ends_without_jumping() {
     assert_eq!(click(0.0), Some(0));
     assert_eq!(click(50.0), Some(0), "nothing is above the start");
     assert_eq!(click(-ROW * 3.0), Some(3));
-    // 30 rows of 36 points, of which 400 are visible.
+    // Of 30 rows, 400 points are visible.
+    let end = ((30.0 * ROW - 400.0 + 10.0) / ROW) as usize;
     let last = click(-1e5);
-    assert_eq!(last, Some(19));
+    assert_eq!(last, Some(end));
     assert_eq!(click(-500.0), last, "nothing is below the end");
-    assert_eq!(click(ROW), Some(18), "going back works at once");
+    assert_eq!(click(ROW), Some(end - 1), "going back works at once");
 }
 
 #[test]
@@ -754,22 +762,30 @@ fn outlines_follow_the_steps_of_corners() {
 }
 
 #[test]
-fn bricks_show_their_lower_side() {
+fn outlines_lie_over_the_filling_and_shades_fade_away() {
     let pixels = draw((60, 60), 2.0, |ui| {
         let fill = Fill {
-            border: [0.2, 0.0, 0.0, 1.0],
+            border: [1.0, 0.0, 0.0, 0.5],
             border_width: PX,
-            side: [0.6, 0.0, 0.0, 1.0],
-            depth: 3.0 * PX,
+            ..Fill::plain([0.4, 0.0, 0.0, 1.0])
+        };
+        ui.painter.rect(Rect::new(0.0, 0.0, 30.0, 15.0), fill);
+        let shade = Fill {
+            pattern: Pattern::Fading,
             ..Fill::plain([1.0; 4])
         };
-        ui.painter.rect(Rect::new(0.0, 0.0, 30.0, 30.0), fill);
+        ui.painter.rect(Rect::new(0.0, 15.0, 30.0, 15.0), shade);
     });
-    let column: Vec<u8> = (0..60).map(|y| pixels[y * 60 + 30]).collect();
-    let runs = column.chunk_by(|a, b| a == b);
+    let row = |y: usize| &pixels[y * 60..(y + 1) * 60];
+    let runs = row(15).chunk_by(|a, b| a == b);
     let runs: Vec<_> = runs.map(|run| (run[0], run.len())).collect();
     // A pixel of the interface is three on screen.
-    assert_eq!(runs, [(51, 3), (255, 45), (153, 9), (51, 3)]);
+    assert!(
+        matches!(runs[..], [(178..=179, 3), (102, 54), (178..=179, 3)]),
+        "{runs:?}"
+    );
+    assert_eq!(row(45)[0], 255);
+    assert!(row(45).is_sorted_by(|a, b| a >= b) && row(45)[59] < 5);
 }
 
 /// A scale with which every pixel of the interface covers whole ones on screen.
@@ -824,30 +840,28 @@ fn pictures_have_pixels_as_large_as_those_of_text() {
 }
 
 #[test]
-fn words_of_bricks_are_as_wide_as_asked_for() {
-    let edges = |word: &'static str| {
-        let pixels = draw((600, 120), 1.0, |ui| {
-            Bricks::new(word)
-                .color([1.0; 4])
-                .width(29.0 * 9.0 * PX)
-                .show(ui);
-        });
-        let is_lit = |x: &usize| (0..120).any(|y| pixels[y * 600 + x] > 128);
-        ((0..600).find(is_lit), (0..600).rfind(is_lit))
-    };
-    assert_eq!(edges("BRICK"), edges("STORM"));
+fn words_of_bricks_know_how_large_they_are() {
+    let mut area = [0.0; 2];
+    let pixels = draw((300, 60), 1.0, |ui| {
+        let word = Bricks::new("STORM").color([1.0; 4]).side(4.0 * PX);
+        area = word.area(ui);
+        word.show(ui);
+    });
+    let lit = pixels.iter().enumerate().filter(|(_, p)| **p > 0);
+    let (columns, rows): (Vec<_>, Vec<_>) = lit.map(|(i, _)| (i % 300, i / 300)).unzip();
+    let end = |along: Vec<usize>| (along.into_iter().max().unwrap() + 1) as f32;
+    assert_eq!([end(columns), end(rows)], area);
 }
 
 #[test]
 fn the_gallery_fits_into_every_window() {
     let _pool = AutoreleasePool::new();
     let mut ui = new_ui();
-    let pictures: Vec<_> = (0..gallery::PICTURES as u16).map(Picture).collect();
     let mut gallery = gallery::Gallery::default();
     for size in [[1400.0, 900.0], [640.0, 400.0], [200.0, 100.0], [1.0, 1.0]] {
         for input in [AWAY, key(1, 0), key(0, 1), ACTIVATE, press(100.0, 90.0)] {
             ui.begin(input, size, 1.0, 0.1);
-            gallery.show(&mut ui, &pictures);
+            gallery.show(&mut ui);
         }
     }
 }
@@ -856,7 +870,7 @@ fn the_gallery_fits_into_every_window() {
 fn values_of_groups_with_the_same_names_are_apart() {
     let mut on = [false; 2];
     // The heading of a group has no place of its own here, as it is empty.
-    let second = ROW + 2.0 * PX + ROW * 0.5;
+    let second = ROW + ROW * 0.5;
     play(&[AWAY, press(380.0, second)], |ui| {
         for on in &mut on {
             Group::new("").show(ui, |ui| Toggle::new("Sound", on).show(ui));

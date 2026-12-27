@@ -51,10 +51,10 @@ Open every captured image. Check:
 
 - Text is readable against its background, also on snow and at night.
 - Nothing overlaps, is cut off or runs out of its panel.
-- Everything is on one grid: letters, icons and outlines have pixels of the same size.
+- Everything is on one grid: letters and outlines have pixels of the same size.
 - Controls below each other begin and end at the same place.
-- Only one button in sight is golden.
-- Icons are there and sharp.
+- Only one button in sight is light, and brass only marks what is chosen.
+- There are no icons, and nothing else that is colorful without a reason.
 
 To compare before and after, run the same commands on `origin/main` in another worktree.
 

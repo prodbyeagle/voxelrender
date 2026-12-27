@@ -1,4 +1,4 @@
-//! A small user interface toolkit for games, in pixel art.
+//! A small user interface toolkit for games.
 //!
 //! It knows nothing about the game. Interfaces are rebuilt from scratch every frame. A component is
 //! made with `new`, gets its properties one after the other, and is there after `show`. Those that
@@ -6,7 +6,7 @@
 //!
 //! ```ignore
 //! ui.begin(input, size, scale, seconds);
-//! Card::new("Ton").icon(icons::LOUDSPEAKER).width(420.0).anchor(Anchor::Center, 0.0).show(ui, |ui| {
+//! Card::new("Ton").width(420.0).anchor(Anchor::Center, 0.0).show(ui, |ui| {
 //!     Group::new("Lautstärke").show(ui, |ui| {
 //!         Slider::new("Musik", &mut music, (0.0, 1.0)).text("80 %").show(ui);
 //!         Toggle::new("Im Hintergrund", &mut in_background).show(ui);

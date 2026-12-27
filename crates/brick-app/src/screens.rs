@@ -1,12 +1,11 @@
 //! The screens around the game: main menu, pause, the player's settings, and loading.
 
-use crate::icons;
 use crate::menu::{VOLUMES, control, find};
 use brick_core::Config;
 use brick_ui::theme::PX;
 use brick_ui::{
-    Align, Anchor, Badge, Bricks, Button, Card, Choice as Options, Fill, Group, Heading, Key,
-    Picture, Rect, Scroll, Size, Space, Text, Ui, View, theme,
+    Anchor, Badge, Bricks, Button, Card, Choice as Options, Fill, Group, Heading, Key, Pattern,
+    Rect, Scroll, Size, Space, Text, Ui, View, faded, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,12 +38,7 @@ pub enum Choice {
     Quit,
 }
 
-const PAGES: [(&str, Picture); 4] = [
-    ("Grafik", icons::MONITOR),
-    ("Bild", icons::CAMERA),
-    ("Ton", icons::LOUDSPEAKER),
-    ("Steuerung", icons::GAMEPAD),
-];
+const PAGES: [&str; 4] = ["Grafik", "Bild", "Ton", "Steuerung"];
 
 /// The settings of each page by key, in groups.
 const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
@@ -153,10 +147,9 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
 ];
 
 /// Between the edge of the window and what is on the title screen.
-const ASIDE: f32 = 32.0 * PX;
-/// Of the menu and the name of the game: 29 bricks.
-const MENU_WIDTH: f32 = 29.0 * 9.0 * PX;
-const SETTINGS: (f32, f32) = (372.0 * PX, 470.0 * PX);
+const ASIDE: f32 = 40.0 * PX;
+const MENU_WIDTH: f32 = 220.0 * PX;
+const SETTINGS: (f32, f32) = (372.0 * PX, 480.0 * PX);
 
 /// The colors of menus that the player chose.
 pub fn look(config: &Config) -> theme::Look {
@@ -179,71 +172,77 @@ pub fn show(ui: &mut Ui, screen: &mut Screen, config: &mut Config, place: &str) 
 }
 
 fn title(ui: &mut Ui, place: &str) -> Option<Choice> {
-    /// Windows lower than this, in points, have no room for large buttons.
-    const LOW: f32 = 300.0 * PX;
-    let is_low = ui.size()[1] < LOW;
-    let sized = |button: Button<'static>| if is_low { button } else { button.large() };
+    shade(ui);
     let mut choice = None;
-    let menu = View::column().width(MENU_WIDTH).gap(theme::GAP);
-    let screen = View::column().gap(16.0 * PX).anchor(Anchor::Left, ASIDE);
+    let screen = View::column().gap(20.0 * PX).anchor(Anchor::Left, ASIDE);
     screen.show(ui, |ui| {
-        logo(ui, 1.0);
-        menu.show(ui, |ui| {
-            let play = Button::new("Spielen").icon(icons::PLAY).primary();
-            if sized(play).show(ui) {
-                choice = Some(Choice::Play);
-            }
-            let new = Button::new("Neue Welt").icon(icons::GLOBE);
-            if sized(new).show(ui) {
-                choice = Some(Choice::NewWorld);
-            }
-            View::grid(2).show(ui, |ui| {
-                if Button::new("Einstellungen").icon(icons::GEAR).show(ui) {
-                    choice = Some(Choice::OpenSettings);
-                }
-                if Button::new("Beenden").icon(icons::CROSS).show(ui) {
-                    choice = Some(Choice::Quit);
-                }
-            });
-        });
+        logo().show(ui);
+        choice = menu(
+            ui,
+            &[
+                ("Spielen", Choice::Play),
+                ("Neue Welt", Choice::NewWorld),
+                ("Einstellungen", Choice::OpenSettings),
+                ("Beenden", Choice::Quit),
+            ],
+        );
     });
     let corner = View::row().anchor(Anchor::BottomRight, theme::MARGIN);
     corner.show(ui, |ui| Badge::new(place).show(ui));
     choice
 }
 
-/// The name of the game. The storm pulls at one half of it.
-fn logo(ui: &mut Ui, storm: f32) {
-    View::column().gap(5.0 * PX).fit().show(ui, |ui| {
-        let first = Bricks::new("BRICK").color(theme::BRICK);
-        first.width(MENU_WIDTH).show(ui);
-        Bricks::new("STORM")
-            .color(theme::GOLD)
-            .storm(storm)
-            .show(ui);
+/// Darkens the world at the left, where the menu is.
+fn shade(ui: &mut Ui) {
+    let [width, height] = ui.size();
+    let reach = (2.2 * (ASIDE + MENU_WIDTH)).min(width);
+    let shade = Fill {
+        pattern: Pattern::Fading,
+        ..Fill::plain(faded(theme::INK, 0.86))
+    };
+    ui.painter.rect(Rect::new(0.0, 0.0, reach, height), shade);
+}
+
+fn logo() -> Bricks<'static> {
+    Bricks::new("BRICKSTORM").side(4.0 * PX)
+}
+
+/// Things to do below each other. Returns the one that was chosen.
+fn menu(ui: &mut Ui, entries: &[(&'static str, Choice)]) -> Option<Choice> {
+    /// Windows lower than this, in points, have no room for large text.
+    const LOW: f32 = 260.0 * PX;
+    let is_low = ui.size()[1] < LOW;
+    let mut choice = None;
+    let list = View::column().width(MENU_WIDTH).gap(0.0);
+    list.show(ui, |ui| {
+        for (label, wanted) in entries {
+            let button = Button::new(*label).quiet();
+            let button = if is_low { button } else { button.large() };
+            if button.show(ui) {
+                choice = Some(*wanted);
+            }
+        }
     });
+    choice
 }
 
 fn pause(ui: &mut Ui, place: &str) -> Option<Choice> {
+    shade(ui);
     let mut choice = None;
-    let card = Card::new("Pause").width(MENU_WIDTH);
-    card.anchor(Anchor::Left, ASIDE).show(ui, |ui| {
-        Text::new(place).dim().align(Align::Center).show(ui);
-        Space::show(theme::GAP, ui);
-        for (label, icon, wanted) in [
-            ("Weiterspielen", icons::PLAY, Choice::Play),
-            ("Einstellungen", icons::GEAR, Choice::OpenSettings),
-            ("Zum Hauptmenü", icons::HOUSE, Choice::GoToTitle),
-            ("Beenden", icons::CROSS, Choice::Quit),
-        ] {
-            let mut button = Button::new(label).icon(icon);
-            if wanted == Choice::Play {
-                button = button.primary();
-            }
-            if button.show(ui) {
-                choice = Some(wanted);
-            }
-        }
+    let screen = View::column().anchor(Anchor::Left, ASIDE);
+    screen.show(ui, |ui| {
+        Text::new("Pause").size(Size::Huge).show(ui);
+        Text::new(place).dim().show(ui);
+        Space::show(12.0 * PX, ui);
+        choice = menu(
+            ui,
+            &[
+                ("Weiterspielen", Choice::Play),
+                ("Einstellungen", Choice::OpenSettings),
+                ("Zum Hauptmenü", Choice::GoToTitle),
+                ("Beenden", Choice::Quit),
+            ],
+        );
     });
     choice
 }
@@ -255,14 +254,13 @@ fn settings(ui: &mut Ui, page: &mut usize, config: &mut Config) -> Option<Choice
     let mut choice = None;
     let shown = *page;
     Card::new("Einstellungen")
-        .icon(icons::GEAR)
         .hint("Rechtsklick: Standardwert")
         .tabs(&PAGES, page)
         .width(SETTINGS.0.min(width - room))
         .height(SETTINGS.1.min(height - room))
         .anchor(Anchor::Left, theme::MARGIN)
         .show(ui, |ui| {
-            Scroll::new().name(PAGES[shown].0).show(ui, |ui| {
+            Scroll::new().name(PAGES[shown]).show(ui, |ui| {
                 if shown == 0 {
                     Heading::new("Voreinstellung").show(ui);
                     choose_quality(ui, config);
@@ -279,11 +277,10 @@ fn settings(ui: &mut Ui, page: &mut usize, config: &mut Config) -> Option<Choice
                 }
             });
             View::grid(2).show(ui, |ui| {
-                if Button::new("Vollbild").icon(icons::CORNERS).show(ui) {
+                if Button::new("Vollbild").show(ui) {
                     choice = Some(Choice::ToggleFullScreen);
                 }
-                let done = Button::new("Fertig").icon(icons::CHECK).primary();
-                if done.show(ui) {
+                if Button::new("Fertig").primary().show(ui) {
                     choice = Some(Choice::CloseSettings);
                 }
             });
@@ -328,45 +325,39 @@ fn set_quality(config: &mut Config, level: usize) {
     }
 }
 
-/// What covers the world until it is there: a wall that is built brick by brick. `progress` and
-/// `opacity` go from 0 to 1.
+/// What covers the world until it is there. `progress` and `opacity` go from 0 to 1.
 pub fn show_loading(ui: &mut Ui, progress: Option<f32>, opacity: f32) {
-    /// Width and height of a brick of the wall.
-    const BRICK: [f32; 2] = [18.0 * PX, 8.0 * PX];
     if opacity <= 0.0 {
         return;
     }
     let [width, height] = ui.size();
-    let window = Rect::new(0.0, 0.0, width, height);
     ui.faded(opacity, |ui| {
-        ui.painter.rect(window, Fill::plain(theme::rgb(0x10142A)));
+        let window = Rect::new(0.0, 0.0, width, height);
+        ui.painter.rect(window, Fill::plain(theme::INK));
         let Some(progress) = progress else { return };
-        let mut wall = theme::WALL.fill;
-        (wall.radius, wall.border_width) = (0.0, 0.0);
-        let rows = (height / BRICK[1]).ceil();
-        let columns = (width / BRICK[0]).ceil() + 1.0;
-        let laid = (progress.clamp(0.0, 1.0) * rows * columns).floor();
-        let (whole, rest) = ((laid / columns).floor(), laid % columns);
-        let top = (rows - whole) * BRICK[1];
-        // Every other row begins with half a brick.
-        let aside = if (rows - whole - 1.0) % 2.0 == 1.0 {
-            0.5
-        } else {
-            0.0
-        };
-        let last = Rect::new(0.0, top - BRICK[1], (rest - aside) * BRICK[0], BRICK[1]);
-        for laid in [Rect::new(0.0, top, width, height), last] {
-            ui.painter.set_clip(Some(laid));
-            ui.painter.rect(window, wall);
-        }
-        ui.painter.set_clip(None);
-        let screen = View::column().align(Align::Center).gap(theme::WIDE_GAP);
+        let progress = progress.clamp(0.0, 1.0);
+        let screen = View::column().gap(theme::WIDE_GAP);
         screen.anchor(Anchor::Center, 0.0).show(ui, |ui| {
-            logo(ui, 1.0);
+            let logo = logo();
+            let [wide, _] = logo.area(ui);
+            logo.show(ui);
             Space::show(theme::WIDE_GAP, ui);
-            Text::new("Welt wird geladen").size(Size::Large).show(ui);
-            let percent = format!("{:.0} %", progress * 100.0);
-            Text::new(percent).bold().color(theme::GOLD).show(ui);
+            let line = ui.reserve_area([wide, PX]);
+            ui.painter.rect(line, Fill::plain(theme::STONE));
+            let done = Rect {
+                width: wide * progress,
+                ..line
+            };
+            ui.painter.rect(done, Fill::plain(theme::BONE));
+            View::row().width(wide).show(ui, |ui| {
+                Text::new("Welt wird geladen")
+                    .size(Size::Small)
+                    .dim()
+                    .show(ui);
+                Space::fill(ui);
+                let percent = format!("{:.0} %", progress * 100.0);
+                Text::new(percent).size(Size::Small).dim().show(ui);
+            });
         });
     });
 }

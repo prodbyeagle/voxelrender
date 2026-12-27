@@ -41,7 +41,7 @@ pub fn show_controls(ui: &mut Ui, debug: &mut Debug) {
         }
     });
     Heading::new("Klänge abspielen").show(ui);
-    let labels = Sound::ALL.iter().map(|sound| (sound.recipe().label, None));
+    let labels = Sound::ALL.iter().map(|sound| sound.recipe().label);
     if let Some(i) = small_buttons(ui, SOUNDS_PER_ROW, labels) {
         debug.play = Some(Sound::ALL[i]);
     }
@@ -76,9 +76,9 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, y: f32) {
     let mut top = y + 20.0;
     let mut line = |ui: &mut Ui, name: &str, value: &str| {
         let painter = &mut ui.painter;
-        let dim = theme::MIST;
+        let dim = theme::GLASS.dim;
         painter.text(name, [left, top], Size::Small, Align::Left, dim);
-        painter.text(value, [right, top], Size::Small, Align::Right, theme::WHITE);
+        painter.text(value, [right, top], Size::Small, Align::Right, theme::BONE);
         top += LINE;
     };
     let percent = |share: f32| format!("{:.0} %", share * 100.0);
@@ -101,11 +101,11 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, y: f32) {
             width: track.width * peak.sqrt().min(1.0),
             ..track
         };
-        ui.painter.rect(track, Fill::plain(theme::DEEP_STORM));
+        ui.painter.rect(track, Fill::plain(theme::STONE));
         let color = if peak > 0.9 {
-            theme::BRICK
+            theme::RUST
         } else {
-            theme::GOLD
+            theme::GLASS.dim
         };
         ui.painter.rect(filled, Fill::plain(color));
         top += 9.0;
@@ -139,15 +139,9 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, y: f32) {
         ("Boden", ground.into()),
     ] {
         let painter = &mut ui.painter;
-        let dim = theme::MIST;
+        let dim = theme::GLASS.dim;
         painter.text(name, [name_x, row], Size::Small, Align::Left, dim);
-        painter.text(
-            &value,
-            [right, row],
-            Size::Small,
-            Align::Right,
-            theme::WHITE,
-        );
+        painter.text(&value, [right, row], Size::Small, Align::Right, theme::BONE);
         row += 11.0 * PX;
     }
 
@@ -161,7 +155,7 @@ pub fn show_panel(ui: &mut Ui, sounds: &mut Sounds, y: f32) {
         };
         let dull = format!("{:.1} kHz", note.cutoff / 1000.0).replace('.', ",");
         let painter = &mut ui.painter;
-        let [text, dim] = [theme::WHITE, theme::MIST].map(|color| faded(color, fade));
+        let [text, dim] = [theme::BONE, theme::GLASS.dim].map(|color| faded(color, fade));
         let name = note.sound.recipe().label;
         painter.text(name, [left, row], Size::Small, Align::Left, text);
         let column = |share: f32| left + (right - left) * share;
@@ -186,18 +180,18 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
     ui.painter.rect(
         area,
         Fill {
-            border: theme::INK,
+            border: theme::STONE,
             border_width: PX,
-            ..Fill::round(theme::DEEP_STORM, RADAR * 0.5)
+            ..Fill::round(theme::INK, RADAR * 0.5)
         },
     );
-    let accent = theme::GOLD;
+    let accent = theme::BRASS;
     let mut mark = |at: [f32; 2], size: f32, color| {
         let mark = Rect::new(at[0] - size * 0.5, at[1] - size * 0.5, size, size);
         ui.painter.rect(mark, Fill::round(color, size * 0.5));
     };
-    mark([middle[0], y + 7.0], 3.0, theme::MIST);
-    mark(middle, 5.0, theme::WHITE);
+    mark([middle[0], y + 7.0], 3.0, theme::GLASS.dim);
+    mark(middle, 5.0, theme::BONE);
     let (sin, cos) = yaw.sin_cos();
     for note in notes {
         let [dx, _, dz] = note.at;
@@ -210,8 +204,8 @@ fn radar(ui: &mut Ui, notes: &[Note], yaw: f32, [x, y]: [f32; 2]) {
         let reach = (distance / RADAR_REACH).min(1.0).sqrt() * RADAR * 0.47 / distance;
         let at = [middle[0] + right * reach, middle[1] - ahead * reach];
         let color = match note.sound.bus() {
-            Bus::Water => [0.45, 0.75, 1.0, 1.0],
-            Bus::World => [0.6, 0.95, 0.6, 1.0],
+            Bus::Water => theme::SLATE,
+            Bus::World => theme::MOSS,
             _ => accent,
         };
         mark(at, 4.0 + 8.0 * note.gain.sqrt().min(1.0), color);

@@ -2,7 +2,7 @@
 //! waterfall in a browser's network tools. Below it, what each step of a frame costs on the GPU
 //! while that is measured, and the most recent work with its duration.
 
-use crate::{icons, menu};
+use crate::menu;
 use brick_core::Config;
 use brick_core::trace::{self, Lane, Span};
 use brick_ui::theme::PX;
@@ -21,21 +21,21 @@ const LANE_HEIGHT: f32 = 14.0 * PX;
 const LISTED: usize = 14;
 /// Bars shorter than this get no text.
 const LABELED: f32 = 56.0;
-const GPU: Color = [0.56, 0.80, 1.0, 1.0];
+const GPU: Color = theme::SLATE;
 /// Steps on the GPU take turns with these, so that neighbors differ.
 const STEP_COLORS: [Color; 4] = [
-    [0.56, 0.80, 1.0, 1.0],
-    [0.70, 0.62, 1.0, 1.0],
-    [0.48, 0.90, 0.78, 1.0],
-    [1.0, 0.70, 0.84, 1.0],
+    theme::SLATE,
+    theme::rgb(0x8E86A8),
+    theme::rgb(0x7FA098),
+    theme::rgb(0xAE8A92),
 ];
 /// Where the last export was written, shown until the next one.
 static LAST_EXPORT: Mutex<Option<String>> = Mutex::new(None);
 
 fn color(span: &Span) -> Color {
     match span.lane {
-        Lane::Main => [0.98, 0.47, 0.63, 1.0],
-        Lane::Generation => theme::GOLD,
+        Lane::Main => theme::RUST,
+        Lane::Generation => theme::BRASS,
         Lane::Gpu => GPU,
         Lane::GpuSteps => {
             let hash = span.name.bytes().fold(0usize, |h, b| {
@@ -115,10 +115,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     let earliest = now - WINDOW;
     let spans = trace::spans_since(earliest);
 
-    if Button::new("Bericht als CSV speichern")
-        .icon(icons::DISK)
-        .show(ui)
-    {
+    if Button::new("Bericht als CSV speichern").show(ui) {
         let result = match export(now) {
             Ok(path) => format!("{}", path.display()),
             Err(error) => format!("Fehler: {error}"),
@@ -134,8 +131,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     }
     Group::new("").show(ui, |ui| {
         let mut measures = trace::measures_gpu_steps();
-        let toggle = Toggle::new("GPU-Schritte messen", &mut measures);
-        toggle.icon(icons::CLOCK).show(ui);
+        Toggle::new("GPU-Schritte messen", &mut measures).show(ui);
         if measures != trace::measures_gpu_steps() {
             trace::measure_gpu_steps(measures);
         }
@@ -144,10 +140,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
     Heading::new("Letzte 2 s").show(ui);
     let area = ui.reserve(LANE_HEIGHT * Lane::ALL.len() as f32 + 2.0 * PX);
     let bars = Rect::new(area.x + LABEL, area.y, area.width - LABEL, area.height);
-    let mut ground = theme::WALL.fill;
-    (ground.pattern, ground.color) = (Default::default(), theme::DEEP_STORM);
-    (ground.radius, ground.light) = (2.0 * PX, [0.0; 4]);
-    ui.painter.rect(bars, ground);
+    ui.painter.rect(bars, ui.look.groove);
     let bars = bars.inset(PX);
     let per_second = bars.width / WINDOW.as_secs_f32();
     let dim = ui.surface().dim;
@@ -164,7 +157,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
             let (left, right) = (at(span.start), at(span.end));
             let width = (right - left).max(1.5);
             let bar = Rect::new(left, y + 2.0 * PX, width, LANE_HEIGHT - 4.0 * PX);
-            ui.painter.rect(bar, Fill::round(color(span), PX));
+            ui.painter.rect(bar, Fill::plain(color(span)));
             if width >= LABELED {
                 let text = name_of(span);
                 ui.painter.text(

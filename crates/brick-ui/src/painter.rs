@@ -78,8 +78,8 @@ impl Rect {
 pub enum Pattern {
     #[default]
     Plain,
-    /// A wall of bricks, with `shade` in between and `light` on top of each.
-    Bricks,
+    /// Gets weaker from left to right, until nothing of it is left.
+    Fading,
 }
 
 /// How a rectangle is filled. Corners are round, but made of pixels of [`PX`] points.
@@ -90,12 +90,6 @@ pub struct Fill {
     /// The outline lies inside of the rectangle, over the filling.
     pub border: Color,
     pub border_width: f32,
-    /// Lines of one pixel along the upper and the lower edge.
-    pub light: Color,
-    pub shade: Color,
-    /// How far it stands out, which shows at the bottom in a color of its own.
-    pub side: Color,
-    pub depth: f32,
     pub pattern: Pattern,
 }
 
@@ -145,32 +139,20 @@ struct Quad {
     clip: [f32; 4],
     color: Color,
     border: Color,
-    light: Color,
-    shade: Color,
-    side: Color,
     atlas: [f32; 4],
     radius: f32,
     border_width: f32,
-    depth: f32,
     /// How many pixels of the screen one of the interface is wide.
     pixel: f32,
     pattern: u32,
-    unused: [u32; 3],
 }
 
 unsafe impl Pod for Quad {}
 
 impl Quad {
     fn fade(&mut self, opacity: f32) {
-        for color in [
-            &mut self.color,
-            &mut self.border,
-            &mut self.light,
-            &mut self.shade,
-            &mut self.side,
-        ] {
-            color[3] *= opacity;
-        }
+        self.color[3] *= opacity;
+        self.border[3] *= opacity;
     }
 }
 
@@ -197,6 +179,8 @@ pub struct Painter {
     /// What lies over everything else.
     raised: Vec<Quad>,
     is_raised: bool,
+    /// Whether one can see the world through what is drawn on.
+    pub(crate) is_over_world: bool,
 }
 
 impl Painter {
@@ -226,6 +210,7 @@ impl Painter {
             quads: Vec::new(),
             raised: Vec::new(),
             is_raised: false,
+            is_over_world: true,
             device: device.clone(),
         })
     }
@@ -236,6 +221,7 @@ impl Painter {
         self.quads.clear();
         self.raised.clear();
         self.is_raised = false;
+        self.is_over_world = true;
         self.clip = NO_CLIP;
         self.opacity = 1.0;
     }
@@ -317,16 +303,11 @@ impl Painter {
             clip: self.clip,
             color: fill.color,
             border: fill.border,
-            light: fill.light,
-            shade: fill.shade,
-            side: fill.side,
             atlas: [0.0; 4],
             radius: fill.radius * self.scale,
             border_width: snap(fill.border_width),
-            depth: snap(fill.depth),
             pixel: snap(PX).max(1.0),
             pattern: fill.pattern as u32,
-            unused: [0; 3],
         };
         quad.fade(self.opacity);
         Some(quad)
@@ -398,14 +379,11 @@ impl Painter {
     }
 
     /// Draws a line of text whose capital letters are centered on the height `y`. `x` is its left
-    /// end, middle or right end. Light text has a shadow, so that it can be read on anything.
+    /// end, middle or right end. Light text over the world has a shadow, so that it can be read on
+    /// anything.
     pub fn text(&mut self, text: &str, [x, y]: Vec2, size: Size, align: Align, color: Color) {
-        if brightness(color) > 0.6 {
-            let below = match size {
-                Size::Huge => 4.0,
-                Size::Large => 2.0,
-                _ => 1.0,
-            };
+        if self.is_over_world && brightness(color) > 0.6 {
+            let below = if size == Size::Huge { 2.0 } else { 1.0 };
             let shadow = [INK[0], INK[1], INK[2], 0.55 * color[3]];
             self.letters(text, [x, y + below * PX], size, align, shadow);
         }
@@ -443,8 +421,8 @@ impl Painter {
         self.cut_out(atlas, corner, [1.0, 1.0, 1.0, opacity]);
     }
 
-    /// The pixels of a line of capital letters: column and row, and which letter it belongs to.
-    pub(crate) fn pixels_of(&self, text: &str) -> Vec<([usize; 2], usize)> {
+    /// Column and row of the pixels of a line of capital letters.
+    pub(crate) fn pixels_of(&self, text: &str) -> Vec<[usize; 2]> {
         self.fonts.pixels(text)
     }
 
