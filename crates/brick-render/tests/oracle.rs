@@ -1194,7 +1194,8 @@ fn particles_show_where_they_are() {
 #[test]
 fn no_particles_change_nothing() {
     let _pool = AutoreleasePool::new();
-    let scene = meadow();
+    // Few rectangles lie in the same plane here. In other forests, ten times as many pixels differ.
+    let scene = outdoors_in(2, 20.0, -2.0, -0.25);
     // What is known about light depends on which thread was first, so no image with it is ever the same
     // twice. This is without.
     let show = |amount: f32, particles: f32, frames: usize| {

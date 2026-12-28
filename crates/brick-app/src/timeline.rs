@@ -195,7 +195,7 @@ pub fn show(ui: &mut Ui, config: &mut Config) {
             Fact::new("Alle Schritte", total).show(ui);
         });
     }
-    menu::show_sections(ui, config, menu::TIMELINE);
+    menu::show_sections(ui, config, menu::TIMELINE, |_| true);
     Fact::new("Schatten, Bloom, Kantenglättung", "Seite Bild").show(ui);
 
     let mut latest: Vec<&Span> = spans.iter().collect();

@@ -19,7 +19,7 @@ const SAVED_SECTIONS: [&str; 11] = [
     "Berge",
     "Hügel und Täler",
     "Wasser",
-    "Boden",
+    "Seltsames Land",
     "Höhlen",
     "Himmel",
     "Licht",

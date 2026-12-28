@@ -298,7 +298,13 @@ mod tests {
         let spots = terrain.overview(1, [20, 20], 4);
         for (i, spot) in spots.iter().enumerate() {
             let [x, z] = [i % 32, i / 32].map(|c| (160 + c as i32) * 2 + 1);
-            assert!((terrain.height(x, z) - spot.height).abs() <= 3, "{x} {z}");
+            // Walls are so steep that the next voxel may be much higher.
+            let around = (0..9).map(|i| terrain.height(x + i % 3 * 2 - 2, z + i / 3 * 2 - 2));
+            let (low, high) = around.fold((i32::MAX, i32::MIN), |(low, high), height| {
+                (low.min(height), high.max(height))
+            });
+            let is_near = (low - 3..=high + 3).contains(&spot.height);
+            assert!(is_near, "{x} {z}: {} in {low} to {high}", spot.height);
             assert_eq!(spot.is_wet, spot.height < 0);
         }
     }

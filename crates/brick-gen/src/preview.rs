@@ -209,22 +209,32 @@ fn preview() {
         .max_by(|a, b| height(*a).total_cmp(&height(*b)))
         .expect("there are places");
     println!("{}", map(&terrain, "mountain", peak, 1024, 3.0));
-    for (name, away) in [("view", 1300.0), ("view_far", 2600.0)] {
+    println!("{}", map(&terrain, "peak", peak, 1024, 0.4));
+    for (name, away) in [
+        ("view_foot", 110.0),
+        ("view_near", 350.0),
+        ("view", 1300.0),
+        ("view_far", 2600.0),
+    ] {
         let spot = (0..16)
             .map(|turn| turn as f32 * 0.4)
             .map(|angle| [peak[0] - away * angle.cos(), peak[1] - away * angle.sin()])
             .find(|spot| height(*spot) > 0.0)
             .unwrap_or([peak[0] - away, peak[1]]);
         let yaw = (peak[0] - spot[0]).atan2(spot[1] - peak[1]);
-        let eye = height(spot).max(0.0) * voxel + 25.0;
-        view(&terrain, name, [spot[0], eye, spot[1]], yaw);
+        let eye = height(spot).max(0.0) * voxel + if away < 1000.0 { 4.0 } else { 25.0 };
+        if away >= 1000.0 {
+            view(&terrain, name, [spot[0], eye, spot[1]], yaw);
+        }
+        let pitch = ((height(peak) * voxel * 0.6 - eye) / away).atan();
         // The same for the game, in voxels and degrees.
         println!(
-            "{name}: --camera {},{},{},{:.0},0",
+            "{name}: --camera {},{},{},{:.0},{:.0}",
             (spot[0] / voxel) as i32,
             (eye / voxel) as i32,
             (spot[1] / voxel) as i32,
-            yaw.to_degrees()
+            yaw.to_degrees(),
+            pitch.to_degrees()
         );
     }
 }
@@ -345,6 +355,142 @@ fn census() {
         println!(
             "{} at {at:?}\n  trees {near}\n  shrubs {shrubs}",
             biome.name
+        );
+    }
+}
+
+/// How far from a summit the ways up begin, in meters.
+const FOOT: f32 = 110.0;
+
+/// The highest places of mountains within 3 km of the middle of the world.
+fn summits(terrain: &Terrain) -> Vec<[f32; 2]> {
+    const SIDE: usize = 500;
+    const SPACING: f32 = 12.0;
+    let heights = heights(terrain, [0.0, 0.0], SIDE, SPACING);
+    let reach = (FOOT / SPACING) as usize;
+    let lowest = terrain.settings().shape.mountain_height * 0.5;
+    let mut summits = Vec::new();
+    for row in reach..SIDE - reach {
+        for column in reach..SIDE - reach {
+            let here = heights[column + row * SIDE];
+            let mut around = (row - reach..=row + reach).flat_map(|row| {
+                &heights[row * SIDE + column - reach..=row * SIDE + column + reach]
+            });
+            if here > lowest && around.all(|height| *height <= here) {
+                let place = |c: usize| (c as f32 - SIDE as f32 * 0.5) * SPACING;
+                summits.push([place(column), place(row)]);
+            }
+        }
+    }
+    summits
+}
+
+/// The share of straight ways up to these summits, from all sides, on which no step is higher than
+/// this many voxels.
+fn straight_ways(terrain: &Terrain, summits: &[[f32; 2]], most: i32) -> f32 {
+    const WAYS: usize = 24;
+    let voxel = terrain.settings().scale.meters();
+    let steps = (FOOT / voxel) as usize;
+    let mut open = 0;
+    for [x, z] in summits {
+        for way in 0..WAYS {
+            let (sin, cos) = (way as f32 / WAYS as f32 * std::f32::consts::TAU).sin_cos();
+            let mut before = i32::MAX;
+            open += usize::from((0..=steps).all(|step| {
+                let away = FOOT - step as f32 * voxel;
+                let [x, z] = [x + cos * away, z + sin * away].map(|c| (c / voxel) as i32);
+                let height = terrain.height(x, z);
+                let is_low = height.saturating_sub(before) <= most;
+                before = height;
+                is_low
+            }));
+        }
+    }
+    open as f32 / (summits.len() * WAYS) as f32
+}
+
+/// Whether one gets from the land around a summit to its top, along any way whose steps are at most so
+/// many voxels high.
+fn is_reachable(terrain: &Terrain, summit: [f32; 2], most: i32) -> bool {
+    const SIDE: usize = 3200;
+    let voxel = terrain.settings().scale.meters();
+    let heights = heights(terrain, summit, SIDE, voxel);
+    let heights: Vec<i32> = heights.iter().map(|h| (h / voxel).round() as i32).collect();
+    let top = heights[SIDE / 2 + SIDE / 2 * SIDE];
+    let mut seen = vec![false; SIDE * SIDE];
+    let mut open: Vec<usize> = (0..SIDE * SIDE).filter(|&i| heights[i] < top / 5).collect();
+    open.iter().for_each(|&i| seen[i] = true);
+    while let Some(i) = open.pop() {
+        if heights[i] >= top - 12 {
+            return true;
+        }
+        let (column, row) = (i % SIDE, i / SIDE);
+        let mut go = |to: usize| {
+            if !seen[to] && heights[to] - heights[i] <= most {
+                seen[to] = true;
+                open.push(to);
+            }
+        };
+        if column > 0 {
+            go(i - 1);
+        }
+        if column + 1 < SIDE {
+            go(i + 1);
+        }
+        if row > 0 {
+            go(i - SIDE);
+        }
+        if row + 1 < SIDE {
+            go(i + SIDE);
+        }
+    }
+    false
+}
+
+/// The highest steps that the player takes while walking, and with a jump, in voxels.
+const STEPS: [i32; 2] = [2, 6];
+
+/// One once could walk up any mountain. Now one has to look for a way.
+#[test]
+fn mountains_cannot_be_walked_straight_up() {
+    let (biomes, trees) = included();
+    let share = |steepness: f32| {
+        let mut settings = WorldSettings::default();
+        settings.shape.steepness = steepness;
+        let terrain = Terrain::new(settings, biomes.clone(), &trees);
+        let summits: Vec<_> = summits(&terrain).into_iter().step_by(4).collect();
+        assert!(summits.len() > 5, "only {} summits", summits.len());
+        STEPS.map(|most| straight_ways(&terrain, &summits, most))
+    };
+    let [walked, jumped] = share(WorldSettings::default().shape.steepness);
+    assert!(
+        walked < 0.02 && jumped < 0.05,
+        "{walked}, with jumps {jumped}"
+    );
+    let [_, jumped] = share(0.0);
+    assert!(jumped > 0.3, "only {jumped} of the ways up round mountains");
+}
+
+/// How many ways there are up the mountains of some worlds.
+#[test]
+#[ignore]
+fn climbs() {
+    let (biomes, trees) = included();
+    for seed in [1, 2, 3] {
+        let settings = WorldSettings { seed, ..settings() };
+        let terrain = Terrain::new(settings, biomes.clone(), &trees);
+        let summits = summits(&terrain);
+        let [walked, jumped] = STEPS.map(|most| 100.0 * straight_ways(&terrain, &summits, most));
+        let some: Vec<_> = summits.iter().step_by(1 + summits.len() / 16).collect();
+        let [on_foot, with_jumps] = STEPS.map(|most| {
+            let open = some.iter().filter(|at| is_reachable(&terrain, ***at, most));
+            open.count()
+        });
+        println!(
+            "seed {seed}: {} summits. {walked:.0} % of straight ways can be walked, {jumped:.0} % \
+             with jumps. Of {} summits, {on_foot} have any way up, {with_jumps} with jumps",
+            summits.len(),
+            some.len(),
         );
     }
 }
