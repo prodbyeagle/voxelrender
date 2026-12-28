@@ -1772,31 +1772,32 @@ impl Terrain {
         let floor = (cave_floor - low).clamp(0, SIZE * voxel) >> column.level;
         let cave = interpolate(&cave, self.settings.caves, floor as usize);
         Filling::Mixed(Box::new(if deep {
-            self.fill_deep(column, low, &cave)
+            self.fill_deep(grounds, column, low, &cave)
         } else {
             self.fill(grounds, column, low, things, &cave)
         }))
     }
 
-    /// A brick that lies entirely in rock, without caves. Only where a neighboring column is low
-    /// enough to bare it does it matter what rock it is, and others take no room.
+    /// A brick that lies entirely in rock, without caves. Only where it is bared does it matter
+    /// what rock it is, and others take no room.
     fn deep_brick(&self, grounds: &Grounds, column: &Column, low: i32) -> Filling {
-        if self.is_stone_below(column) {
-            return Filling::Uniform(STONE);
-        }
-        let width = SIZE << column.level;
-        let [x, z] = [column.x, column.z].map(|c| c.div_euclid(width));
-        let is_bared = [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]]
-            .into_iter()
-            .any(|at| {
-                let ground = grounds.column(self, at);
-                ground.iter().any(|g| g.height < low + width)
-            });
-        if is_bared {
+        if !self.is_stone_below(column) && self.is_bared(grounds, column, low) {
             Filling::Mixed(Box::new(self.bedrock(column, low)))
         } else {
             Filling::Uniform(STONE)
         }
+    }
+
+    /// Whether a neighboring column is low enough to bare a brick.
+    fn is_bared(&self, grounds: &Grounds, column: &Column, low: i32) -> bool {
+        let width = SIZE << column.level;
+        let [x, z] = [column.x, column.z].map(|c| c.div_euclid(width));
+        [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]]
+            .into_iter()
+            .any(|at| {
+                let ground = grounds.column(self, at);
+                ground.iter().any(|g| g.height < low + width)
+            })
     }
 
     /// Whether there is nothing but stone below the soil of a column.
@@ -1826,7 +1827,7 @@ impl Terrain {
     }
 
     /// Fills a brick that lies entirely in rock. Most bricks do, so this takes shortcuts.
-    fn fill_deep(&self, column: &Column, low: i32, cave: &CaveField) -> Voxels {
+    fn fill_deep(&self, grounds: &Grounds, column: &Column, low: i32, cave: &CaveField) -> Voxels {
         let voxel = 1 << column.level;
         // One material per layer, as lava only fills caves up to its level.
         let hollow: [u16; BRICK_SIZE] = std::array::from_fn(|y| {
@@ -1837,10 +1838,14 @@ impl Terrain {
                 AIR
             }
         });
-        let mut voxels = if self.is_stone_below(column) {
-            [STONE; _]
-        } else {
+        // The rock shows in cave walls, and where the brick is bared.
+        let has_wall = || cave.iter().any(|c| *c < CAVE_RADIUS * CRYSTAL_REACH);
+        let shows_rock =
+            !self.is_stone_below(column) && (has_wall() || self.is_bared(grounds, column, low));
+        let mut voxels = if shows_rock {
             self.bedrock(column, low)
+        } else {
+            [STONE; _]
         };
         for (i, material) in voxels.iter_mut().enumerate() {
             if cave[i] < CAVE_RADIUS {
@@ -2456,6 +2461,47 @@ mod tests {
             }
             assert!(rocky > 0, "level {level} is all stone");
         }
+    }
+
+    /// With caves, a brick below the soil that no cave comes near and no neighbor bares is stone
+    /// but for crystals, and takes no room.
+    #[test]
+    fn unbared_bricks_away_from_caves_stay_stone() {
+        let (biomes, trees) = included();
+        let settings = WorldSettings {
+            seed: 1,
+            caves: 1.0,
+            ..WorldSettings::default()
+        };
+        let terrain = Terrain::new(settings, biomes, &trees);
+        let biomes = terrain.biomes();
+        let desert = biomes.iter().position(|b| b.name == "Wüste").unwrap();
+        let spot = terrain.find_spot([0, 0], Some(desert)).unwrap();
+        let first = spot.map(|c| c.div_euclid(SIZE) - 8);
+        let grounds = Grounds::new(&terrain, 0, first, 16);
+        let mut found = 0;
+        for x in first[0]..first[0] + 16 {
+            for z in first[1]..first[1] + 16 {
+                let column = terrain.column(&grounds, x, z);
+                let top = (column.bottom - terrain.sizes.cave_cover).div_euclid(SIZE) - 1;
+                for y in top - 8..=top {
+                    let low = y * SIZE;
+                    let Some(corners) = terrain.sample_cave(&column, low) else {
+                        continue;
+                    };
+                    let cave = interpolate(&corners, terrain.settings.caves, 0);
+                    if cave.iter().any(|c| *c < CAVE_RADIUS * CRYSTAL_REACH)
+                        || terrain.is_bared(&grounds, &column, low)
+                    {
+                        continue;
+                    }
+                    let voxels = terrain.fill_deep(&grounds, &column, low, &cave);
+                    assert!(voxels.iter().all(|v| *v == STONE), "{x} {y} {z}");
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 0);
     }
 
     #[test]
