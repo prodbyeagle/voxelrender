@@ -87,7 +87,7 @@ In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 
   - Rings are copied to the GPU in one go (`fill_world`). Spread over frames, as in the game, a ring took about 30 of them: 4.7 seconds in all at 60 Hz, 11 at 30, and forever while the window was hidden.
   - Nothing is drawn behind it until all rings are there. The 45 frames in which light settles then follow as fast as the GPU can draw them.
   - Models of trees are grown on all threads before the first ring that shows them. Before, threads waited for each other to grow the same few, which took 0.6 seconds.
-- **Anti-aliasing:** off, FXAA or TAA (our own upscaler). A resolution above 100 % is supersampling.
+- **Anti-aliasing:** off, FXAA or TAA (our own upscaler).
 - **Post-processing:** bloom, sharpening, dark corners, color fringes, film grain. All but bloom are off by default and then cost nothing. Bloom has a budget of 0.3 ms and costs about 0.25.
 - **Camera:** film grain can stand still ("Filmkorn-Art"), so the picture is a still that does not crawl. Motion blur ("Bewegungsunschärfe") smears the picture along the camera's movement, with the distance of each pixel from the depth buffer. It costs nothing while the camera rests or when it is off. Moving at 20 m/s it costs about 0.15 ms of overhead plus up to 0.45 ms at 2560×1440, and it shows only camera motion, not moving voxels. The eyes can also lag behind the mouse ("Mausverzögerung", off by default). Movement and sound follow the camera directly.
 - With shadows off, sides that face away from the sun are no longer darker.

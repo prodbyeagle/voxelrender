@@ -172,7 +172,7 @@ struct Told {
 }
 
 /// Settings that make up a level of quality.
-const QUALITY: [(&str, &[(&str, f32)]); 4] = [
+const QUALITY: [(&str, &[(&str, f32)]); 3] = [
     (
         "Niedrig",
         &[
@@ -201,18 +201,6 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
         "Hoch",
         &[
             ("render_scale", 1.0),
-            ("antialiasing", 2.0),
-            ("lighting", 0.0),
-            ("shadows", 1.0),
-            ("view", 10.0),
-            ("lod", 1.0),
-            ("bloom", 1.0),
-        ],
-    ),
-    (
-        "Ultra",
-        &[
-            ("render_scale", 1.4),
             ("antialiasing", 2.0),
             ("lighting", 0.0),
             ("shadows", 1.0),
