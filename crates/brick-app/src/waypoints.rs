@@ -1,14 +1,12 @@
-//! Places that the player marked, for every world.
+//! Places that the player marked in a world.
 
-use brick_core::error;
+use brick_core::{error, files};
 use brick_gen::{Terrain, WaterKind};
 use brick_ui::{Color, theme};
 use std::collections::BTreeMap;
 use std::fmt::Write;
-use std::fs;
 use std::path::{Path, PathBuf};
 
-const PATH: &str = "waypoints.cfg";
 /// Characters that a name may have.
 pub const LONGEST_NAME: usize = 24;
 
@@ -67,74 +65,73 @@ pub struct Waypoint {
     pub name: String,
 }
 
+/// The waypoints of a world.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct World {
+pub struct Waypoints {
     points: Vec<Waypoint>,
     /// The one that the player is on the way to.
     target: Option<usize>,
-}
-
-/// The waypoints of all worlds, of which one is played.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Waypoints {
-    /// By seed.
-    worlds: BTreeMap<u32, World>,
-    seed: u32,
     /// Where they are kept. `None` keeps them only as long as the game runs.
     path: Option<PathBuf>,
 }
 
+/// Where a world keeps them.
+pub fn path_in(world: &Path) -> PathBuf {
+    world.join("waypoints.cfg")
+}
+
 impl Waypoints {
-    /// Those saved earlier.
-    pub fn load(seed: u32) -> Self {
-        let text = fs::read_to_string(PATH).unwrap_or_default();
-        let mut found = parse(&text).unwrap_or_else(|e| {
-            error!("{PATH} was not read: {e}");
-            // The next change would write over what could not be read.
-            let _ = fs::copy(PATH, Path::new(PATH).with_extension("cfg.old"));
-            Self::default()
+    /// Those saved earlier in the folder of a world. A file that cannot be read is left alone, also
+    /// when these are saved.
+    pub fn load(world: &Path) -> Self {
+        let path = path_in(world);
+        let text = files::read_text(&path);
+        let found = text.and_then(|text| {
+            let text = text.unwrap_or_default();
+            parse(&text).map_err(|e| format!("{}: {e}", path.display()))
         });
-        found.seed = seed;
-        found.path = Some(PATH.into());
-        found
+        match found {
+            Ok(found) => Self {
+                path: Some(path),
+                ..found
+            },
+            Err(e) => {
+                error!("waypoints were not read, and will not be saved: {e}");
+                Self::default()
+            }
+        }
+    }
+
+    /// Whether they are kept in a file.
+    pub fn are_kept(&self) -> bool {
+        self.path.is_some()
     }
 
     pub fn save(&self) {
         if let Some(path) = &self.path
-            && let Err(e) = fs::write(path, self.to_text())
+            && let Err(e) = files::write(path, self.to_text())
         {
-            error!("{}: {e}", path.display());
+            error!("waypoints were not saved: {e}");
         }
     }
 
-    /// Continues with those of a world. Returns whether it is another one than before.
-    pub fn set_world(&mut self, seed: u32) -> bool {
-        std::mem::replace(&mut self.seed, seed) != seed
-    }
-
-    fn world(&mut self) -> &mut World {
-        self.worlds.entry(self.seed).or_default()
-    }
-
     pub fn all(&self) -> &[Waypoint] {
-        self.worlds.get(&self.seed).map_or(&[], |w| &w.points)
+        &self.points
     }
 
     pub fn get_mut(&mut self, index: usize) -> Option<&mut Waypoint> {
-        self.world().points.get_mut(index)
+        self.points.get_mut(index)
     }
 
     /// Returns its number.
     pub fn add(&mut self, waypoint: Waypoint) -> usize {
-        let points = &mut self.world().points;
-        points.push(waypoint);
-        points.len() - 1
+        self.points.push(waypoint);
+        self.points.len() - 1
     }
 
     pub fn remove(&mut self, index: usize) {
-        let world = self.world();
-        world.points.remove(index);
-        world.target = match world.target {
+        self.points.remove(index);
+        self.target = match self.target {
             Some(target) if target == index => None,
             Some(target) if target > index => Some(target - 1),
             other => other,
@@ -143,30 +140,27 @@ impl Waypoints {
 
     /// The number of the one that the player is on the way to.
     pub fn target_index(&self) -> Option<usize> {
-        self.worlds.get(&self.seed)?.target
+        self.target
     }
 
     pub fn target(&self) -> Option<&Waypoint> {
-        self.all().get(self.target_index()?)
+        self.points.get(self.target?)
     }
 
     pub fn set_target(&mut self, target: Option<usize>) {
-        self.world().target = target;
+        self.target = target;
     }
 
     fn to_text(&self) -> String {
         let mut text = String::from(
-            "# Wegpunkte der Karte, für jede Welt nach ihrer Nummer.\n\
+            "# Wegpunkte der Karte.\n\
              # Art = x z Name, in Metern. Ein > davor heißt: dorthin unterwegs.\n",
         );
-        for (seed, world) in self.worlds.iter().filter(|(_, w)| !w.points.is_empty()) {
-            let _ = writeln!(text, "\n[Welt {seed}]");
-            for (i, point) in world.points.iter().enumerate() {
-                let mark = if world.target == Some(i) { "> " } else { "" };
-                let [x, z] = point.at;
-                let key = KINDS[point.kind].key;
-                let _ = writeln!(text, "{mark}{key} = {x:.1} {z:.1} {}", point.name);
-            }
+        for (i, point) in self.points.iter().enumerate() {
+            let mark = if self.target == Some(i) { "> " } else { "" };
+            let [x, z] = point.at;
+            let key = KINDS[point.kind].key;
+            let _ = writeln!(text, "{mark}{key} = {x:.1} {z:.1} {}", point.name);
         }
         text
     }
@@ -175,6 +169,29 @@ impl Waypoints {
 /// Reads what [`Waypoints::to_text`] writes.
 fn parse(text: &str) -> Result<Waypoints, String> {
     let mut found = Waypoints::default();
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (line, is_target) = match line.strip_prefix('>') {
+            Some(rest) => (rest.trim(), true),
+            None => (line, false),
+        };
+        let waypoint = parse_line(line)
+            .ok_or_else(|| format!("line {}: expected `haus = 12.5 -8.0 Name`", index + 1))?;
+        if is_target {
+            found.target = Some(found.points.len());
+        }
+        found.points.push(waypoint);
+    }
+    Ok(found)
+}
+
+/// Until 2026-12-27, one file had the waypoints of all worlds, each below `[Welt 1]` with its seed.
+/// Returns the text for the file of each.
+pub fn split_worlds(text: &str) -> Result<BTreeMap<u32, String>, String> {
+    let mut worlds: BTreeMap<u32, String> = BTreeMap::new();
     let mut seed = None;
     for (index, line) in text.lines().enumerate() {
         let fail = |message: &str| format!("line {}: {message}", index + 1);
@@ -189,18 +206,12 @@ fn parse(text: &str) -> Result<Waypoints, String> {
             continue;
         }
         let seed = seed.ok_or_else(|| fail("expected `[Welt 1]` first"))?;
-        let (line, is_target) = match line.strip_prefix('>') {
-            Some(rest) => (rest.trim(), true),
-            None => (line, false),
-        };
-        let waypoint = parse_line(line).ok_or_else(|| fail("expected `haus = 12.5 -8.0 Name`"))?;
-        let world: &mut World = found.worlds.entry(seed).or_default();
-        if is_target {
-            world.target = Some(world.points.len());
-        }
-        world.points.push(waypoint);
+        parse(line).map_err(|_| fail("expected `haus = 12.5 -8.0 Name`"))?;
+        let points = worlds.entry(seed).or_default();
+        points.push_str(line);
+        points.push('\n');
     }
-    Ok(found)
+    Ok(worlds)
 }
 
 fn parse_line(line: &str) -> Option<Waypoint> {
@@ -370,6 +381,7 @@ fn named(kind: usize, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn numbers_of_kinds_fit() {
@@ -387,10 +399,7 @@ mod tests {
 
     #[test]
     fn what_is_written_can_be_read() {
-        let mut points = Waypoints {
-            seed: 7,
-            ..Waypoints::default()
-        };
+        let mut points = Waypoints::default();
         let point = |kind, name: &str| Waypoint {
             kind,
             at: [12.5, -340.0],
@@ -398,27 +407,62 @@ mod tests {
         };
         points.add(point(1, "Zuhause = hier"));
         points.add(point(PEAK, ""));
+        assert_eq!(parse(&points.to_text()), Ok(points.clone()));
         points.set_target(Some(1));
-        points.set_world(1);
-        points.add(point(FLAG, "Höhle"));
-        let mut read = parse(&points.to_text()).unwrap();
-        read.set_world(1);
-        assert_eq!(read, points);
-        assert_eq!(read.target(), None);
-        read.set_world(7);
-        assert_eq!(read.target(), Some(&point(PEAK, "")));
+        assert_eq!(parse(&points.to_text()), Ok(points));
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_not_written_over() {
+        let world = std::env::temp_dir().join(format!("brick-points-{}", std::process::id()));
+        fs::create_dir_all(&world).unwrap();
+        let point = Waypoint {
+            kind: FLAG,
+            at: [1.0, 2.0],
+            name: "neu".into(),
+        };
+        // Saved as Latin-1 by an editor, and with a mistake.
+        for broken in [
+            &b"# f\xFCr\nhaus = 1 2 Zuhause\n"[..],
+            b"haus = 1 x Zuhause\n",
+        ] {
+            fs::write(path_in(&world), broken).unwrap();
+            let mut points = Waypoints::load(&world);
+            assert!(!points.are_kept());
+            points.add(point.clone());
+            points.save();
+            assert_eq!(fs::read(path_in(&world)).unwrap(), broken);
+        }
+        // A missing one is only empty.
+        fs::remove_file(path_in(&world)).unwrap();
+        let mut points = Waypoints::load(&world);
+        points.add(point);
+        points.save();
+        assert_eq!(Waypoints::load(&world), points);
+        fs::remove_dir_all(&world).unwrap();
     }
 
     #[test]
     fn mistakes_are_reported_with_their_line() {
-        assert!(parse("haus = 1 2").unwrap_err().contains("line 1"));
-        assert!(parse("[Welt 1]\nhaus 1 2").unwrap_err().contains("line 2"));
-        assert!(
-            parse("[Welt 1]\nhaus = 1 x")
-                .unwrap_err()
-                .contains("line 2")
+        assert!(parse("# a\nhaus 1 2").unwrap_err().contains("line 2"));
+        let split = |text| split_worlds(text).unwrap_err();
+        assert!(split("haus = 1 2").contains("line 1"));
+        assert!(split("[Welt 1]\nhaus = 1 x").contains("line 2"));
+        assert!(split("[Welt x]").contains("line 1"));
+    }
+
+    #[test]
+    fn the_old_file_is_split_by_world() {
+        let worlds = split_worlds("# a\n[Welt 7]\nhaus = 1 2 A\n> wald = 3 4 B\n\n[Welt 1]\n");
+        let worlds = worlds.unwrap();
+        assert_eq!(
+            worlds.len(),
+            1,
+            "a world without waypoints has nothing to keep"
         );
-        assert!(parse("[Welt x]").is_err());
+        let points = parse(&worlds[&7]).unwrap();
+        assert_eq!(points.all().len(), 2);
+        assert_eq!(points.target().unwrap().name, "B");
     }
 
     #[test]
@@ -437,6 +481,26 @@ mod tests {
         points.remove(0);
         assert_eq!(points.target(), None);
         assert_eq!(points.all().len(), 1);
+    }
+
+    #[test]
+    fn without_water_no_harbor_is_suggested() {
+        let (biomes, trees) = brick_gen::included();
+        let settings = brick_gen::WorldSettings {
+            seed: 1,
+            water: false,
+            ..Default::default()
+        };
+        let dry = Terrain::new(settings, biomes, &trees);
+        let wet = Terrain::with_seed(1);
+        let meters = f64::from(wet.settings().scale.meters());
+        let sea = (0..1000)
+            .map(|i| i * 500)
+            .find(|&x| wet.site(x, 0, 8.0).water.is_some())
+            .expect("water along the way");
+        let at = [f64::from(sea) * meters, 0.0];
+        assert_eq!(suggest(&wet, at, &[]).kind, HARBOR);
+        assert_ne!(suggest(&dry, at, &[]).kind, HARBOR);
     }
 
     #[test]

@@ -17,10 +17,10 @@ cargo run --release
 | M | Map, see below |
 | N | Mark the place where you stand |
 | Esc | Pause, with settings and the way out |
-| Tab | Debug menu on nine pages: the world and presets, the shape of the land, biomes on and off and travel to them, quick time of day and weather, the image and debug views, player tools, sound, an info page with a biome map, and a timeline of the work in each frame. Presets saved there go to `presets.cfg` |
+| Tab | Debug menu on nine pages: the world and presets, the shape of the land, biomes on and off and travel to them, quick time of day and weather, the image and debug views, player tools, sound, an info page with a biome map, and a timeline of the work in each frame. Presets saved there go to `presets.cfg`. Changed land is only to try out, until **Neue Welt** makes a world of it |
 | F | Full screen |
 | H | Toggle the statistics |
-| P | Save a screenshot |
+| P | Save a screenshot on the desktop |
 
 ### The world
 
@@ -30,7 +30,7 @@ It has no end, and every seed makes another one. Around the start there are mead
 
 A round piece of the world as a model made of blocks, from 45 m to 14 km wide. The closer you look, the finer it gets, down to single trees. It has the light of the time of day.
 
-A switch on the map chooses between two kinds. In **Survival**, land that you have not seen lies under fog. You see further from mountains. In **Creative**, everything is there from the start. What you explored is kept for every world in `explored-<seed>.map`.
+A switch on the map chooses between two kinds. In **Survival**, land that you have not seen lies under fog. You see further from mountains. In **Creative**, everything is there from the start. What you explored is kept for every world.
 
 | Input | Action |
 |---|---|
@@ -45,11 +45,11 @@ A switch on the map chooses between two kinds. In **Survival**, land that you ha
 | H, Tab | Statistics on and off |
 | M, Esc | Close |
 
-On the way to a waypoint, a column of light stands over it in the world, a strip at the top shows the direction, and a mark in its color shows where it is and how far. Waypoints are kept for every world in `waypoints.cfg`.
+On the way to a waypoint, a column of light stands over it in the world, a strip at the top shows the direction, and a mark in its color shows where it is and how far. Waypoints are kept for every world.
 
 ![The map](docs/map.jpg)
 
-Settings are saved to `brickstorm.cfg` when a menu closes. For the highest frame rate, choose the quality Niedrig and turn VSync off. Shaders in `crates/brick-render/shaders` reload as you save them.
+Settings and worlds are kept in `~/Library/Application Support/Brickstorm`, with a folder for each world. [PLAN.md](PLAN.md#saving-worlds) says what is in there. Files from older versions are copied on the first start, if the game is started from the folder they are in. With options, such as `--fullscreen`, the game starts from the defaults and saves nothing, unless `--saves FOLDER` says where. For the highest frame rate, choose the quality Niedrig and turn VSync off. Shaders in `crates/brick-render/shaders` reload as you save them.
 
 The look of the world is in these files, which the running game picks up as you save them:
 

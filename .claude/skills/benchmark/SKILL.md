@@ -25,6 +25,10 @@ The working tree is compared with a commit, taking turns. Numbers from separate 
 | Rings or their rectangles | also `cargo run --release -p brick-bench -- --flights` |
 | World generation (CPU) | `cargo run --release -p brick-bench -- --generation` |
 
+Run the command exactly as in the table, as the whole command: no `cd` in front, no redirect to a log,
+no `tail`, no loop that waits until the machine is idle. The run says on stderr how far it is, and all
+of that hides it from the user.
+
 A full run takes minutes: run it in the background and do nothing heavy meanwhile. `--generation` and
 `--flights` measure the working tree only. For generation, run it on the base commit too, one right
 after the other. A `--view` name that belongs to the other mode measures nothing and still succeeds, so

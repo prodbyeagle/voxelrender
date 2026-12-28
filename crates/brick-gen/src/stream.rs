@@ -3,6 +3,7 @@
 use crate::Terrain;
 use crate::terrain::{Filling, Grounds};
 use brick_core::trace::{self, Lane};
+use brick_core::warn;
 use brick_world::{BRICK_SIZE, Brick, Cell, MAX_BRICKS, PALETTE_SIZE};
 use brick_world::{
     CellBox, RING_CELLS, RING_LEVELS, RING_VOXELS, RingUpdate, Voxels, WaterTexel, cell_index,
@@ -272,6 +273,7 @@ impl Builder {
 
         let phase = Instant::now();
         let mut bricks = Vec::new();
+        let mut dropped = 0;
         for (index, brick) in new_bricks.into_iter().flatten() {
             let slot = self.free.pop().or_else(|| {
                 let slot = self.next;
@@ -286,8 +288,14 @@ impl Builder {
                     Cell::brick(slot as usize)
                 }
                 // Out of room. A plain block looks better than a hole.
-                None => Cell::uniform(brick_world::materials::STONE),
+                None => {
+                    dropped += 1;
+                    Cell::uniform(brick_world::materials::STONE)
+                }
             };
+        }
+        if dropped > 0 {
+            warn!("ring {level}: no room for {dropped} bricks, which are plain stone now");
         }
         timings.slots = phase.elapsed();
         trace::since(Lane::Generation, "Steckplätze", Some(level as u8), phase);

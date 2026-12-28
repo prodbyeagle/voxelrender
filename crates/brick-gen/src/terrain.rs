@@ -851,16 +851,20 @@ impl Terrain {
         let slow = self.slow(x, z);
         let height = self.surface(&slow, x, z, detail);
         let biome = self.shares(&self.climate(&slow, height)).best() as usize;
-        let water = (height < SEA_LEVEL as f32).then_some(if slow.inland < 0.0 {
+        let is_below_sea = height < SEA_LEVEL as f32;
+        let is_water = is_below_sea && self.settings.water;
+        let water = is_water.then_some(if slow.inland < 0.0 {
             WaterKind::Sea
         } else if self.land.is_river(&slow) {
             WaterKind::River
         } else {
             WaterKind::Lake
         });
-        let trees = match water {
-            None => self.tree_density(&self.biomes[biome], x, z).clamp(0.0, 1.0),
-            Some(_) => 0.0,
+        // No trees grow below the sea, with water or without.
+        let trees = if is_below_sea {
+            0.0
+        } else {
+            self.tree_density(&self.biomes[biome], x, z).clamp(0.0, 1.0)
         };
         Site {
             height: height.floor() as i32,
@@ -2317,6 +2321,33 @@ mod tests {
         );
         assert!((0.15..0.5).contains(&sea));
         assert!((400..1600).contains(&heights[9999]));
+    }
+
+    #[test]
+    fn without_water_no_place_is_water() {
+        let (biomes, trees) = included();
+        let settings = WorldSettings {
+            seed: 1,
+            water: false,
+            ..WorldSettings::default()
+        };
+        let dry = Terrain::new(settings, biomes, &trees);
+        let wet = Terrain::with_seed(1);
+        let mut found = [0; 3];
+        for i in 0..20_000 {
+            let [x, z] = [(i % 141 - 70) * 997, (i / 141 - 70) * 997];
+            let with = wet.site(x, z, 0.0);
+            if let Some(kind) = with.water {
+                found[kind as usize] += 1;
+            }
+            // Nothing else is different.
+            let expected = Site {
+                water: None,
+                ..with
+            };
+            assert_eq!(dry.site(x, z, 0.0), expected, "at {x} {z}");
+        }
+        assert!(found.iter().all(|&count| count > 0), "{found:?}");
     }
 
     #[test]

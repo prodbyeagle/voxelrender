@@ -12,8 +12,8 @@ the look.
 
 ## Capture
 
-Run from an empty folder, so that no own settings, waypoints or `.cfg` files apply. Put it in the
-scratch or temp folder, not in the repository.
+With options, the game reads no settings and no worlds of the player. Put the pictures in the scratch or
+temp folder, not in the repository.
 
 ```sh
 root=$(git rev-parse --show-toplevel)
@@ -21,7 +21,7 @@ cargo build --release --bin brickstorm
 out=$(mktemp -d) && cd "$out"
 game="$root/target/release/brickstorm"
 for biome in wiese schnee wüste zauber; do
-    for screen in title pause loading graphics image sound controls hearing components; do
+    for screen in title worlds delete pause loading graphics image sound controls hearing components; do
         "$game" --biome "$biome" --screen "$screen" --size 1280x720 --frames 8 \
             --screenshot "$biome-$screen.png"
     done
@@ -31,8 +31,8 @@ echo "$out"
 ```
 
 The debug menu: `--menu-page NAME` with `welt`, `land`, `biome`, `himmel`, `bild`, `spieler`, `ton`,
-`info` or `ablauf`. The way to a target is `--screen guide`, which only shows one if `waypoints.cfg` in that
-folder has a target; without one the picture has no interface.
+`info` or `ablauf`. The way to a target is `--saves FOLDER --screen guide`, which only shows one if
+`waypoints.cfg` of the last world in that folder has a target; without one the picture has no interface.
 
 `components` shows every component. To see one that is open or lit up, click on it:
 `cargo run -p brick-ui --example gallery -- gallery.png 0 300 371` (page, x and y).

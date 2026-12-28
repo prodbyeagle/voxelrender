@@ -3,7 +3,7 @@
 //! Methods that receive autoreleased objects expect an [`AutoreleasePool`](brick_sys::AutoreleasePool)
 //! to be active, normally the one around each frame.
 
-use brick_core::{Pod, bytes_of};
+use brick_core::{Pod, bytes_of, error};
 use brick_sys::ffi::{self, ClearColor, Range, Region, Size};
 use brick_sys::{Id, Obj, class, msg, nsstring, sel, string_from};
 use std::ptr::null_mut;
@@ -877,7 +877,10 @@ impl Commands {
                 buffer: done,
                 timing: None,
             };
-            let ms = done.wait().unwrap_or(f64::NAN);
+            let ms = done.wait().unwrap_or_else(|e| {
+                error!("{name} was not measured: {e}");
+                f64::NAN
+            });
             times.push((name.into(), ms));
         }
     }

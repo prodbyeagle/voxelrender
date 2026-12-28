@@ -3,14 +3,12 @@
 
 use crate::icons;
 use crate::menu::SECTIONS;
-use brick_core::{Config, config::SETTINGS, error, warn};
+use brick_core::{Config, config::SETTINGS, error, files, warn};
 use brick_ui::Picture;
 use std::fmt::Write;
-use std::fs;
 use std::path::Path;
 
 pub const INCLUDED: &str = include_str!("../../../assets/presets.cfg");
-const OWN_PATH: &str = "presets.cfg";
 const OWN_GROUP: &str = "Eigene";
 /// Presets of this group are on the page about the land, all others on the first page.
 pub const LAND_GROUP: &str = "Gelände";
@@ -110,24 +108,23 @@ pub fn parse(text: &str) -> Result<Vec<Preset>, String> {
 }
 
 /// The presets that were saved from the menu.
-pub fn load_own() -> Vec<Preset> {
-    let text = fs::read_to_string(OWN_PATH).unwrap_or_default();
-    parse(&text).unwrap_or_else(|e| {
-        error!("{OWN_PATH} was not read: {e}");
+pub fn load_own(path: &Path) -> Vec<Preset> {
+    let presets = files::read_text(path).and_then(|text| {
+        let text = text.unwrap_or_default();
+        parse(&text).map_err(|e| format!("{}: {e}", path.display()))
+    });
+    presets.unwrap_or_else(|e| {
+        error!("own presets were not read: {e}");
         Vec::new()
     })
 }
 
-/// Adds the current settings to the player's own presets.
-pub fn save_own(config: &Config) -> Result<(), String> {
-    let path = Path::new(OWN_PATH);
-    let mut text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(_) if !path.exists() => "# Im Debug-Menü gespeicherte Presets. \
-             Namen lassen sich hier ändern.\n"
-            .into(),
-        Err(e) => return Err(format!("{OWN_PATH}: {e}")),
-    };
+/// Adds the current settings to the player's own presets. Fails if those cannot be read, as they
+/// would be lost.
+pub fn save_own(path: &Path, config: &Config) -> Result<(), String> {
+    let mut text = files::read_text(path)?.unwrap_or_else(|| {
+        "# Im Debug-Menü gespeicherte Presets. Namen lassen sich hier ändern.\n".into()
+    });
     let number = text.lines().filter(|line| line.starts_with('[')).count() + 1;
     let _ = writeln!(text, "\n[{OWN_GROUP} / Eigenes {number}]");
     let saved = SECTIONS
@@ -138,12 +135,13 @@ pub fn save_own(config: &Config) -> Result<(), String> {
             let _ = writeln!(text, "{key} = {}", setting.get(config));
         }
     }
-    fs::write(path, text).map_err(|e| format!("{OWN_PATH}: {e}"))
+    files::write(path, text)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn included_presets_are_valid_and_do_not_depend_on_the_order() {
@@ -182,6 +180,22 @@ mod tests {
                 key => assert!(SETTINGS.iter().any(|s| s.key == key), "{line}"),
             }
         }
+    }
+
+    #[test]
+    fn own_presets_that_cannot_be_read_are_not_written_over() {
+        let path = std::env::temp_dir().join(format!("brick-presets-{}.cfg", std::process::id()));
+        let broken = b"[Eigene / f\xFCr mich]\ntime = 3\n";
+        fs::write(&path, broken).unwrap();
+        assert!(load_own(&path).is_empty());
+        assert!(save_own(&path, &Config::default()).is_err());
+        assert_eq!(fs::read(&path).unwrap(), broken);
+        fs::remove_file(&path).unwrap();
+        for count in 1..3 {
+            save_own(&path, &Config::default()).unwrap();
+            assert_eq!(load_own(&path).len(), count);
+        }
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

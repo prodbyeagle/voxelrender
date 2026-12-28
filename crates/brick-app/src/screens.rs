@@ -4,8 +4,8 @@ use crate::menu::{VOLUMES, control, find};
 use brick_core::Config;
 use brick_ui::theme::PX;
 use brick_ui::{
-    Anchor, Badge, Bricks, Button, Card, Choice as Options, Fill, Group, Heading, Key, Pattern,
-    Rect, Scroll, Size, Space, Text, Ui, View, faded, theme,
+    Anchor, Badge, Bricks, Button, Card, Choice as Options, Fill, Group, Heading, Item, Key,
+    Pattern, Rect, Scroll, Size, Space, Text, Ui, View, faded, theme,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,6 +16,12 @@ pub enum Screen {
     Settings {
         page: usize,
         from_title: bool,
+    },
+    /// All worlds, with the number of the one that was picked.
+    Worlds {
+        picked: usize,
+        /// Whether the player is asked if it shall really be deleted.
+        is_deleting: bool,
     },
     /// See `map`.
     Map,
@@ -31,6 +37,10 @@ pub enum Screen {
 pub enum Choice {
     Play,
     NewWorld,
+    OpenWorlds,
+    /// By their number in the list.
+    PlayWorld(usize),
+    DeleteWorld(usize),
     OpenSettings,
     CloseSettings,
     ToggleFullScreen,
@@ -160,12 +170,30 @@ pub fn look(config: &Config) -> theme::Look {
     }
 }
 
+/// A world in the list.
+pub struct Listed {
+    pub name: String,
+    /// Of its folder. Tells worlds with the same name apart.
+    pub folder: String,
+    /// Whether it is behind the menu.
+    pub is_open: bool,
+}
+
 /// Shows a screen. `place` says where and when the player is.
-pub fn show(ui: &mut Ui, screen: &mut Screen, config: &mut Config, place: &str) -> Option<Choice> {
+pub fn show(
+    ui: &mut Ui,
+    screen: &mut Screen,
+    config: &mut Config,
+    (place, worlds): (&str, &[Listed]),
+) -> Option<Choice> {
     match screen {
         Screen::Game | Screen::Map | Screen::Editor | Screen::Components => None,
         Screen::Title => title(ui, place),
         Screen::Pause => pause(ui, place),
+        Screen::Worlds {
+            picked,
+            is_deleting,
+        } => show_worlds(ui, worlds, picked, is_deleting),
         // At the side, so that one sees what a setting does.
         Screen::Settings { page, .. } => settings(ui, page, config),
     }
@@ -182,6 +210,7 @@ fn title(ui: &mut Ui, place: &str) -> Option<Choice> {
             &[
                 ("Spielen", Choice::Play),
                 ("Neue Welt", Choice::NewWorld),
+                ("Welten", Choice::OpenWorlds),
                 ("Einstellungen", Choice::OpenSettings),
                 ("Beenden", Choice::Quit),
             ],
@@ -244,6 +273,71 @@ fn pause(ui: &mut Ui, place: &str) -> Option<Choice> {
             ],
         );
     });
+    choice
+}
+
+fn show_worlds(
+    ui: &mut Ui,
+    worlds: &[Listed],
+    picked: &mut usize,
+    is_deleting: &mut bool,
+) -> Option<Choice> {
+    let [width, height] = ui.size();
+    let room = 2.0 * theme::MARGIN;
+    let mut choice = None;
+    Card::new("Welten")
+        .width(SETTINGS.0.min(width - room))
+        .height(SETTINGS.1.min(height - room))
+        .anchor(Anchor::Left, theme::MARGIN)
+        .show(ui, |ui| {
+            Scroll::new().name("Welten").show(ui, |ui| {
+                if worlds.is_empty() {
+                    Text::new("Mit Startoptionen wird nichts gespeichert.")
+                        .dim()
+                        .wrap()
+                        .show(ui);
+                }
+                Group::new("").show(ui, |ui| {
+                    for (i, world) in worlds.iter().enumerate() {
+                        let item = Item::new(&world.name).detail(&*world.folder);
+                        if item.chosen(i == *picked).show(ui) {
+                            (*picked, *is_deleting) = (i, false);
+                        }
+                    }
+                });
+            });
+            let world = worlds.get(*picked);
+            if let Some(world) = world.filter(|_| *is_deleting) {
+                Text::new(format!("{} für immer löschen?", world.name))
+                    .wrap()
+                    .show(ui);
+                View::grid(2).show(ui, |ui| {
+                    if Button::new("Behalten").show(ui) {
+                        *is_deleting = false;
+                    }
+                    if Button::new("Löschen").danger().show(ui) {
+                        *is_deleting = false;
+                        choice = Some(Choice::DeleteWorld(*picked));
+                    }
+                });
+                return;
+            }
+            View::grid(3).show(ui, |ui| {
+                if Button::new("Zurück").show(ui) {
+                    choice = Some(Choice::GoToTitle);
+                }
+                if Button::new("Löschen").disabled(world.is_none()).show(ui) {
+                    *is_deleting = true;
+                }
+                let play = Button::new("Spielen").primary().disabled(world.is_none());
+                if play.show(ui) {
+                    choice = Some(match world {
+                        Some(world) if world.is_open => Choice::Play,
+                        _ => Choice::PlayWorld(*picked),
+                    });
+                }
+            });
+        });
     choice
 }
 

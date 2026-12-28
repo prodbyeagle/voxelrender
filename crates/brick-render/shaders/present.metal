@@ -16,21 +16,28 @@ static float3 srgb(float3 c) {
     return select(1.055 * pow(c, 1.0 / 2.4) - 0.055, c * 12.92, c < 0.0031308);
 }
 
-// Light is known for some of the pixels. Blends the closest ones that lie on the same surface.
-static float3 spread_light(Cache cache, World world, constant Frame &frame,
-                           texture2d<half, access::read> light,
-                           texture2d<uint, access::read> surfaces, uint2 pixel, Surface surface,
-                           float3 position) {
+// The middle of the side of the voxel that a point lies on.
+static float3 side_middle(constant Frame &frame, int level, float3 position, float3 n) {
+    float scale = float(1 << level);
+    float3 low = frame.rings[level].low.xyz;
+    float3 voxel = floor((position - low) / scale - n * 0.5);
+    return low + (voxel + 0.5 + n * 0.5) * scale;
+}
+
+// Blends the light of the four closest pixels of the light around `spot` that lie on the same
+// surface as `position`. False if none of them does.
+static bool blend_light(constant Frame &frame, texture2d<half, access::read> light,
+                        texture2d<uint, access::read> surfaces, float2 spot, Surface surface,
+                        float3 position, thread float3 &result) {
     float tolerance = surface_tolerance(surface);
     bool is_plant = surface.face == PLANT_FACE;
     int2 size = int2(light.get_width(), light.get_height());
-    int2 corner = int2(pixel / frame.light_step);
-    float2 f = float2(pixel % frame.light_step) / float(frame.light_step);
+    int2 corner = int2(spot);
+    float2 f = spot - float2(corner);
     Planes planes = planes_around(frame, corner, surface.face);
     float own_plane = position[planes.axis];
 
-    // The four around the pixel usually do. All of them are read at once, as waiting for one after
-    // the other takes longer.
+    // All of them are read at once, as waiting for one after the other takes longer.
     int2 far = min(corner + 1, size - 1);
     uint2 others[4] = {surfaces.read(uint2(corner)).xy, surfaces.read(uint2(far.x, corner.y)).xy,
                        surfaces.read(uint2(corner.x, far.y)).xy, surfaces.read(uint2(far)).xy};
@@ -48,18 +55,43 @@ static float3 spread_light(Cache cache, World world, constant Frame &frame,
         half4(half2(1.0 - f.x, f.x) * half(1.0 - f.y), half2(1.0 - f.x, f.x) * half(f.y));
     shares = select(half4(0.0h), shares, fits);
     half whole = shares.x + shares.y + shares.z + shares.w;
-    if (whole > 0.0h) {
-        return float3((lights[0] * shares.x + lights[1] * shares.y + lights[2] * shares.z +
-                       lights[3] * shares.w) /
-                      whole);
+    if (whole <= 0.0h) return false;
+    result = float3((lights[0] * shares.x + lights[1] * shares.y + lights[2] * shares.z +
+                     lights[3] * shares.w) /
+                    whole);
+    return true;
+}
+
+// Light is known for some of the pixels. All pixels of a side of a voxel take what is known at its
+// middle, so that dark corners and light from other surfaces have the same grid as colors.
+static float3 spread_light(Cache cache, World world, constant Frame &frame,
+                           texture2d<half, access::read> light,
+                           texture2d<uint, access::read> surfaces, uint2 pixel, Surface surface,
+                           float3 position) {
+    int2 size = int2(light.get_width(), light.get_height());
+    int2 corner = int2(pixel / frame.light_step);
+    float3 n = face_normal(surface.face);
+    float3 result;
+
+    // Plants and waves have no sides of voxels, and the reference stays exact.
+    if (surface.face != PLANT_FACE && surface.material != WATER && frame.mode != MODE_REFERENCE) {
+        float3 middle = side_middle(frame, surface.level, position, n);
+        float2 at = project(frame.camera, middle) * float2(frame.size) - 0.5 - frame.jitter.xy;
+        float2 spot = at / float(frame.light_step);
+        // The middle may be out of view or behind something. Then each pixel is on its own.
+        if (all(spot >= 0.0) && all(spot <= float2(size - 1)) &&
+            blend_light(frame, light, surfaces, spot, surface, middle, result)) {
+            return result;
+        }
     }
+    float2 spot = float2(pixel) / float(frame.light_step);
+    if (blend_light(frame, light, surfaces, spot, surface, position, result)) return result;
 
     float3 sum = 0.0;
     float total = 0.0;
     // A detail too small for the half resolution, like the side of a distant step. Use what lies
     // right next to it, whichever way it faces, made darker or brighter like the cache says.
     float3 cached = 0.0;
-    float3 n = face_normal(surface.face);
     float open = 1.0;
     if (frame.mode != MODE_SIMPLE) {
         // The same one in every frame, or the light would flicker.
