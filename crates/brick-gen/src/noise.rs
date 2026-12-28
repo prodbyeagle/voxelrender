@@ -117,8 +117,6 @@ pub struct Octaves {
 pub struct Octave {
     pub value: f32,
     pub slope: [f32; 2],
-    /// The same as `slope`, but as if the octave's features were one unit wide.
-    pub shape: [f32; 2],
     pub strength: f32,
 }
 
@@ -143,12 +141,10 @@ impl Octaves {
             let [value, du, dv] = gradient(self.seed.wrapping_add(octave * 0x9E37), u, v);
             // Back into world directions: the transpose of the turn.
             let (c, s) = (cos as f32, sin as f32);
-            let shape = [du * c + dv * s, -du * s + dv * c];
             let per = 1.0 / wavelength as f32;
             each(&Octave {
                 value,
-                slope: shape.map(|d| d * per),
-                shape,
+                slope: [du * c + dv * s, -du * s + dv * c].map(|d| d * per),
                 strength,
             });
             (cos, sin) = (cos * COS - sin * SIN, cos * SIN + sin * COS);

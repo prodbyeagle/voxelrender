@@ -12,7 +12,7 @@ const CELLS: f64 = 132.0;
 const STEP: f32 = 0.5;
 /// Where cells are wider than this, in meters, heights are raised. From far away, mountains would
 /// be as flat as paper.
-const TRUE_CELL: f32 = 1.0;
+const TRUE_CELL: f32 = 2.5;
 
 /// How levels relate to the voxels of a world.
 #[derive(Clone, Copy, Debug, PartialEq)]

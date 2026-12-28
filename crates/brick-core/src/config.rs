@@ -127,17 +127,14 @@ settings! {
     land_height = 1.0, "Landhöhe", 0.0..3.0 / 0.05, Percent;
     /// How winding coasts, mountain ranges and rivers are.
     warp = 1.0, "Verwirbelung", 0.0..2.5 / 0.05, Percent;
-    mountain_height = 45.0, "Berghöhe", 0.0..200.0 / 1.0, Meters;
+    mountain_height = 80.0, "Berghöhe", 0.0..200.0 / 1.0, Meters;
     /// Share of the land with mountains.
-    mountain_share = 0.3, "Gebirgsanteil", 0.0..1.0 / 0.01, Percent;
+    mountain_share = 0.25, "Gebirgsanteil", 0.0..1.0 / 0.01, Percent;
     mountain_size = 1.0, "Bergbreite", 0.3..3.0 / 0.05, Percent;
-    /// From round tops to sharp ridges.
-    ridges = 0.3, "Grate", 0.0..1.0 / 0.05, Percent;
-    /// How much slopes wear away detail.
-    erosion = 0.35, "Erosion", 0.0..3.0 / 0.05, Percent;
+    /// From round mountains to walls of rock.
+    steepness = 0.8, "Steilheit", 0.0..1.0 / 0.05, Percent;
     /// Crags at the top of mountains.
     peaks = 0.6, "Zacken", 0.0..3.0 / 0.05, Percent;
-    terraces = 0.0, "Terrassen", 0.0..1.0 / 0.05, Percent;
     hill_height = 1.0, "Hügelhöhe", 0.0..4.0 / 0.05, Percent;
     hill_size = 1.0, "Hügelbreite", 0.3..3.0 / 0.05, Percent;
     /// Share of the lowland without hills.

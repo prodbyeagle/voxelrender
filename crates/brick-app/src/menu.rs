@@ -72,10 +72,10 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "mountain_height",
             "mountain_share",
             "mountain_size",
-            "ridges",
-            "erosion",
+            "steepness",
             "peaks",
-            "terraces",
+            "rock_slope",
+            "snow_line",
         ],
     ),
     (
@@ -89,6 +89,7 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
             "mesas",
             "valleys",
             "bumps",
+            "dunes",
         ],
     ),
     (
@@ -107,11 +108,8 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
     ),
     (
         LAND,
-        "Boden",
+        "Seltsames Land",
         &[
-            "rock_slope",
-            "snow_line",
-            "dunes",
             "weirdness",
             "rock_towers",
             "gorges",
@@ -197,6 +195,24 @@ pub const SECTIONS: &[(usize, &str, &[&str])] = &[
     (SOUND, "Lautstärke", VOLUMES),
 ];
 
+/// What the page about the land shows at first. The others are for those who want to know.
+const MAIN_LAND: &[&str] = &[
+    "land_size",
+    "ocean",
+    "mountain_height",
+    "mountain_share",
+    "steepness",
+    "snow_line",
+    "hill_height",
+    "plains",
+    "cliffs",
+    "rivers",
+    "lakes",
+    "water_world",
+    "weirdness",
+    "caves",
+];
+
 /// The settings about sound, also for the player's own settings.
 pub const VOLUMES: &[&str] = &[
     "volume",
@@ -250,6 +266,8 @@ pub struct Menu {
     pub frozen: bool,
     /// Hides the statistics, the hints and the sound panel.
     pub hide_overlays: bool,
+    /// Shows every setting of the land, and not only the main ones.
+    all_land: bool,
     map: Option<Map>,
     relief: Relief,
 }
@@ -327,7 +345,9 @@ pub fn show(
             };
             // The timeline puts its own in the middle, next to what they change.
             if page != TIMELINE {
-                show_sections(ui, config, page);
+                let is_shown =
+                    |key: &str| page != LAND || menu.all_land || MAIN_LAND.contains(&key);
+                show_sections(ui, config, page, is_shown);
             }
             if page == SOUND {
                 sound::show_controls(ui, sound);
@@ -354,12 +374,21 @@ fn show_draft(ui: &mut Ui) -> bool {
     Button::new("Zurück zu meiner Welt").show(ui)
 }
 
-/// The settings of a page, under their headings.
-pub fn show_sections(ui: &mut Ui, config: &mut Config, page: usize) {
+/// Those settings of a page that `is_shown` picks, under their headings.
+pub fn show_sections(
+    ui: &mut Ui,
+    config: &mut Config,
+    page: usize,
+    is_shown: impl Fn(&str) -> bool,
+) {
     let defaults = Config::default();
     for (_, title, keys) in SECTIONS.iter().filter(|(on, ..)| *on == page) {
+        let keys: Vec<_> = keys.iter().filter(|key| is_shown(key)).collect();
+        if keys.is_empty() {
+            continue;
+        }
         Group::new(title).show(ui, |ui| {
-            for setting in keys.iter().filter_map(|key| find(key)) {
+            for setting in keys.into_iter().filter_map(|key| find(key)) {
                 control(ui, setting, config, setting.get(&defaults));
             }
         });
@@ -434,6 +463,11 @@ fn land_page(ui: &mut Ui, menu: &mut Menu, config: &mut Config, world: &World) -
         let zooms = relief::ZOOMS.map(|(name, _)| name);
         Choice::new("Ausschnitt", &zooms, &mut menu.relief.zoom)
             .usual(relief::DEFAULT_ZOOM)
+            .show(ui);
+    });
+    Group::new("Regler").show(ui, |ui| {
+        Toggle::new("Alle zeigen", &mut menu.all_land)
+            .usual(false)
             .show(ui);
     });
     action
@@ -868,6 +902,15 @@ mod tests {
             let count = shown.iter().filter(|key| **key == &setting.key).count();
             let expected = usize::from(!setting.label.is_empty());
             assert_eq!(count, expected, "{}", setting.key);
+        }
+    }
+
+    #[test]
+    fn the_main_settings_of_the_land_are_on_its_page() {
+        let land = SECTIONS.iter().filter(|(page, ..)| *page == LAND);
+        let all: Vec<_> = land.flat_map(|(_, _, keys)| *keys).collect();
+        for key in MAIN_LAND {
+            assert!(all.contains(&key), "{key}");
         }
     }
 

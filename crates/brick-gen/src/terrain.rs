@@ -699,7 +699,7 @@ impl Terrain {
         slow.cliffs *= cliffs;
         // Low ones would be single steps in the ground.
         slow.mesas *= mesas * smoothstep(0.2, 0.5, mesas);
-        slow.terraces = (slow.terraces + terraces).min(1.0);
+        slow.terraces = terraces;
         slow
     }
 
@@ -1485,13 +1485,12 @@ impl Terrain {
         // Roots need ground that is not steep around the trunk, so that no tree stands on a wall
         // or on the edge of a cliff. Eight places around the trunk are measured, at a distance
         // that covers the roots, and each must stay under the steepness that rock starts at.
-        let height = |x, z| self.surface(&slow, x, z, 0.0).floor() as i32;
         let reach = self.scale.size(24);
         let limit = reach as f32 * self.steep * 0.8;
         let gentle = [-1, 0, 1].into_iter().all(|dz| {
             [-1, 0, 1].into_iter().all(|dx| {
-                (dx, dz) == (0, 0)
-                    || (height(x + dx * reach, z + dz * reach) - base).abs() as f32 <= limit
+                let height = || self.height_near(&slow, [x, z], [dx * reach, dz * reach]);
+                (dx, dz) == (0, 0) || (height() - base).abs() as f32 <= limit
             })
         });
         if !gentle || self.is_at_landmark(x, z, landmark) {
@@ -1548,14 +1547,21 @@ impl Terrain {
     /// The height of the ground where a tree can grow, or `None` where it cannot. The ground may rise
     /// or fall by `slack` over the same distance.
     fn place_for_tree(&self, slow: &Slow, [x, z]: [i32; 2], slack: i32) -> Option<i32> {
-        let height = |x, z| self.surface(slow, x, z, 0.0).floor() as i32;
-        let base = height(x, z);
+        let height = |dx, dz| self.height_near(slow, [x, z], [dx, dz]);
+        let base = height(0, 0);
         let grows = base > SEA_LEVEL + 5
             && self.climate(slow, base as f32).temperature > -1.25
-            && (height(x + slack, z) - base).abs() <= slack
-            && (height(x, z + slack) - base).abs() <= slack
+            && (height(slack, 0) - base).abs() <= slack
+            && (height(0, slack) - base).abs() <= slack
             && !self.carved(x, base - 4, z, base);
         grows.then_some(base)
+    }
+
+    /// Height of the ground some voxels away from a place, of which only the slow maps are known.
+    fn height_near(&self, slow: &Slow, [x, z]: [i32; 2], [dx, dz]: [i32; 2]) -> i32 {
+        let by = [dx, dz].map(|d| d as f32 * self.scale.meters());
+        let slow = self.land.moved(slow, by);
+        self.surface(&slow, x + dx, z + dz, 0.0).floor() as i32
     }
 
     /// The bush or young tree in one of the smaller squares, if there is one. `tree` finds the trees
