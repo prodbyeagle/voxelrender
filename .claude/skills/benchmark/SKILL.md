@@ -31,8 +31,7 @@ of that hides it from the user.
 
 A full run takes minutes: run it in the background and do nothing heavy meanwhile. `--generation` and
 `--flights` measure the working tree only. For generation, run it on the base commit too, one right
-after the other. A `--view` name that belongs to the other mode measures nothing and still succeeds, so
-check that the table has a row.
+after the other. Options that a kind of run would ignore are refused.
 
 ## Judge
 
