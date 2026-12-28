@@ -170,11 +170,8 @@ fn parse_size(text: &str) -> Option<(usize, usize)> {
 }
 
 fn parse_camera(text: &str) -> Option<Camera> {
-    let numbers: Vec<f64> = text
-        .split(',')
-        .map_while(|n| n.trim().parse().ok())
-        .collect();
-    let [x, y, z, yaw, pitch] = numbers.try_into().ok()?;
+    let numbers: Result<Vec<f64>, _> = text.split(',').map(|n| n.trim().parse()).collect();
+    let [x, y, z, yaw, pitch] = numbers.ok()?.try_into().ok()?;
     Some(Camera {
         position: [x, y, z],
         yaw: yaw.to_radians() as f32,
@@ -206,6 +203,9 @@ mod tests {
             "--frames x",
             "--size 0x5",
             "--camera 1,2,3",
+            "--camera 1,2,3,90,0,abc",
+            "--camera 1,2,3,90,0,",
+            "--camera 1,2,3,90,0,x,7",
             "--menu-page nirgends",
         ] {
             assert!(parse(text).is_err(), "{text}");

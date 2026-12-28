@@ -185,15 +185,13 @@ impl Relief {
                     }
                     Some(_) => FRESH_WATER,
                     None => {
-                        // Light from the north west, with slopes made steeper so that hills show.
+                        // Slopes are made steeper, so that hills show.
                         let dx = (height(column + 1, row) - height(column - 1, row))
                             / (2.0 * meters_per_cell);
                         let dz = (height(column, row + 1) - height(column, row - 1))
                             / (2.0 * meters_per_cell);
                         let [dx, dz] = [dx, dz].map(|d| d * 4.0);
-                        let light = (dx + dz) * -0.55 + 0.8;
-                        let shade = (light / (dx * dx + dz * dz + 1.0).sqrt()).clamp(0.2, 1.2);
-                        land_color(ground).map(|c| c * (0.35 + 0.65 * shade))
+                        land_color(ground).map(|c| c * (0.35 + 0.65 * shade(dx, dz)))
                     }
                 };
                 let rect = Rect::new(
@@ -225,6 +223,12 @@ impl Relief {
             painter.text(&label, at, Size::Small, Align::Left, theme::GLASS.dim);
         }
     }
+}
+
+/// How bright a slope is, with light from the north west. `dx` rises to the east, `dz` to the south.
+fn shade(dx: f32, dz: f32) -> f32 {
+    let light = (dx + dz) * 0.55 + 0.8;
+    (light / (dx * dx + dz * dz + 1.0).sqrt()).clamp(0.2, 1.2)
 }
 
 fn land_color(height: f32) -> [f32; 3] {
@@ -300,5 +304,12 @@ mod tests {
         };
         assert!(grid(&wet).water.iter().any(Option::is_some));
         assert!(grid(&dry).water.iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn light_comes_from_the_north_west() {
+        // Rising to the east and south faces north west.
+        assert!(shade(0.5, 0.5) > shade(0.0, 0.0));
+        assert!(shade(-0.5, -0.5) < shade(0.0, 0.0));
     }
 }

@@ -158,14 +158,30 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument `{arg}`")),
         }
     }
-    if let Some(view) = &parsed.view
-        && ![VIEWS, WEATHER, FLIGHTS]
-            .iter()
-            .any(|list| list.iter().any(|(name, _)| name == view))
-    {
-        return Err(format!("unknown view `{view}`"));
-    }
+    check_view(&parsed)?;
     Ok(parsed)
+}
+
+/// Whether `--view` names something that this run measures. Otherwise it would measure nothing.
+fn check_view(args: &Args) -> Result<(), String> {
+    let Some(view) = &args.view else {
+        return Ok(());
+    };
+    let lists: &[_] = match (args.generation, args.flights, &args.against) {
+        (true, ..) => return Err("--view does not work with --generation".into()),
+        (_, true, _) => &[FLIGHTS],
+        (_, _, Some(_)) => &[VIEWS, WEATHER],
+        _ => &[VIEWS],
+    };
+    if !lists
+        .iter()
+        .copied()
+        .flatten()
+        .any(|(name, _)| name == view)
+    {
+        return Err(format!("there is no view `{view}` in this kind of run"));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
@@ -453,4 +469,31 @@ fn run(command: &mut Command) -> Result<String, String> {
         return Err(format!("{command:?} failed:\n{log}"));
     }
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_view_must_be_one_that_is_measured() {
+        let check = |view: &str, generation, flights, against: Option<&str>| {
+            check_view(&Args {
+                generation,
+                flights,
+                base: "HEAD".into(),
+                against: against.map(Into::into),
+                rounds: 1,
+                view: Some(view.into()),
+                game: Vec::new(),
+            })
+            .is_ok()
+        };
+        assert!(check("meadow", false, false, None) && check("meadow", false, true, None));
+        assert!(check("snow", false, false, Some("snow=1")));
+        assert!(!check("snow", false, false, None));
+        assert!(!check("long view", false, false, None));
+        assert!(!check("lake", false, true, None));
+        assert!(!check("meadow", true, false, None));
+    }
 }

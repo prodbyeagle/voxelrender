@@ -160,6 +160,7 @@ impl Window {
                     if msg![event, sel::modifier_flags(); usize] & MODIFIER_COMMAND != 0 {
                         self.quit |= kind == event::KEY_DOWN && code == key::Q;
                         // AppKit never delivers key-ups while Command is held, so ignore both.
+                        // Held keys were let go when it went down.
                         return true;
                     }
                     input.set_key(code, kind == event::KEY_DOWN);
@@ -171,7 +172,7 @@ impl Window {
                 }
                 event::FLAGS_CHANGED => {
                     let flags = msg![event, sel::modifier_flags(); usize];
-                    input.set_key(key::SHIFT, flags & MODIFIER_SHIFT != 0);
+                    input.set_modifiers(flags & MODIFIER_SHIFT != 0, flags & MODIFIER_COMMAND != 0);
                 }
                 event::LEFT_DOWN | event::RIGHT_DOWN | event::OTHER_DOWN => {
                     if self.captured || self.hits_content(event) {

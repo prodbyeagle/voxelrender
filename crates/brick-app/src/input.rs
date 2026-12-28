@@ -74,6 +74,16 @@ impl Input {
         self.typed.extend(text.chars().filter(is_readable));
     }
 
+    /// The keys that only change others. While Command is held, the releases of keys do not
+    /// arrive, so none of them stays held.
+    pub fn set_modifiers(&mut self, shift: bool, command: bool) {
+        if command {
+            self.keys = [false; 128];
+        } else {
+            self.set_key(key::SHIFT, shift);
+        }
+    }
+
     /// Drops everything held. Needed on focus loss, because the key-up goes to another app.
     pub fn release_all(&mut self) {
         self.keys = [false; 128];
@@ -119,6 +129,16 @@ mod tests {
         input.release_all();
         input.set_key(key::Q, true);
         assert!(input.pressed(key::Q));
+    }
+
+    #[test]
+    fn command_lets_go_of_all_keys() {
+        let mut input = Input::default();
+        input.set_key(key::W, true);
+        input.set_modifiers(true, true);
+        assert!(!input.held(key::W) && !input.held(key::SHIFT));
+        input.set_modifiers(true, false);
+        assert!(input.held(key::SHIFT));
     }
 
     #[test]
