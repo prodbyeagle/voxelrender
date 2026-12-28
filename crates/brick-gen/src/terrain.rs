@@ -1721,7 +1721,7 @@ impl Terrain {
         let may_have_caves = self.settings.caves > 0.0 && column.level < self.sizes.cave_levels;
         // About half of a ring. Nothing else reaches down here.
         if deep && !may_have_caves {
-            return Filling::Uniform(STONE);
+            return self.deep_brick(grounds, column, low);
         }
         let corner = [column.x, low, column.z].map(|c| c >> column.level);
         let width = SIZE * voxel;
@@ -1771,7 +1771,7 @@ impl Terrain {
         let cave = has_caves.then(|| self.sample_cave(column, low)).flatten();
         let Some(cave) = cave else {
             return if deep {
-                Filling::Uniform(STONE)
+                self.deep_brick(grounds, column, low)
             } else {
                 Filling::Mixed(Box::new(self.fill(grounds, column, low, things, &[1.0; _])))
             };
@@ -1779,14 +1779,62 @@ impl Terrain {
         let floor = (cave_floor - low).clamp(0, SIZE * voxel) >> column.level;
         let cave = interpolate(&cave, self.settings.caves, floor as usize);
         Filling::Mixed(Box::new(if deep {
-            self.fill_deep(column, low, &cave)
+            self.fill_deep(grounds, column, low, &cave)
         } else {
             self.fill(grounds, column, low, things, &cave)
         }))
     }
 
+    /// A brick that lies entirely in rock, without caves. Only where it is bared does it matter
+    /// what rock it is, and others take no room.
+    fn deep_brick(&self, grounds: &Grounds, column: &Column, low: i32) -> Filling {
+        if !self.is_stone_below(column) && self.is_bared(grounds, column, low) {
+            Filling::Mixed(Box::new(self.bedrock(column, low)))
+        } else {
+            Filling::Uniform(STONE)
+        }
+    }
+
+    /// Whether a neighboring column is low enough to bare a brick.
+    fn is_bared(&self, grounds: &Grounds, column: &Column, low: i32) -> bool {
+        let width = SIZE << column.level;
+        let [x, z] = [column.x, column.z].map(|c| c.div_euclid(width));
+        [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]]
+            .into_iter()
+            .any(|at| {
+                let ground = grounds.column(self, at);
+                ground.iter().any(|g| g.height < low + width)
+            })
+    }
+
+    /// Whether there is nothing but stone below the soil of a column.
+    fn is_stone_below(&self, column: &Column) -> bool {
+        let stone = |biome: u8| self.biomes[biome as usize].layers == [STONE; 4];
+        // Coarse voxels show the surface further down than the soil reaches.
+        2 << column.level <= self.sizes.cave_cover
+            && column.ground.iter().all(|ground| {
+                if ground.steep {
+                    ground.rocks.into_iter().all(stone)
+                } else {
+                    self.biomes[ground.biome as usize].rock == STONE
+                }
+            })
+    }
+
+    /// The voxels of a brick below the soil, as [`Terrain::voxel`] has them where there are no caves.
+    fn bedrock(&self, column: &Column, low: i32) -> Voxels {
+        let voxel = 1 << column.level;
+        std::array::from_fn(|i| {
+            let [x, y, z] =
+                [i, i / BRICK_SIZE, i / BRICK_SIZE / BRICK_SIZE].map(|c| c % BRICK_SIZE);
+            let at = [(column.x, x), (low, y), (column.z, z)]
+                .map(|(from, step)| from + step as i32 * voxel + voxel / 2);
+            self.voxel(column.level, at, column.ground[x + z * BRICK_SIZE], 1.0)
+        })
+    }
+
     /// Fills a brick that lies entirely in rock. Most bricks do, so this takes shortcuts.
-    fn fill_deep(&self, column: &Column, low: i32, cave: &CaveField) -> Voxels {
+    fn fill_deep(&self, grounds: &Grounds, column: &Column, low: i32, cave: &CaveField) -> Voxels {
         let voxel = 1 << column.level;
         // One material per layer, as lava only fills caves up to its level.
         let hollow: [u16; BRICK_SIZE] = std::array::from_fn(|y| {
@@ -1797,13 +1845,20 @@ impl Terrain {
                 AIR
             }
         });
-        let mut voxels: Voxels = std::array::from_fn(|i| {
+        // The rock shows in cave walls, and where the brick is bared.
+        let has_wall = || cave.iter().any(|c| *c < CAVE_RADIUS * CRYSTAL_REACH);
+        let shows_rock =
+            !self.is_stone_below(column) && (has_wall() || self.is_bared(grounds, column, low));
+        let mut voxels = if shows_rock {
+            self.bedrock(column, low)
+        } else {
+            [STONE; _]
+        };
+        for (i, material) in voxels.iter_mut().enumerate() {
             if cave[i] < CAVE_RADIUS {
-                hollow[i / BRICK_SIZE % BRICK_SIZE]
-            } else {
-                STONE
+                *material = hollow[i / BRICK_SIZE % BRICK_SIZE];
             }
-        });
+        }
         // Crystal noise changes slowly. Where it is low in the middle, it is nowhere high enough.
         let middle = [column.x, low, column.z].map(|c| c + SIZE / 2 * voxel);
         if column.level == 0 && self.crystal_noise(middle) < self.crystal_noise - 0.52 {
@@ -2023,13 +2078,14 @@ impl Terrain {
 
         // The first voxel above the ground. See `voxel`.
         let level = grounds.level;
-        let base = surface_of(level, ground);
+        let water = self.settings.water;
+        let base = surface_of(level, ground, water);
         let footprint = self.footprints.get(shape, &look);
         let start = look.start(self.scale);
         for (dz, row) in footprint.roots.iter().enumerate() {
             for dx in (0..16).filter(|dx| row >> dx & 1 != 0) {
                 let at = [corner[0] + start[0] + dx, corner[1] + start[1] + dz as i32];
-                let step = surface_of(level, grounds.at(self, at[0], at[1])) - base;
+                let step = surface_of(level, grounds.at(self, at[0], at[1]), water) - base;
                 // Roots reach one voxel down over an edge, but nothing hangs in the air.
                 let reach = if habitat == Habitat::Water {
                     0
@@ -2149,8 +2205,10 @@ impl Terrain {
             for (row, bits) in footprint.roots.iter().enumerate() {
                 let lower = (0..16).filter(|dx| {
                     let x = first_x + dx;
-                    bits >> dx & 1 != 0
-                        && surface_of(level, grounds.at(self, x, first_z + row as i32)) < plant.base
+                    bits >> dx & 1 != 0 && {
+                        let ground = grounds.at(self, x, first_z + row as i32);
+                        surface_of(level, ground, self.settings.water) < plant.base
+                    }
                 });
                 let bits = lower.fold(0, |bits, dx| bits | 1 << dx);
                 put(row, bits, plant.base - voxel, 0);
@@ -2273,10 +2331,15 @@ fn curve_weights(t: f32) -> [f32; 4] {
     ]
 }
 
-/// Height of the first voxel above the ground or water.
-fn surface_of(level: usize, ground: Ground) -> i32 {
+/// Height of the first voxel above the ground, or above the sea where there is `water`.
+fn surface_of(level: usize, ground: Ground, water: bool) -> i32 {
     let voxel = 1 << level;
-    (ground.height.max(SEA_LEVEL) - voxel / 2 + voxel - 1).div_euclid(voxel) * voxel
+    let height = if water {
+        ground.height.max(SEA_LEVEL)
+    } else {
+        ground.height
+    };
+    (height - voxel / 2 + voxel - 1).div_euclid(voxel) * voxel
 }
 
 /// Water or air, above ground of some height.
@@ -2447,6 +2510,97 @@ mod tests {
             assert_eq!(dry.site(x, z, 0.0), expected, "at {x} {z}");
         }
         assert!(found.iter().all(|&count| count > 0), "{found:?}");
+    }
+
+    /// Down to the sea floor and below it, a plant stands on the first voxel of air.
+    #[test]
+    fn dry_plants_stand_on_the_ground() {
+        let terrain = Terrain::with_seed(1);
+        let mut ground = Grounds::new(&terrain, 0, [0, 0], 1).column(&terrain, [0, 0])[0];
+        for (level, height) in [(0, -1), (0, -40), (0, 7), (3, -20)] {
+            ground.height = height;
+            let base = surface_of(level, ground, false);
+            let middle = (1 << level) / 2;
+            assert!(
+                base + middle >= height,
+                "{level} {height}: {base} is in the ground"
+            );
+            assert!(
+                base - (1 << level) + middle < height,
+                "{level} {height}: {base} floats"
+            );
+        }
+        ground.height = -40;
+        assert_eq!(surface_of(0, ground, true), SEA_LEVEL);
+    }
+
+    /// Where a neighbor is low enough to bare a brick below the soil, it shows the rock of its
+    /// biome, and coarse ones the surface on top.
+    #[test]
+    fn bared_bricks_below_the_soil_show_their_rock() {
+        let terrain = Terrain::with_seed(1);
+        let biomes = terrain.biomes();
+        let desert = biomes.iter().position(|b| b.name == "Wüste").unwrap();
+        let spot = terrain.find_spot([0, 0], Some(desert)).unwrap();
+        for level in [0, 5] {
+            let width = SIZE << level;
+            let first = spot.map(|c| c.div_euclid(width) - 16);
+            let grounds = Grounds::new(&terrain, level, first, 32);
+            let mut rocky = 0;
+            for x in first[0]..first[0] + 32 {
+                for z in first[1]..first[1] + 32 {
+                    let column = terrain.column(&grounds, x, z);
+                    let y = (column.bottom - terrain.sizes.cave_cover - 1).div_euclid(width) - 1;
+                    let Filling::Mixed(voxels) = terrain.deep_brick(&grounds, &column, y * width)
+                    else {
+                        continue;
+                    };
+                    rocky += voxels.iter().filter(|v| **v != STONE).count();
+                }
+            }
+            assert!(rocky > 0, "level {level} is all stone");
+        }
+    }
+
+    /// With caves, a brick below the soil that no cave comes near and no neighbor bares is stone
+    /// but for crystals, and takes no room.
+    #[test]
+    fn unbared_bricks_away_from_caves_stay_stone() {
+        let (biomes, trees) = included();
+        let settings = WorldSettings {
+            seed: 1,
+            caves: 1.0,
+            ..WorldSettings::default()
+        };
+        let terrain = Terrain::new(settings, biomes, &trees);
+        let biomes = terrain.biomes();
+        let desert = biomes.iter().position(|b| b.name == "Wüste").unwrap();
+        let spot = terrain.find_spot([0, 0], Some(desert)).unwrap();
+        let first = spot.map(|c| c.div_euclid(SIZE) - 8);
+        let grounds = Grounds::new(&terrain, 0, first, 16);
+        let mut found = 0;
+        for x in first[0]..first[0] + 16 {
+            for z in first[1]..first[1] + 16 {
+                let column = terrain.column(&grounds, x, z);
+                let top = (column.bottom - terrain.sizes.cave_cover).div_euclid(SIZE) - 1;
+                for y in top - 8..=top {
+                    let low = y * SIZE;
+                    let Some(corners) = terrain.sample_cave(&column, low) else {
+                        continue;
+                    };
+                    let cave = interpolate(&corners, terrain.settings.caves, 0);
+                    if cave.iter().any(|c| *c < CAVE_RADIUS * CRYSTAL_REACH)
+                        || terrain.is_bared(&grounds, &column, low)
+                    {
+                        continue;
+                    }
+                    let voxels = terrain.fill_deep(&grounds, &column, low, &cave);
+                    assert!(voxels.iter().all(|v| *v == STONE), "{x} {y} {z}");
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 0);
     }
 
     #[test]

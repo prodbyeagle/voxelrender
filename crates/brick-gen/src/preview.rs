@@ -229,20 +229,27 @@ fn preview() {
     }
 }
 
+/// A color of its own for every biome. Hues go round by the golden ratio, so that neighbors in the
+/// list differ, and three strengths keep later rounds apart.
+fn biome_color(index: usize) -> [f32; 3] {
+    let hue = (index as f32 * 0.618_034).fract() * 6.0;
+    let [value, saturation] = [[0.95, 0.75], [0.65, 0.9], [0.98, 0.35]][index % 3];
+    [0.0, 4.0, 2.0].map(|shift| {
+        let part = (((hue + shift) % 6.0 - 3.0).abs() - 1.0).clamp(0.0, 1.0);
+        value * (1.0 - saturation + saturation * part)
+    })
+}
+
+#[test]
+fn every_biome_has_its_own_color() {
+    let (biomes, _) = included();
+    let colors: std::collections::HashSet<_> =
+        (0..biomes.len()).map(|i| pixel(biome_color(i))).collect();
+    assert_eq!(colors.len(), biomes.len());
+}
+
 /// A map of the biomes, as the game picks them, with how often they change along the rows.
 fn biome_map(terrain: &Terrain, name: &str, middle: [f32; 2], side: usize, spacing: f32) -> String {
-    const COLORS: [[f32; 3]; 10] = [
-        [0.55, 0.85, 0.35],
-        [0.1, 0.45, 0.15],
-        [0.95, 0.6, 0.75],
-        [0.85, 0.45, 0.1],
-        [0.2, 0.4, 0.45],
-        [0.95, 0.97, 1.0],
-        [0.9, 0.8, 0.3],
-        [0.85, 0.7, 0.45],
-        [0.45, 0.2, 0.7],
-        [0.9, 0.35, 0.55],
-    ];
     let voxel = terrain.settings().scale.meters();
     let half = side as f32 * 0.5;
     let mut picked = Vec::with_capacity(side * side);
@@ -275,7 +282,7 @@ fn biome_map(terrain: &Terrain, name: &str, middle: [f32; 2], side: usize, spaci
     }
     let pixels: Vec<[u8; 4]> = picked
         .iter()
-        .map(|&index| pixel(COLORS[index % COLORS.len()]))
+        .map(|&index| pixel(biome_color(index)))
         .collect();
     brick_core::png::write(&out(name), side, &pixels).expect("the map can be saved");
     let short = runs.iter().filter(|r| **r < 40.0).count();

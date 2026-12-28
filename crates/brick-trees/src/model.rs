@@ -634,7 +634,8 @@ impl Model {
         };
         let [low, high] = model.levels[0].bounds;
         let far = |a: usize| low[a].abs().max(high[a].abs());
-        model.radius = far(0).max(far(2)) << finer;
+        // Finer levels of the world show the outermost voxels half a voxel further out.
+        model.radius = (far(0).max(far(2)) << finer) + (1 << finer) / 2;
         model.top = high[1] << finer;
 
         let (mut shares, lines) = Shares::first(&dense);
@@ -659,9 +660,7 @@ impl Model {
             } else {
                 grounded(&shares, hidden, wide, seed)
             };
-            if wide < 1.0 {
-                cover(&mut coarse, kind, seed);
-            }
+            cover(&mut coarse, kind, seed);
             model.levels.push(Grid::pack(&coarse));
         }
         model
@@ -907,6 +906,7 @@ mod tests {
     use crate::kind::{DEFAULT_TREES, parse_trees};
     use crate::{Library, SIZES, TURNS};
     use brick_world::Scale;
+    use std::collections::HashSet;
 
     fn library(centimeters: f32) -> Library {
         let scale = Scale::from_centimeters(centimeters);
@@ -995,6 +995,58 @@ mod tests {
                         assert!(inside > 0 || low == high, "{} is empty", kind.name);
                     }
                 }
+            }
+        }
+    }
+
+    /// At 2.5 cm, the world is finer than the models.
+    #[test]
+    fn nothing_reaches_past_the_radius() {
+        let library = library(2.5);
+        for (i, kind) in library.kinds().iter().enumerate() {
+            let model = library.model(i, 0);
+            let [low, high] = model.bounds(0, 0);
+            let past = model.radius + 1;
+            for y in low[1]..high[1] {
+                for across in -past..=past {
+                    for side in [-past, past] {
+                        for at in [[side, y, across], [across, y, side]] {
+                            let part = model.part(0, at, 0);
+                            assert!(part == AIR, "{} reaches {at:?}", kind.name);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn snowy_trees_keep_their_snow_at_every_level() {
+        let library = library(7.5);
+        for (i, kind) in library.kinds().iter().enumerate() {
+            if kind.cover.1 <= 0.0 {
+                continue;
+            }
+            for level in 0..library.levels {
+                let mut parts = HashSet::new();
+                for step in 0..SIZES {
+                    let model = library.model(i, step);
+                    let [low, high] = model.bounds(level, 0);
+                    for y in low[1]..high[1] {
+                        for z in low[2]..high[2] {
+                            let row = (low[0]..high[0]).map(|x| model.part(level, [x, y, z], 0));
+                            parts.extend(row);
+                        }
+                    }
+                }
+                // Where no size of the kind can be seen, there is nothing to put snow on.
+                let is_seen = parts.iter().any(|part| *part != AIR);
+                let snow = parts.contains(&COVER);
+                assert!(
+                    snow || !is_seen,
+                    "{} has no snow at level {level}",
+                    kind.name
+                );
             }
         }
     }

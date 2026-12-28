@@ -94,20 +94,35 @@ fn add_side(voxels: &[u16], width: usize, side: usize, data: &mut Vec<u32>) {
 mod tests {
     use super::SIDES;
     use crate::canvas::WIDTH;
-    use crate::{MIPS, library};
+    use crate::{MIPS, library, shrink};
     use std::collections::HashSet;
 
     /// Rectangles of one side may overlap, so only holes and what lies outside of a model count.
     #[test]
     fn rectangles_cover_every_open_side() {
         let data = library().mesh_data();
-        for (number, model) in library().models.iter().enumerate() {
-            let size = [WIDTH, model.height, WIDTH].map(|s| s as i32);
+        let sizes = library()
+            .models
+            .iter()
+            .enumerate()
+            .flat_map(|(number, model)| {
+                let mut voxels = model.voxels.clone();
+                let mut width = WIDTH;
+                (0..MIPS).map(move |mip| {
+                    if mip > 0 {
+                        voxels = shrink(&voxels, width);
+                        width /= 2;
+                    }
+                    (number, mip, width, voxels.clone())
+                })
+            });
+        for (number, mip, width, voxels) in sizes {
+            let size = [width, voxels.len() / (width * width), width].map(|s| s as i32);
             let solid = |[x, y, z]: [i32; 3]| {
                 let inside = [x, y, z].iter().zip(size).all(|(c, s)| (0..s).contains(c));
-                inside && model.voxels[(x + size[0] * (z + size[2] * y)) as usize] != 0
+                inside && voxels[(x + size[0] * (z + size[2] * y)) as usize] != 0
             };
-            let header = number * MIPS * (SIDES + 2);
+            let header = (number * MIPS + mip) * (SIDES + 2);
             for side in 0..SIDES {
                 let axis = side / 2;
                 let [b, c] = [[1, 2], [0, 2], [0, 1]][axis];
@@ -119,7 +134,10 @@ mod tests {
                     for (dj, di) in (0..=high).flat_map(|dj| (0..=wide).map(move |di| (dj, di))) {
                         let mut at = [0; 3];
                         (at[axis], at[b], at[c]) = (slice, i + di, j + dj);
-                        assert!(solid(at), "model {number}, side {side}: {at:?} is air");
+                        assert!(
+                            solid(at),
+                            "model {number}.{mip}, side {side}: {at:?} is air"
+                        );
                         covered.insert(at);
                     }
                 }
@@ -130,7 +148,7 @@ mod tests {
                     let is_open = solid(at) && !solid(front);
                     assert!(
                         !is_open || covered.contains(&at),
-                        "model {number}, side {side}: {at:?} is not covered"
+                        "model {number}.{mip}, side {side}: {at:?} is not covered"
                     );
                 }
             }
