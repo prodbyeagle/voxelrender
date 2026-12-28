@@ -167,6 +167,19 @@ mod tests {
         }
     }
 
+    #[test]
+    fn terrain_presets_leave_nothing_of_the_last_one() {
+        let presets = parse(INCLUDED).unwrap();
+        let land = presets.iter().filter(|preset| preset.group == LAND_GROUP);
+        let titles = ["Land", "Berge", "Hügel und Täler", "Wasser"];
+        for preset in land {
+            for (_, title, keys) in SECTIONS.iter().filter(|(_, t, _)| titles.contains(t)) {
+                let is_set = preset.keys().any(|key| keys.contains(&key));
+                assert!(is_set, "{} leaves {title} as it was", preset.name);
+            }
+        }
+    }
+
     /// The loader only warns about what it does not know, which would hide typos here.
     #[test]
     fn included_presets_have_no_unknown_keys_or_icons() {
