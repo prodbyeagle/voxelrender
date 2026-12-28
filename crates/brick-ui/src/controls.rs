@@ -42,12 +42,6 @@ impl Ui {
         self.mark_focus(&response, area.inset(2.0 * PX));
         (response, control)
     }
-
-    fn note_choice(&mut self, before: usize, after: usize) {
-        if before != after {
-            self.answer(Feedback::Pressed);
-        }
-    }
 }
 
 /// Something that is on or off.
@@ -322,7 +316,7 @@ impl<'a> Choice<'a> {
             *self.chosen = self.usual;
         }
         *self.chosen = (*self.chosen).min(count - 1);
-        ui.note_choice(before, *self.chosen);
+        ui.pressed(*self.chosen != before);
         let slide = ui.approach(response.id, 1, *self.chosen as f32);
         let (look, surface) = (ui.look, ui.surface());
         ui.painter.rect(track, look.groove);

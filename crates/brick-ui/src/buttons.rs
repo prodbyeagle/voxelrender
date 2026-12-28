@@ -4,7 +4,7 @@ use crate::layout::Wide;
 use crate::painter::{Align, Color, Fill, Picture, Rect};
 use crate::text::Size;
 use crate::theme::{self, PX, Paint, Surface};
-use crate::ui::{Feedback, Ui};
+use crate::ui::Ui;
 use std::borrow::Cow;
 
 /// What a button is for.
@@ -152,11 +152,7 @@ impl<'a> Button<'a> {
             self.draw(ui, area, (response.glow, press), pad);
             ui.mark_focus(&response, area);
         }
-        let is_pressed = response.is_released || response.is_activated;
-        if is_pressed {
-            ui.answer(Feedback::Pressed);
-        }
-        is_pressed
+        ui.pressed(response.is_released || response.is_activated)
     }
 
     fn size(&self) -> Size {
@@ -331,11 +327,7 @@ impl<'a> Item<'a> {
         let label = painter.shorten(self.label, Size::Body, room);
         painter.text(&label, [left, y], Size::Body, Align::Left, surface.text);
         ui.mark_focus(&response, area);
-        let is_pressed = response.is_clicked || response.is_activated;
-        if is_pressed {
-            ui.answer(Feedback::Pressed);
-        }
-        is_pressed
+        ui.pressed(response.is_clicked || response.is_activated)
     }
 }
 
@@ -422,11 +414,7 @@ impl<'a> Slot<'a> {
             painter.text(&count, at, Size::Body, Align::Right, surface.text);
         }
         ui.mark_focus(&response, area);
-        let is_pressed = response.is_clicked || response.is_activated;
-        if is_pressed {
-            ui.answer(Feedback::Pressed);
-        }
-        is_pressed
+        ui.pressed(response.is_clicked || response.is_activated)
     }
 }
 
@@ -476,9 +464,6 @@ impl Swatch {
         }
         let surface = ui.surface();
         ui.painter.rect(area, sample(self.color, surface));
-        if response.is_clicked {
-            ui.answer(Feedback::Pressed);
-        }
-        response.is_clicked
+        ui.pressed(response.is_clicked)
     }
 }

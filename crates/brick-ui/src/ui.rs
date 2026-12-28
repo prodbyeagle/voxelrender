@@ -273,6 +273,14 @@ impl Ui {
         self.feedback = Some(feedback);
     }
 
+    /// Answers if something was pressed or chosen, and returns whether it was.
+    pub(crate) fn pressed(&mut self, is_pressed: bool) -> bool {
+        if is_pressed {
+            self.answer(Feedback::Pressed);
+        }
+        is_pressed
+    }
+
     /// Answers that a value was moved by a step, but only once for a whole movement: when the
     /// mouse lets go, or at the first step without it.
     pub(crate) fn answer_move(&mut self) {
