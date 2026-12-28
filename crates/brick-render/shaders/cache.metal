@@ -87,15 +87,17 @@ static float3 outgoing(Material material, float3 albedo, float3 normal, constant
     return albedo * (material.emission * light.glow.w + direct + arriving);
 }
 
-// The light a surface sends out according to the cache. False if the cache knows too little.
+// The light a surface sends out according to the cache. False if the cache knows too little, or
+// only what it saw before `since`.
 static bool cached_radiance(Cache cache, World world, const device Material *materials, Hit hit,
-                            constant Light &light, float needed, thread float3 &radiance) {
+                            constant Light &light, uint since, float needed,
+                            thread float3 &radiance) {
     float3 albedo = voxel_albedo(materials, hit.material, world, hit.level, hit.voxel);
     for (int tier = 0; tier < CACHE_TIERS; tier++) {
         int slot = find_patch(cache, world, hit.level, hit.voxel, hit.face, tier, false);
         if (slot < 0) continue;
         Patch patch = cache.patches[slot];
-        if (patch.light.w < needed) continue;
+        if (patch.light.w < needed || as_type<uint>(patch.extra.z) < since) continue;
         radiance = outgoing(materials[hit.material], albedo, face_normal(hit.face), light,
                             patch.extra.y, patch.light.rgb * mix(NEAR_SHADE, 1.0, patch.extra.x));
         return true;
@@ -236,7 +238,8 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
             incoming = sky(d, frame.light);
             break;
         }
-        if (cached_radiance(cache, world, materials, hit, frame.light, CACHE_TRUSTED, incoming)) {
+        if (cached_radiance(cache, world, materials, hit, frame.light, frame.light_since,
+                            CACHE_TRUSTED, incoming)) {
             break;
         }
         reflected[i] = voxel_albedo(materials, hit.material, world, hit.level, hit.voxel);
@@ -262,7 +265,7 @@ kernel void update_cache(const device uint *cells [[buffer(0)]],
 // Folds new samples into the averages, for every other patch, and drops patches nobody needed for a while.
 kernel void resolve_cache(device atomic_uint *keys [[buffer(0)]],
                           device PatchSum *sums [[buffer(1)]], device Patch *patches [[buffer(2)]],
-                          constant float2 &constants [[buffer(3)]], // Frame and history.
+                          constant float4 &constants [[buffer(3)]], // Frame, history, light since.
                           uint i [[thread_position_in_grid]]) {
     i = i * 2 + (as_type<uint>(constants.x) & 1);
     if (atomic_load_explicit(&keys[i], memory_order_relaxed) == 0) return;
@@ -284,7 +287,9 @@ kernel void resolve_cache(device atomic_uint *keys [[buffer(0)]],
     float open = float(atomic_load_explicit(&sum.open, memory_order_relaxed));
     float sun = float(atomic_load_explicit(&sum.sun, memory_order_relaxed));
 
-    float old = min(patch.light.w, constants.y);
+    // What is from before the sun jumped does not count anymore.
+    bool stale = as_type<uint>(patch.extra.z) < as_type<uint>(constants.z);
+    float old = stale ? 0.0 : min(patch.light.w, constants.y);
     float total = old + count;
     float old_open = patch.extra.x * old;
     // Light is averaged over open directions only.

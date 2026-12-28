@@ -131,7 +131,8 @@ static float4 mirrored_image(Cache cache, World world, const device Material *ma
         Hit hit = trace(world, from, d, 0.0, INFINITY, level, COARSEN * 2.0);
         if (hit.material != 0) {
             float3 image;
-            if (!cached_radiance(cache, world, materials, hit, light, 1.0, image)) {
+            if (!cached_radiance(cache, world, materials, hit, light, frame.light_since, 1.0,
+                                 image)) {
                 // Never seen before, as the back of something. Guess what light it gets.
                 float3 n = face_normal(hit.face);
                 float3 arriving =

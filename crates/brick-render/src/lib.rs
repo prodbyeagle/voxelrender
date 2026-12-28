@@ -159,7 +159,9 @@ struct Frame {
     orb_count: u32,
     /// Frames between two rays of a field while the sun moves.
     sun_pace: u32,
-    spare: [u32; 3],
+    /// Light that the cache gathered before this frame fell from where the sun no longer is.
+    light_since: u32,
+    spare: [u32; 2],
     clouds: [f32; 4],
     wind: [f32; 4],
     base: [i32; 4],
@@ -401,6 +403,8 @@ pub struct Renderer {
     /// The same for the sun alone, and the frames since it last moved.
     previous_sun: Option<Light>,
     sun_rests: u32,
+    /// See `Frame::light_since`.
+    light_since: u32,
     /// The frame in which the sun last began to move, and the number of past frames in which it was
     /// about where it is now.
     sun_began: u32,
@@ -462,6 +466,7 @@ impl Renderer {
             previous_light: None,
             previous_sun: None,
             sun_rests: SUN_FRAMES,
+            light_since: 0,
             sun_began: 0,
             sun_stays: 0,
             sun_pace: SUN_PACES.0,
@@ -719,6 +724,15 @@ impl Renderer {
         } else {
             self.settled = 0;
         }
+        // Paths end at patches that they trust, and never look at those again. Out of view, such a
+        // patch would hand on the light from before a jump until it expires. The next frame is the
+        // first whose samples are all new, as half of the patches have some from the last one.
+        if self
+            .previous_light
+            .is_some_and(|old| light.sun_jumped(&old))
+        {
+            self.light_since = self.index.wrapping_add(1);
+        }
         self.previous_light = Some(light);
         if self.previous_sun.is_none_or(|old| light.same_sun(&old)) {
             self.previous_sun = self.previous_sun.or(Some(light));
@@ -853,7 +867,8 @@ impl Renderer {
             dimmed: 1.0 / light.adaptation(),
             orb_count: orb_count as u32,
             sun_pace: self.sun_pace,
-            spare: [0; 3],
+            light_since: self.light_since,
+            spare: [0; 2],
             clouds: [
                 air.clouds,
                 cloud_origin(base[0], self.wind.blown, self.scale),
@@ -1183,7 +1198,12 @@ impl Renderer {
                 (CACHE_SLOTS / 2, 1),
                 &[&cache.keys, &cache.sums, &cache.patches],
                 &[],
-                &[f32::from_bits(self.index), history],
+                &[
+                    f32::from_bits(self.index),
+                    history,
+                    f32::from_bits(self.light_since),
+                    0.0,
+                ],
             );
         }
         let is_toned = f32::from(upscaling == Antialiasing::Temporal);

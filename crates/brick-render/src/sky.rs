@@ -170,6 +170,23 @@ impl Light {
             .sqrt()
     }
 
+    /// Whether sunlight changed as much as it only does when someone sets it, like a time of day
+    /// chosen by hand. Where sun and moon trade places does not count: the moon is opposite of the
+    /// sun, and neither shines then.
+    pub fn sun_jumped(&self, other: &Self) -> bool {
+        let apart = |sign: f32| {
+            (0..3)
+                .map(|a| (self.sun[a] - sign * other.sun[a]).powi(2))
+                .sum::<f32>()
+                .sqrt()
+        };
+        let brightness = |[r, g, b, _]: [f32; 4]| luminance(vec3(r, g, b));
+        // About 6 degrees, far more than the fastest day moves in a frame. Half a day later, the
+        // moon is where the sun was, and only the brightness tells.
+        apart(1.0).min(apart(-1.0)) > 0.1
+            || (brightness(self.sunlight) - brightness(other.sunlight)).abs() > 1.0
+    }
+
     /// Whether shadows are about where they were.
     pub fn same_sun(&self, other: &Self) -> bool {
         self.sun
@@ -250,6 +267,28 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn only_a_set_time_makes_the_sun_jump() {
+        let at = |time: f32| {
+            Light::new(
+                &Config {
+                    time,
+                    ..Config::default()
+                },
+                &Mood::default(),
+            )
+        };
+        // The fastest day that can be set, at 30 frames per second.
+        let step = 2.0 / 30.0;
+        for frame in 0..360 {
+            let [old, new] = [frame, frame + 1].map(|f| at(f as f32 * step % 24.0));
+            assert!(!new.sun_jumped(&old), "jump at frame {frame}");
+        }
+        for (before, after) in [(12.0, 17.5), (12.0, 0.0), (23.0, 2.0)] {
+            assert!(at(after).sun_jumped(&at(before)), "{before} to {after}");
         }
     }
 
