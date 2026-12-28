@@ -654,6 +654,44 @@ mod tests {
         );
     }
 
+    /// Small ones are written right away, and large ones row by row.
+    #[test]
+    fn the_closer_of_two_particles_wins_in_either_order() {
+        let _pool = AutoreleasePool::new();
+        let mut ground = Ground::new("[a]\nfrom = ball");
+        ground.camera.fov = 0.4;
+        let meters = Scale::default().meters();
+        let eye = ground.camera.position.map(|c| c as f32 * meters);
+        for (near_width, far_width) in [(4, 10), (8, 20), (20, 20)] {
+            let effect = |name: &str, color: &str, width: i32| {
+                let text = format!(
+                    "[a]\nfrom = ball\nat_once = 1\nlife = 9\nsmooth = 1\nwidth = {width}\n\
+                     glow = 30\ncolor = {color}"
+                );
+                Effect::parse(name, &text).unwrap()
+            };
+            let near = effect("near", "#ff0000", near_width);
+            let far = effect("far", "#0000ff", far_width);
+            ground.renderer.set_effects(vec![near, far]).unwrap();
+            for order in [[0, 1], [1, 0]] {
+                ground.renderer.clear_particles();
+                for i in order {
+                    let place = Ground::place([eye[0], eye[1], eye[2] - [1.5, 2.5][i]]);
+                    ground.renderer.burst(i, &place, &ground.config.clone());
+                }
+                ground.run(1.0 / 60.0, 60.0);
+                assert_eq!(ground.motes().len(), 2);
+                let image = ground.output.read();
+                let is_red = |[r, _, b, _]: [u8; 4]| r > 200 && r > b;
+                let is_blue = |[r, _, b, _]: [u8; 4]| b > 200 && b > r;
+                assert!(is_red(image[32 + 18 * 64]), "{near_width} cm, {order:?}");
+                // The far one is there, unless all of it is hidden.
+                let blue = image.iter().filter(|pixel| is_blue(**pixel)).count();
+                assert_eq!(blue > 0, near_width < far_width, "{blue} pixels, {order:?}");
+            }
+        }
+    }
+
     #[test]
     fn particles_end_and_become_others() {
         let _pool = AutoreleasePool::new();
