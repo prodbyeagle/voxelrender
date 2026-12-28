@@ -154,6 +154,17 @@ fn read_biomes(text: &str, trees: &[Kind]) -> Result<Vec<Biome>, String> {
     Ok(biomes)
 }
 
+/// The trees to read `biomes.cfg` against from now on, and what grows at the start. Those differ
+/// if `biomes.cfg` has a mistake, as the included biomes only know the included trees.
+fn load_nature(trees: &mut File, biomes: &mut File) -> (Vec<Kind>, Nature) {
+    let kinds = trees.load(parse_trees);
+    let nature = match biomes.poll(|text| read_biomes(text, &kinds)) {
+        Some(biomes) => (biomes, kinds.clone()),
+        None => brick_gen::included(),
+    };
+    (kinds, nature)
+}
+
 impl Assets {
     /// Reads all files. Those that are missing or have mistakes are replaced by the included ones.
     pub fn load() -> (Self, Vec<Material>, Nature) {
@@ -167,16 +178,9 @@ impl Assets {
             next_poll: Instant::now(),
         };
         let materials = assets.materials.load(parse_materials);
-        let mut kinds = assets.trees.load(parse_trees);
-        let biomes = assets.biomes.poll(|text| read_biomes(text, &kinds));
-        // The included biomes only know the included trees.
-        let biomes = biomes.unwrap_or_else(|| {
-            let (biomes, trees) = brick_gen::included();
-            kinds = trees;
-            biomes
-        });
-        assets.kinds = kinds.clone();
-        (assets, materials, (biomes, kinds))
+        let (kinds, nature) = load_nature(&mut assets.trees, &mut assets.biomes);
+        assets.kinds = kinds;
+        (assets, materials, nature)
     }
 
     pub fn presets(&mut self) -> Vec<Preset> {
@@ -272,6 +276,29 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "[a]\ncolor = snow\n");
         fs::remove_file(&path).unwrap();
         assert!(write_effect(&path.join("nowhere"), &effect).is_err());
+    }
+
+    #[test]
+    fn a_mistake_in_the_biomes_keeps_the_own_trees() {
+        let temp = |name: &str, text: &str| {
+            let path = std::env::temp_dir().join(format!("brick-{name}-{}", std::process::id()));
+            fs::write(&path, text).unwrap();
+            let mut file = File::new(name, "");
+            file.path = path;
+            file
+        };
+        // The included trees and one more.
+        let own = format!("{DEFAULT_TREES}\n[eigener]\nlike = oak\n");
+        let own_count = parse_trees(&own).unwrap().len();
+        let mut trees = temp("trees.cfg", &own);
+        let mut biomes = temp("biomes.cfg", "nonsense");
+        trees.included = DEFAULT_TREES;
+        biomes.included = DEFAULT_BIOMES;
+        let (kinds, (_, grown)) = load_nature(&mut trees, &mut biomes);
+        assert_eq!(kinds.len(), own_count);
+        assert_eq!(grown.len(), own_count - 1);
+        fs::remove_file(&trees.path).unwrap();
+        fs::remove_file(&biomes.path).unwrap();
     }
 
     #[test]

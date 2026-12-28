@@ -179,8 +179,8 @@ settings! {
     /// See `Lighting` in `brick-render`.
     lighting = 0.0, "Beleuchtung", 0.0..2.0 / 1.0, None, &["Path Tracing", "Raytracing", "Einfach"];
     shadows = 1.0, "Schatten", 0.0..1.0 / 1.0, None, SWITCH;
-    /// Traced pixels per screen pixel along each axis. Above 1, several share a screen pixel.
-    render_scale = 1.0, "Auflösung", 0.33..2.0 / 0.01, Percent;
+    /// Traced pixels per screen pixel along each axis.
+    render_scale = 1.0, "Auflösung", 0.33..1.0 / 0.01, Percent;
     /// How edges get smooth, and traced pixels become screen pixels. See `Antialiasing` in
     /// `brick-render`.
     antialiasing = 2.0, "Kantenglättung", 0.0..2.0 / 1.0, None, &["Aus", "FXAA", "TAA"];
@@ -400,6 +400,8 @@ impl Config {
         // Files from before MetalFX was removed may still ask for it. TAA is closest to it.
         let value = match (key, value.parse()) {
             ("antialiasing", Ok(3.0_f32)) => "2",
+            // The resolution went up to 200 %.
+            ("render_scale", Ok(1.0..=2.0)) => "1",
             _ => value,
         };
         assign(SETTINGS, self, key, value)
@@ -435,6 +437,13 @@ mod tests {
         ] {
             assert_eq!(Config::parse(text).unwrap_err(), message);
         }
+    }
+
+    #[test]
+    fn files_that_ask_for_more_than_full_resolution_get_full() {
+        let config = Config::parse("render_scale = 1.4").unwrap();
+        assert_eq!(config.render_scale, 1.0);
+        assert!(Config::parse("render_scale = 2.1").is_err());
     }
 
     #[test]

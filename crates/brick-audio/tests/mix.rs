@@ -204,6 +204,22 @@ fn volumes_apply_to_their_group() {
 }
 
 #[test]
+fn loops_go_on_after_something_went_wrong() {
+    let (mut engine, mut mixer) = Engine::new();
+    let key = engine.play(noise(), Params::default()).unwrap();
+    run(&mut mixer, 0.2);
+    let broken = Params {
+        gain: f32::NAN,
+        ..Params::default()
+    };
+    engine.set(key, broken);
+    let out = run(&mut mixer, 0.2);
+    assert!(out.iter().flatten().all(|x| x.is_finite()));
+    engine.set(key, Params::default());
+    assert!(power(&run(&mut mixer, 0.3))[0] > 0.01);
+}
+
+#[test]
 fn an_engine_without_a_mixer_does_not_wait() {
     let (mut engine, mixer) = Engine::new();
     let tone = tone(100.0, false);

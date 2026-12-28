@@ -77,24 +77,7 @@ Larger plans keep their own files:
 
 In this order. Each item is one branch. Nothing from **Later** starts while one of these is open.
 
-First, the land that is over the budget of 7.2 ms:
-
-0. **Plants get cheaper where they grow thick.** `brick-bench` has shown it since 2026-12-27, when it got views of the flower field, the savanna and the jungle, and of a day that passes. A sunset in the flower field takes 7.5 ms, after 9.4 before, as shadows are now looked at less often while the sun is slow. Of what is left, drawing plants costs more than anything else that sets this land apart.
-
-These two show in every picture:
-
-1. **Dark corners lie on the grid of voxels.** Today they are soft across voxels. [`docs/ideen.md`](docs/ideen.md)
-2. **Distant trees stay solid when the level of detail changes.** [#8](https://github.com/prodbyeagle/voxelrender/issues/8)
-
-Then the far land, which the long view still lacks:
-
-3. **Forests keep their height up to 3 km.** Ring 6 gets tree tops of one voxel. [`docs/world.md`](docs/world.md), section 3.
-
-Then the rest of what already bothers, if it still does after a walk through the world:
-
-4. The picture goes soft in fast motion. [#5](https://github.com/prodbyeagle/voxelrender/issues/5)
-5. Sunlight can stay where it was after the time of day jumps. See **Bugs**.
-6. Measure generation and rendering of the rebuilt land with `brick-bench`, if that has not been done since 2026-12-22.
+1. Measure generation and rendering with `brick-bench` on a quiet Mac, with everything merged.
 
 ## Saving worlds
 
@@ -153,14 +136,8 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 ## Bugs
 
-What else is not good enough yet, and ideas that are not planned, are in [`docs/ideen.md`](docs/ideen.md) (in German).
+What else is not good enough yet, and ideas that are not planned, are in [`docs/ideen.md`](docs/ideen.md) (in German). Smaller bugs found by reading the code are collected in [#42](https://github.com/prodbyeagle/voxelrender/issues/42) (app, input, map, menus), [#43](https://github.com/prodbyeagle/voxelrender/issues/43) (world generation, trees, plants) and [#45](https://github.com/prodbyeagle/voxelrender/issues/45) (map, audio).
 
-- In fast motion, our own upscaler (TAA) is soft. Less smoothing there would bring back flicker, so this needs a better idea. [#5](https://github.com/prodbyeagle/voxelrender/issues/5)
-- Distant trees look see-through when the level of detail changes. [#8](https://github.com/prodbyeagle/voxelrender/issues/8)
-- With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate. [#7](https://github.com/prodbyeagle/voxelrender/issues/7)
-- Simple lighting has no bounced light, so caves are too bright and lava does not light them. [#9](https://github.com/prodbyeagle/voxelrender/issues/9)
-- The picture stands still while the window is dragged. [#10](https://github.com/prodbyeagle/voxelrender/issues/10)
-- **Sunlight can stay where it was after the time of day jumps**, as with the buttons in the debug menu. In one of six forests, 12 % of the pixels were still lit by the sun 800 frames after a jump from noon to 17:30, although the same picture without the jump has them in shadow. To see it, use seed 1 in `outdoors` in `crates/brick-render/tests/oracle.rs`.
+- **In the effect editor, sunlight can stay where it was** when the time is set in small steps and `time_speed` is above 0. The renderer goes by the setting, not by whether time passes, so it takes each step for the passing day.
 - **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.
 - **Caves are off by default** (`caves = 0`). The slider stays; the cave view in the benchmark sets `caves=1`.
-- Forests end at 1.5 km. From 1.5 to 3 km the ground is only speckled. [`docs/world.md`](docs/world.md)

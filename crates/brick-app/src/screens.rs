@@ -90,11 +90,12 @@ const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
         ("Anzeige", &["ui_dark", "ui_scale", "map_mode"]),
     ],
 ];
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("W A S D", "Laufen"),
     ("Leertaste", "Springen"),
     ("Umschalt", "Sprinten"),
     ("C", "Schleichen"),
+    ("R halten", "Zoomen"),
     ("G", "Fliegen an und aus"),
     ("M", "Karte"),
     ("N", "Wegpunkt, wo du stehst"),
@@ -105,7 +106,7 @@ const KEYS: [(&str, &str); 11] = [
 ];
 
 /// Settings that make up a level of quality.
-const QUALITY: [(&str, &[(&str, f32)]); 4] = [
+const QUALITY: [(&str, &[(&str, f32)]); 3] = [
     (
         "Niedrig",
         &[
@@ -134,18 +135,6 @@ const QUALITY: [(&str, &[(&str, f32)]); 4] = [
         "Hoch",
         &[
             ("render_scale", 1.0),
-            ("antialiasing", 2.0),
-            ("lighting", 0.0),
-            ("shadows", 1.0),
-            ("view", 10.0),
-            ("lod", 1.0),
-            ("bloom", 1.0),
-        ],
-    ),
-    (
-        "Ultra",
-        &[
-            ("render_scale", 1.4),
             ("antialiasing", 2.0),
             ("lighting", 0.0),
             ("shadows", 1.0),

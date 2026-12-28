@@ -188,6 +188,53 @@ impl Light {
     }
 }
 
+/// How far the sun may be from where the light cache saw it, as a length on the unit sphere: about
+/// 6 degrees, far more than the fastest day moves in a frame.
+const SUN_JUMP: f32 = 0.1;
+/// Frames without a change after which a time that is set by hand counts as chosen.
+const SUN_CHOSEN: u32 = 20;
+
+/// The sun that lit what the light cache knows.
+#[derive(Default)]
+pub(crate) struct CachedSun {
+    /// Towards the sun, also at night, so that it moves evenly all day.
+    known: Option<Vec3>,
+    /// The sun of the last frame, how bright it or the moon shone, and the frames since it moved.
+    last: (Vec3, f32),
+    rests: u32,
+}
+
+impl CachedSun {
+    /// Whether to forget what was cached before this frame. A passing day never asks for that. A
+    /// time set by hand does: at once if it is far from the last one, and else when it stays.
+    pub fn is_outdated(&mut self, config: &Config, light: &Light) -> bool {
+        let sun = sun_direction(config.time, config.sun_angle);
+        let [r, g, b, _] = light.sunlight;
+        let brightness = luminance(vec3(r, g, b));
+        let Some(known) = self.known else {
+            self.known = Some(sun);
+            self.last = (sun, brightness);
+            return false;
+        };
+        let (last, before) = std::mem::replace(&mut self.last, (sun, brightness));
+        self.rests = if sun == last {
+            self.rests.saturating_add(1)
+        } else {
+            0
+        };
+        let apart = (sun - known).dot(sun - known).sqrt();
+        // Weather changes the brightness alone. Around sunrise, a passing day changes it faster the
+        // stronger the sun is set.
+        let outdated = apart > SUN_JUMP
+            || (brightness - before).abs() > config.sun.max(1.0)
+            || (self.rests == SUN_CHOSEN && apart > 0.0);
+        if outdated || config.time_speed > 0.0 {
+            self.known = Some(sun);
+        }
+        outdated
+    }
+}
+
 /// Towards the sun. It rises at 6 and sets at 18. `angle` turns its path, in degrees.
 pub fn sun_direction(time: f32, angle: f32) -> Vec3 {
     turned(vec3(1.0, 0.0, 0.5).normalized(), time, angle)
@@ -251,6 +298,50 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The frames in which the cache is told to forget, while the settings of each frame change.
+    fn forgotten(configs: impl IntoIterator<Item = Config>) -> Vec<usize> {
+        let mut cached = CachedSun::default();
+        let outdated =
+            |config: Config| cached.is_outdated(&config, &Light::new(&config, &Mood::default()));
+        let frames = configs.into_iter().map(outdated).enumerate();
+        frames.filter_map(|(i, o)| o.then_some(i)).collect()
+    }
+
+    fn at(time: f32) -> Config {
+        Config {
+            time,
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn a_passing_day_never_outdates_the_cache() {
+        // The fastest day that can be set, at 20 frames per second, and every strength of the sun.
+        for sun in [1.0, 1.5, 2.0, 3.0] {
+            let day = (0..480).map(|frame| Config {
+                time_speed: 2.0,
+                sun,
+                ..at(frame as f32 * 0.1 % 24.0)
+            });
+            assert_eq!(forgotten(day), [0; 0], "sun strength {sun}");
+        }
+    }
+
+    #[test]
+    fn a_set_time_outdates_the_cache() {
+        for (before, after) in [(12.0, 17.5), (12.0, 0.0), (23.0, 2.0)] {
+            assert_eq!(forgotten([at(before), at(after)]), [1]);
+        }
+        // A small step counts once it stays.
+        let step = std::iter::once(at(12.0)).chain(std::iter::repeat_n(at(12.05), 100));
+        assert_eq!(forgotten(step), [1 + SUN_CHOSEN as usize]);
+        // A slider that is dragged: now and then on the way, and at the end.
+        let drag = (0..=100).chain(std::iter::repeat_n(100, 100));
+        let outdated = forgotten(drag.map(|i| at(12.0 + 0.05 * i as f32)));
+        assert!((2..20).contains(&outdated.len()), "{outdated:?}");
+        assert_eq!(outdated.last(), Some(&(100 + SUN_CHOSEN as usize)));
     }
 
     #[test]

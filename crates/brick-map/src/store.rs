@@ -5,7 +5,7 @@ use crate::levels::Levels;
 use crate::tiles::{Cell, Key, TILE, TILE_CELLS, Tile, WATER_POINTS, Workers};
 use brick_gen::Terrain;
 use brick_gpu::{Buffer, Device};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// Tiles that there is room for. 24 KB each.
@@ -171,6 +171,9 @@ impl Store {
         if self.level == wanted {
             keys.extend(self.tiles(self.level, around(disc, 1.25)));
         }
+        // The discs overlap. Each tile is wanted once, as urgently as its first mention.
+        let mut seen = HashSet::new();
+        keys.retain(|key| seen.insert(*key));
         keys.truncate(ROOM * 3 / 4);
         for key in &keys {
             if let Some(entry) = self.entries.get_mut(key) {
@@ -269,6 +272,10 @@ impl Store {
 
     /// Lets go of the tiles that nobody has wanted for the longest time.
     fn make_room(&mut self) {
+        // What was let go of counts, though it only comes back after some frames.
+        if self.free.len() + self.retired.len() >= ROOM / 8 {
+            return;
+        }
         let mut old: Vec<(u64, Key)> = self
             .entries
             .iter()
@@ -372,6 +379,45 @@ mod tests {
         let voxel = |c: f64| (c / f64::from(meters)) as i32;
         let real = terrain.height(voxel(300.0), voxel(200.0)).max(0) as f32 * meters;
         assert!((store.height([300.0, 200.0]).unwrap() - real).abs() < 0.4);
+    }
+
+    #[test]
+    fn a_tile_is_wanted_once() {
+        let _pool = AutoreleasePool::new();
+        let device = Device::system_default().expect("no Metal device");
+        let mut store = Store::new(&device);
+        store.set_terrain(Arc::new(Terrain::with_seed(1)));
+        let disc = disc([0.0, 0.0], 3000.0);
+        store.update(disc, disc, 0.05);
+        let around = Disc {
+            radius: disc.radius * 1.25,
+            ..disc
+        };
+        assert_eq!(store.missing, store.tiles(store.level, around).len());
+    }
+
+    #[test]
+    fn it_lets_go_of_no_more_than_needed() {
+        let _pool = AutoreleasePool::new();
+        let device = Device::system_default().expect("no Metal device");
+        let mut store = Store::new(&device);
+        for x in 0..ROOM - 100 {
+            let entry = Entry {
+                slot: store.free.pop().unwrap(),
+                risen: 1.0,
+                has_crowns: false,
+                used: 0,
+                seen: 0,
+                heights: Box::new([]),
+            };
+            let at = [x as i32, 0];
+            store.entries.insert(Key { level: 0, at }, entry);
+        }
+        for frame in 10..10 + FRAMES {
+            store.frame = frame;
+            store.take_finished();
+        }
+        assert_eq!(store.retired.len(), ROOM / 8);
     }
 
     #[test]

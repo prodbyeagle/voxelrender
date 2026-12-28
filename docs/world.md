@@ -18,8 +18,8 @@ Default settings, 7.5 cm voxels, 1440 rows of pixels:
 | 3 | 60 cm | 378 m | Trees as shapes | 72 000 | 223 ms | 29 ms |
 | 4 | 1.2 m | 756 m | Trees as a few voxels | 57 000 | 242 ms | 32 ms |
 | 5 | 2.4 m | 1.5 km | The last trees, one to three voxels each | 47 000 | 389 ms | 40 ms |
-| 6 | 4.8 m | 3 km | Ground, speckled in the color of leaves | 47 000 | 173 ms | 29 ms |
-| 7 | 9.6 m | 6 km | The same | 50 000 | 166 ms | 30 ms |
+| 6 | 4.8 m | 3 km | Ground, with tree tops of one voxel | 47 000 | 173 ms | 29 ms |
+| 7 | 9.6 m | 6 km | Ground, speckled in the color of leaves | 50 000 | 166 ms | 30 ms |
 | 8 | 19.2 m | 14.7 km | Shapes of land and coasts | 50 000 | 159 ms | 30 ms |
 
 Together, that is about 240 MB of bricks and 255 MB of cells. From ring 1 on, a voxel covers 1.7 to 3.3 pixels wherever it is shown, so no ring looks finer or coarser than the others.
@@ -93,7 +93,7 @@ The reach is there: ring 8 ends at 14.7 km. These are the gaps, in the order in 
 | 0 to 95 m | Voxels, plants, single leaves | Yes |
 | 95 to 400 m | The outline of every tree, trunks | Yes, but trees look see-through when they change (#8) |
 | 400 m to 1.5 km | Tree tops as an uneven surface with height | Yes, from the same formulas as nearby, the most costly part of ring 5 |
-| 1.5 to 3 km | The height of forests, their edges, clearings | **No.** Forests end at 1.5 km, and the ground is only speckled |
+| 1.5 to 3 km | The height of forests, their edges, clearings | Yes, one voxel for each tree top, since 2026-12-28 |
 | 3 to 6 km | The color of forests, coasts, mountains | Yes |
 | 6 to 14.7 km | Shapes of land against the sky, haze | Yes |
 
@@ -101,7 +101,11 @@ The reach is there: ring 8 ends at 14.7 km. These are the gaps, in the order in 
 
 Each is a branch of its own, small enough to throw away.
 
-1. **Forests keep their height up to 3 km.** Voxels of ring 6 are 4.8 m wide, about as high as a tree. Where `distant_ground` picks leaves today, one more voxel on top of the ground is a tree top of the right size. In ring 7, a voxel would be twice as high as a tree, so speckles stay right there. *Done when* the line of a forest against the sky no longer drops at 1.5 km, in a pair of images. *Cost:* no new rays or passes. Bricks of ring 6 may rise by up to a half, to be measured.
+1. **Forests keep their height up to 3 km: done 2026-12-28.** Voxels of ring 6 are 4.8 m wide, about as high as a tree. Where the first ring without trees has a forest, one more voxel on top of the ground is a tree top (`Terrain::crown`). The ground under it shows the color of its leaves, except snow, which stays plain: there the tops stand out on white ground. This holds for every voxel size, as it is always the ring after the last one with trees. In ring 7, a voxel would be twice as high as a tree, so speckles stay right there.
+   - Clearings and edges come from the same map as where trees stand (`tree_density`). Before, the speckles had none. Rings 7 and 8 have them now, too.
+   - No tree tops stand on rock, on beaches or right above the water, and none of kinds without leaves, like cacti and dead wood. Low kinds like corals and cherries get one too, so where voxels are 6.4 m high their forests are too high rather than gone.
+   - They cover less of the ground than the speckles further out, 42 % at most instead of 60 %: their sides and shadows cover ground, too. With 60 %, forests got darker and denser at 1.5 km, seen from above.
+   - Cost: no view of `brick-bench` more than 3 % slower, the six flights pass, and ring 6 uses 16 % of its room instead of 15 % at a forest.
 2. **Transitions one does not see.** Mixing two rings pixel by pixel was tried for #18 and cost 6 to 21 %, as the GPU can no longer rule out hidden pixels early. The next try decides for whole cells in `cull`: within a band of an eighth of the reach, a number made from the cell's place decides whether the finer or the coarser ring shows it. *Risk:* the finer cell and its coarser neighbor no longer overlap, which can open cracks. `find_holes` will tell. *Done when* cracks stay below 20 in a million and no view gets more than 3 % slower.
 3. **Shares instead of single points.** A coarse voxel looks at one point in its middle. For ground that is fine, for sparse things it makes them flicker in and out from ring to ring. Tree models that are made smaller step by step solve this for vegetation, see its plan. For cliffs and landmarks, wait until it is seen to be a problem.
 4. **Higher land far away,** only if wanted after steps 1 and 2.
