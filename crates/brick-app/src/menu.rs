@@ -791,6 +791,9 @@ pub fn control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: f32) 
 
 /// The same, with more room for small numbers. See [`Slider::bend`].
 pub fn bent_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: f32, bend: f32) {
+    if setting.key == "ui_scale" {
+        return size_control(ui, setting, all, default);
+    }
     let mut value = setting.get(all);
     if setting.names == SWITCH {
         let mut on = value > 0.0;
@@ -826,6 +829,33 @@ pub fn bent_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: 
     }
 }
 
+/// Screen pixels that a pixel of the interface covers with this size of the menu.
+fn size_pixels(density: f32, size: f32) -> f32 {
+    (Ui::sharp_scale(density * size) * PX).round()
+}
+
+/// The size of the menu. Only whole pixels are sharp, so a screen with few of them has fewer sizes
+/// than the setting. The slider has one step for each that looks different.
+fn size_control<T>(ui: &mut Ui, setting: &Setting<T>, all: &mut T, default: f32) {
+    let density = ui.density;
+    let pixels = |size| size_pixels(density, size);
+    let usual = pixels(default);
+    let before = pixels(setting.get(all));
+    let mut chosen = before;
+    Slider::new(
+        setting.label,
+        &mut chosen,
+        (pixels(setting.min), pixels(setting.max)),
+    )
+    .text(&format!("{:.0} %", before / usual * 100.0))
+    .step(1.0)
+    .usual(usual)
+    .show(ui);
+    if chosen != before {
+        setting.set(all, chosen / (density * PX));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -844,6 +874,20 @@ mod tests {
     #[test]
     fn sections_are_on_pages_that_exist() {
         assert!(SECTIONS.iter().all(|(page, ..)| *page < PAGES.len()));
+    }
+
+    #[test]
+    fn every_menu_size_on_the_slider_looks_different() {
+        let setting = find("ui_scale").unwrap();
+        for density in [1.0, 2.0] {
+            let low = size_pixels(density, setting.min) as u32;
+            let high = size_pixels(density, setting.max) as u32;
+            for pixels in low..=high {
+                let mut config = Config::default();
+                setting.set(&mut config, pixels as f32 / (density * PX));
+                assert_eq!(size_pixels(density, config.ui_scale), pixels as f32);
+            }
+        }
     }
 
     #[test]
