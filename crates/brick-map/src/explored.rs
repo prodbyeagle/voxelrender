@@ -6,6 +6,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// Width of the finest squares in meters.
 const SQUARE: f64 = 4.0;
@@ -33,8 +34,13 @@ pub struct Explored {
     chunks: Chunks,
     /// As it was when the map was last closed. What came since then clears up when it is opened.
     before: Chunks,
-    /// Goes up with every change.
+    /// New with every change, and never the same as that of another one that was changed.
     revision: u64,
+}
+
+fn next_revision() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Relaxed) + 1
 }
 
 fn locate(at: [i32; 2]) -> ([i32; 2], usize) {
@@ -67,7 +73,7 @@ impl Explored {
             }
         }
         if is_new {
-            self.revision += 1;
+            self.revision = next_revision();
             self.average(first, last);
         }
         is_new
@@ -116,7 +122,7 @@ impl Explored {
     /// From now on, everything that is known counts as known before.
     pub fn settle(&mut self) {
         self.before = self.chunks.clone();
-        self.revision += 1;
+        self.revision = next_revision();
     }
 
     pub(crate) fn revision(&self) -> u64 {
@@ -288,6 +294,15 @@ mod tests {
             assert!(Explored::from_bytes(broken).is_err());
         }
         assert!(Explored::from_bytes(MAGIC).is_ok());
+    }
+
+    #[test]
+    fn no_two_worlds_have_the_same_revision() {
+        let mut explored = Explored::default();
+        explored.reveal([0.0, 0.0], 40.0);
+        let bytes = explored.to_bytes();
+        let [a, b] = [(); 2].map(|()| Explored::from_bytes(&bytes).unwrap());
+        assert_ne!(a.revision(), b.revision());
     }
 
     #[test]
