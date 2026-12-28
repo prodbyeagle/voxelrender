@@ -12,7 +12,6 @@ brick-gen.workspace = true
 brick-gpu.workspace = true
 brick-map.workspace = true
 brick-particles.workspace = true
-brick-plants.workspace = true
 brick-render.workspace = true
 brick-sys.workspace = true
 brick-trees.workspace = true

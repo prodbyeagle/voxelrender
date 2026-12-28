@@ -1120,7 +1120,6 @@ impl Session {
         self.map.open(&around);
     }
 
-    /// Makes a waypoint where the player is.
     fn open_editor(&mut self) {
         // Only the effect that is being changed is shown.
         self.show.restart();
@@ -1135,6 +1134,7 @@ impl Session {
         self.go_to_screen(Screen::Game);
     }
 
+    /// Makes a waypoint where the player is.
     fn mark_here(&mut self) {
         let at = self.around().player();
         let point = waypoints::suggest(&self.terrain, at, self.waypoints.all());
@@ -1237,7 +1237,7 @@ impl Session {
     }
 
     /// Leaves the world, and goes on in another one, where the player was the last time.
-    fn open_world(&mut self, mut world: World) -> Result<(), String> {
+    fn open_world(&mut self, mut world: World) {
         self.save_player();
         self.map.save_explored();
         self.home = None;
@@ -1247,7 +1247,7 @@ impl Session {
         self.biomes_on.fill(true);
         self.world = Some(world);
         self.check_version();
-        self.build_world(None)?;
+        self.build_world(None);
         let camera = match stay.place {
             Some(place) => camera_at(&self.terrain, &self.config, place),
             None => starting_camera(&self.terrain, [0, 0], None),
@@ -1255,7 +1255,6 @@ impl Session {
         self.arrive(camera);
         // Now it is the one that was played last.
         self.save_player();
-        Ok(())
     }
 
     /// Shows the list of worlds, with the one that is played picked.
@@ -1295,7 +1294,7 @@ impl Session {
         }
         if is_played && let Some(saves) = &self.saves {
             let next = saves.last_world()?;
-            self.open_world(next)?;
+            self.open_world(next);
         }
         self.list_worlds();
         Ok(())
@@ -1306,13 +1305,13 @@ impl Session {
         match choice {
             Choice::Play => self.go_to_screen(Screen::Game),
             Choice::NewWorld => {
-                self.new_world()?;
+                self.new_world();
                 self.go_to_screen(Screen::Game);
             }
             Choice::OpenWorlds => self.list_worlds(),
             Choice::PlayWorld(i) => {
                 let world = self.worlds.swap_remove(i);
-                self.open_world(world)?;
+                self.open_world(world);
                 self.go_to_screen(Screen::Game);
             }
             Choice::DeleteWorld(i) => {
@@ -1335,7 +1334,7 @@ impl Session {
     }
 
     /// Makes a world with another seed, from the land that the settings ask for.
-    fn new_world(&mut self) -> Result<(), String> {
+    fn new_world(&mut self) {
         let time = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
         let time = time.map_or(0, |t| t.as_millis());
         let seed = (time % 1_000_000) as f32;
@@ -1345,19 +1344,18 @@ impl Session {
                 ..self.config.clone()
             };
             match saves.create(&land) {
-                Ok(world) => self.open_world(world)?,
+                Ok(world) => self.open_world(world),
                 Err(e) => {
                     error!("no new world: {e}");
                     self.guide
                         .tell("Die neue Welt lässt sich nicht speichern.".into());
                 }
             }
-            return Ok(());
+            return;
         }
         self.config.seed = seed;
-        self.build_world(None)?;
+        self.build_world(None);
         self.go_to([0, 0], None);
-        Ok(())
     }
 
     /// Whether the main menu is open, or the settings that were opened from there.
@@ -1487,13 +1485,13 @@ impl Session {
         self.surface.set_vsync(self.config.vsync > 0.0);
         if self.screen == Screen::Editor {
             self.editor.update(&self.input, cursor);
-            let request = self.editor.show(
+            let saves = self.editor.show(
                 &mut self.ui,
                 &mut self.config,
                 &self.materials,
                 &self.renderer,
             );
-            if request == Some(editor::Request::Save) {
+            if saves {
                 let result = self.assets.save_effect(self.editor.effect());
                 self.editor.saved(result);
             }
@@ -1581,9 +1579,7 @@ impl Session {
                     let ground = self.terrain.height(x, z).max(0);
                     self.place_at(f64::from(ground) + f64::from(1.0 / scale.meters()));
                 }
-                Some(Action::NewWorld) => {
-                    self.new_world()?;
-                }
+                Some(Action::NewWorld) => self.new_world(),
                 Some(Action::OpenEditor) => self.open_editor(),
                 Some(Action::ShowComponents) => self.go_to_screen(Screen::Components),
                 Some(Action::ResetSettings) => self.reset_settings(),
@@ -1687,7 +1683,7 @@ impl Session {
 
     /// Builds the world anew from the settings, and from other biomes and trees if there are any.
     /// Biomes switched off in the debug menu stay off.
-    fn build_world(&mut self, nature: Option<Nature>) -> Result<(), String> {
+    fn build_world(&mut self, nature: Option<Nature>) {
         // Before this land is gone.
         self.save_player();
         let was_draft = self.is_draft() && self.home.is_some();
@@ -1741,7 +1737,6 @@ impl Session {
         {
             self.arrive(camera_at(&self.terrain, &self.config, place));
         }
-        Ok(())
     }
 
     /// The biomes that the debug menu leaves on. All of them, if none is.
@@ -1764,7 +1759,7 @@ impl Session {
     }
 
     /// Applies changed files and settings, and lets the mood follow the camera.
-    fn update_world(&mut self, seconds: f32) -> Result<(), String> {
+    fn update_world(&mut self, seconds: f32) {
         let changes = self.assets.poll();
         if let Some(materials) = changes.materials {
             self.renderer.set_materials(&materials);
@@ -1785,7 +1780,7 @@ impl Session {
             self.presets = presets;
         }
         if changes.nature.is_some() {
-            self.build_world(changes.nature)?;
+            self.build_world(changes.nature);
         }
         let wanted = WorldSettings::from(&self.config);
         if wanted == *self.terrain.settings() && !self.biomes_changed() {
@@ -1796,13 +1791,12 @@ impl Session {
             let left = self.rebuild_in.unwrap_or(REBUILD_DELAY) - seconds;
             self.rebuild_in = Some(if dragging { REBUILD_DELAY } else { left });
             if left <= 0.0 && !dragging {
-                self.build_world(None)?;
+                self.build_world(None);
             }
         }
         let goal = mood_at(&self.terrain, &self.camera, &self.config);
         let share = 1.0 - (-MOOD_SPEED * seconds).exp();
         self.mood = self.mood.towards(&goal, share);
-        Ok(())
     }
 
     /// Resets what the menu shows. The window and the land stay.
@@ -1935,7 +1929,7 @@ impl Session {
         // until the next frame.
         let is_filling = self.is_filling();
         self.build_interface((width, height), scale as f32, seconds)?;
-        self.update_world(seconds)?;
+        self.update_world(seconds);
         self.guide_player(seconds);
         let is_zooming = self.screen == Screen::Game && !self.menu_open && self.input.held(key::R);
         self.zoom.update(is_zooming, self.input.scroll, seconds);
