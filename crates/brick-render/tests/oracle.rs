@@ -603,6 +603,17 @@ fn changed_settings_show_everywhere() {
         // Forests take up to 0.66 % for the time.
         assert!(share < 0.7, "{share} % of pixels did not follow the {name}");
     }
+    // The same evening, dragged there on the slider of the menu, a step per frame.
+    let mut drag = vec![(100, 0.0, 12.0)];
+    drag.extend((1..110).map(|step| (1, 0.0, 12.0 + 0.05 * step as f32)));
+    drag.push((200, 0.0, 17.5));
+    let share = clearly_different(
+        &show(&hollow, &drag),
+        &show(&hollow, &[(160, 0.0, 17.5)]),
+        24,
+    );
+    println!("time in steps: {share:.2} % of pixels are stuck");
+    assert!(share < 0.7, "{share} % of pixels did not follow the steps");
 }
 
 /// Trees that pass in front of the sky must not leave anything behind there.
