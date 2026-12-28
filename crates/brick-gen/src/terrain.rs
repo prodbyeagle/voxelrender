@@ -22,6 +22,7 @@ use brick_world::{
     BRICK_SIZE, MIX_STEPS, RING_VOXELS, Scale, Voxel, Voxels, WATER_SIDE, Water, WaterTexel,
     materials::*, mix, unmix, voxel_index,
 };
+use std::cell::OnceCell;
 use std::sync::{Arc, OnceLock};
 
 const SIZE: i32 = BRICK_SIZE as i32;
@@ -207,6 +208,8 @@ pub struct Site {
 
 /// Everything about an 8×8 column of voxels that does not depend on height.
 pub struct Column {
+    /// Bricks that reach above this are bared, once one of them asks.
+    bared_below: OnceCell<i32>,
     level: usize,
     x: i32,
     z: i32,
@@ -1356,6 +1359,7 @@ impl Terrain {
             landmarks,
             plants,
             has_stage: stage.is_some(),
+            bared_below: OnceCell::new(),
         }
     }
 
@@ -1788,23 +1792,30 @@ impl Terrain {
     /// A brick that lies entirely in rock, without caves. Only where it is bared does it matter
     /// what rock it is, and others take no room.
     fn deep_brick(&self, grounds: &Grounds, column: &Column, low: i32) -> Filling {
-        if !self.is_stone_below(column) && self.is_bared(grounds, column, low) {
+        if self.is_bared(grounds, column, low) {
             Filling::Mixed(Box::new(self.bedrock(column, low)))
         } else {
             Filling::Uniform(STONE)
         }
     }
 
-    /// Whether a neighboring column is low enough to bare a brick.
+    /// Whether a neighboring column is low enough to bare a brick, and there is rock to show.
     fn is_bared(&self, grounds: &Grounds, column: &Column, low: i32) -> bool {
         let width = SIZE << column.level;
-        let [x, z] = [column.x, column.z].map(|c| c.div_euclid(width));
-        [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]]
-            .into_iter()
-            .any(|at| {
-                let ground = grounds.column(self, at);
-                ground.iter().any(|g| g.height < low + width)
-            })
+        // All bricks of a column ask, and looking through the ground costs time.
+        let below = *column.bared_below.get_or_init(|| {
+            if self.is_stone_below(column) {
+                return i32::MAX;
+            }
+            let [x, z] = [column.x, column.z].map(|c| c.div_euclid(width));
+            [[x - 1, z], [x + 1, z], [x, z - 1], [x, z + 1]]
+                .into_iter()
+                .flat_map(|at| grounds.column(self, at))
+                .map(|g| g.height)
+                .min()
+                .expect("there are neighbors")
+        });
+        below < low + width
     }
 
     /// Whether there is nothing but stone below the soil of a column.
@@ -1848,7 +1859,7 @@ impl Terrain {
         // The rock shows in cave walls, and where the brick is bared.
         let has_wall = || cave.iter().any(|c| *c < CAVE_RADIUS * CRYSTAL_REACH);
         let shows_rock =
-            !self.is_stone_below(column) && (has_wall() || self.is_bared(grounds, column, low));
+            self.is_bared(grounds, column, low) || has_wall() && !self.is_stone_below(column);
         let mut voxels = if shows_rock {
             self.bedrock(column, low)
         } else {
@@ -1922,6 +1933,8 @@ impl Terrain {
         voxels
     }
 
+    // `fill` spends most of its time here. With a second caller, it is no longer inlined by itself.
+    #[inline(always)]
     fn voxel(&self, level: usize, [x, y, z]: [i32; 3], ground: Ground, cave: f32) -> u16 {
         let depth = ground.height - y;
         let biome = &self.biomes[ground.biome as usize];
