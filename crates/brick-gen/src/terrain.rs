@@ -62,9 +62,15 @@ const LANDMARK_SPACING: i32 = 280;
 /// Trees are there where voxels are no wider than this, in meters. Further away the ground is
 /// speckled in their color instead.
 const TREE_VOXELS: f32 = 3.2;
+/// In the first ring without trees, voxels are about as high as a tree, and one on top of the ground
+/// stands for its crown. Kinds that grow on average less high than this share of the voxel have
+/// none.
+const CROWN_HEIGHT: f32 = 0.6;
 /// Share of the ground that looks like forest from a distance where trees stand as close as
 /// possible. More than they cover when seen from above, because they hide the ground behind them.
 const TREE_COVER: f32 = 0.6;
+/// The same where single tree tops stand. Their sides and shadows cover ground, too.
+const CROWN_COVER: f32 = 0.42;
 /// Caves are there where voxels are no wider than this, in meters. Further away nobody can look
 /// into them.
 const CAVE_VOXELS: f32 = 0.4;
@@ -156,6 +162,8 @@ pub struct Terrain {
     library: Arc<Library>,
     /// The colors that forests of each biome have from far away. Common ones are in there more often.
     canopies: Vec<Vec<Voxel>>,
+    /// The same as `canopies`, seen as single tree tops: air where the kind is too low for one.
+    crowns: Vec<Vec<Voxel>>,
     land: Land,
     /// Slopes steeper than this are bare rock, as height per width.
     steep: f32,
@@ -532,6 +540,12 @@ impl Terrain {
         let voxels = |meters: f32| (meters / scale.meters()).ceil() as i32;
         let tree_levels = scale.levels(TREE_VOXELS);
         let canopies = biomes.iter().map(|biome| canopy(biome, trees)).collect();
+        // Voxels of the level that crowns are at.
+        let crown_voxel = scale.meters() * (1 << tree_levels) as f32;
+        let crowns = biomes
+            .iter()
+            .map(|biome| crowns(biome, trees, crown_voxel * CROWN_HEIGHT))
+            .collect();
         let zones = std::array::from_fn(|group| {
             let all = biomes.iter().enumerate();
             let here = all.filter(|(_, biome)| group_of(&biome.climate) == group);
@@ -568,6 +582,7 @@ impl Terrain {
             footprints: Footprints::new(scale),
             library: Library::shared(trees, scale, tree_levels),
             canopies,
+            crowns,
             land: Land::new(settings.seed, settings.shape, settings.biome_size),
             steep: settings
                 .shape
@@ -1864,6 +1879,13 @@ impl Terrain {
         let depth = ground.height - y;
         let biome = &self.biomes[ground.biome as usize];
         if depth <= 0 {
+            // The first voxel above the ground.
+            if level == self.sizes.tree_levels && depth > -(1 << level) {
+                let crown = self.crown(level, x, z, &ground);
+                if crown != AIR {
+                    return crown;
+                }
+            }
             return if self.settings.water {
                 above_ground(level, y, ground)
             } else {
@@ -1909,15 +1931,40 @@ impl Terrain {
 
     /// Ground with stand-ins for trees, where voxels are bigger than they are.
     fn distant_ground(&self, level: usize, x: i32, z: i32, ground: &Ground) -> u16 {
-        let biome = ground.biome as usize;
-        let (biome, canopy) = (&self.biomes[biome], &self.canopies[biome]);
-        let h = hash(self.seed ^ 0xF03E, x >> level, 0, z >> level);
-        let cover = (biome.trees * self.settings.trees).min(1.0) * TREE_COVER;
-        if (h >> 8 & 0xFFFF) as f32 / 65536.0 < cover {
-            canopy[(h >> 24) as usize * canopy.len() / 256]
-        } else {
-            ground.top
+        let leaf = self.forest_at(level, x, z, ground.biome);
+        leaf.map_or(ground.top, |i| {
+            let canopy = &self.canopies[ground.biome as usize];
+            canopy[i * canopy.len() / 256]
+        })
+    }
+
+    /// The tree top that stands on the ground of a column, or air. Its ground has the color of its
+    /// leaves, so that forests look the same from above with and without height.
+    fn crown(&self, level: usize, x: i32, z: i32, ground: &Ground) -> u16 {
+        // Where trees can stand, see `place_for_tree`.
+        if ground.steep || ground.sand || ground.height <= SEA_LEVEL + 5 {
+            return AIR;
         }
+        let leaf = self.forest_at(level, x, z, ground.biome);
+        leaf.map_or(AIR, |i| {
+            let crowns = &self.crowns[ground.biome as usize];
+            crowns[i * crowns.len() / 256]
+        })
+    }
+
+    /// Whether a column of a level without trees looks like forest, and if so, a number below 256 for
+    /// the kind of its leaves. Forests have the same clearings and edges as where trees stand.
+    fn forest_at(&self, level: usize, x: i32, z: i32, biome: u8) -> Option<usize> {
+        let h = hash(self.seed ^ 0xF03E, x >> level, 0, z >> level);
+        let density = self.tree_density(&self.biomes[biome as usize], x, z);
+        let most = if level == self.sizes.tree_levels {
+            CROWN_COVER
+        } else {
+            TREE_COVER
+        };
+        let cover = density.min(1.0) * most;
+        let is_forest = ((h >> 8 & 0xFFFF) as f32 / 65536.0) < cover;
+        is_forest.then_some((h >> 24) as usize)
     }
 
     /// Looks for plants that reach into the column of bricks with this corner.
@@ -2181,21 +2228,51 @@ fn group_parts(magic: f32, weirdness: f32, blend: f32) -> [f32; GROUPS] {
 
 /// The colors of the leaves in a biome, each as often as fits its share.
 fn canopy(biome: &Biome, trees: &[Kind]) -> Vec<Voxel> {
+    let parts = canopy_parts(biome, trees).into_iter();
+    let mut canopy: Vec<Voxel> = parts.flat_map(|(_, leaves)| leaves).collect();
+    if canopy.is_empty() {
+        canopy.push(biome.ground);
+    }
+    canopy
+}
+
+/// For each color of leaves of each kind in a biome, the kind and its entries in [`canopy`].
+fn canopy_parts(biome: &Biome, trees: &[Kind]) -> Vec<(usize, Vec<Voxel>)> {
     const COLORS: f32 = 32.0;
     let all: f32 = biome.kinds.iter().map(|(_, share)| share).sum();
-    let mut canopy = Vec::new();
+    let mut parts = Vec::new();
     for (kind, share) in &biome.kinds {
         let leaves = &trees[*kind].leaves;
         for [main, light] in leaves {
             let count = (share / all * COLORS / leaves.len() as f32).round() as usize;
             // Seen from above, most of them are in the sun.
-            canopy.extend((0..count).map(|i| if i % 2 == 0 { *light } else { *main }));
+            let colors = (0..count).map(|i| if i % 2 == 0 { *light } else { *main });
+            parts.push((*kind, colors.collect()));
         }
     }
-    if canopy.is_empty() {
-        canopy.push(biome.ground);
+    parts
+}
+
+/// Like [`canopy`], with the same kind at the same place, but of single tree tops: air where the
+/// kind stays lower than `lowest` meters on average, and what lies on top of its leaves where the
+/// sun would shine on them.
+fn crowns(biome: &Biome, trees: &[Kind], lowest: f32) -> Vec<Voxel> {
+    let mut crowns = Vec::new();
+    for (kind, leaves) in canopy_parts(biome, trees) {
+        let kind = &trees[kind];
+        let is_high = (kind.height[0] + kind.height[1]) * 0.5 >= lowest;
+        let (cover, share) = kind.cover;
+        let covered = (leaves.len() as f32 * share).round() as usize;
+        crowns.extend(leaves.iter().enumerate().map(|(i, leaf)| match is_high {
+            false => AIR,
+            true if i < covered => cover,
+            true => *leaf,
+        }));
     }
-    canopy
+    if crowns.is_empty() {
+        crowns.push(AIR);
+    }
+    crowns
 }
 
 /// Shares of four neighboring points in a smooth curve through the middle two, `t` of the way from
@@ -2288,6 +2365,42 @@ fn interpolate(corners: &CaveCorners, caves: f32, floor: usize) -> CaveField {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forests_have_tree_tops_in_the_first_ring_without_trees() {
+        let terrain = Terrain::with_seed(1);
+        let level = terrain.sizes.tree_levels;
+        let voxel = 1 << level;
+        let tops = |name: &str, level: usize, steep: bool| {
+            let biomes = terrain.biomes();
+            let biome = biomes.iter().position(|biome| biome.name == name);
+            let ground = Ground {
+                height: 100 * voxel,
+                biome: biome.expect("the biome comes with the game") as u8,
+                steep,
+                snowy: false,
+                entrance: false,
+                sand: false,
+                top: STONE,
+                rocks: [0; 2],
+                rock_share: 0,
+            };
+            let above = ground.height + voxel / 2;
+            let columns = (0..10_000).map(|i| [i % 100, i / 100].map(|c| c * voxel * 7));
+            columns
+                .filter(|&[x, z]| terrain.voxel(level, [x, above, z], ground, 1.0) != AIR)
+                .inspect(|&[x, z]| {
+                    let below = terrain.voxel(level, [x, above - voxel, z], ground, 1.0);
+                    assert_ne!(below, STONE, "a tree top on bare ground");
+                })
+                .count()
+        };
+        let forest = tops("Wald", level, false);
+        assert!((2000..5000).contains(&forest), "{forest}");
+        assert!(tops("Wiese", level, false) < forest / 3);
+        assert_eq!(tops("Wald", level, true), 0);
+        assert_eq!(tops("Wald", level + 1, false), 0);
+    }
 
     #[test]
     fn every_biome_can_be_found() {
