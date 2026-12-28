@@ -82,7 +82,8 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
             Hit hit = trace(world, from, d, 0.0, reach, surface.level, 0.0);
             if (hit.material != 0) {
                 float3 nearby;
-                if (cached_radiance(cache, world, materials, hit, sky_light, 1.0, nearby)) {
+                if (cached_radiance(cache, world, materials, hit, sky_light, frame.light_since, 1.0,
+                                    nearby)) {
                     sum = nearby;
                 } else {
                     // Never seen before. Assume it gets as much light as this surface.

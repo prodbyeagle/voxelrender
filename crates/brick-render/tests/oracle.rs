@@ -319,7 +319,12 @@ fn forest(seed: u32, plants: f32) -> (Arc<Terrain>, [i32; 2]) {
 
 /// A forest, seen from some height above the ground. Angles are in radians.
 fn outdoors(above: f64, yaw: f32, pitch: f32) -> Scene {
-    let (terrain, [x, z]) = forest(4, 1.0);
+    outdoors_in(4, above, yaw, pitch)
+}
+
+/// The same in the forest of another seed.
+fn outdoors_in(seed: u32, above: f64, yaw: f32, pitch: f32) -> Scene {
+    let (terrain, [x, z]) = forest(seed, 1.0);
     let height = f64::from(terrain.height(x, z)) + above;
     let position = [f64::from(x), height, f64::from(z)];
     let camera = Camera {
@@ -567,8 +572,10 @@ fn light_holds_still_while_time_passes() {
 #[test]
 fn changed_settings_show_everywhere() {
     let _pool = AutoreleasePool::new();
-    let scene = meadow();
-    let show = |changes: &[(usize, f32, f32)]| {
+    let meadow = meadow();
+    // Most of what lights this one from noon is out of view.
+    let hollow = outdoors_in(1, 20.0, -2.0, -0.25);
+    let show = |scene: &Scene, changes: &[(usize, f32, f32)]| {
         let mut renderer = scene.renderer();
         for (frames, debug_view, time) in changes {
             let config = Config {
@@ -584,16 +591,16 @@ fn changed_settings_show_everywhere() {
         scene.output.read()
     };
     // Through the light view to levels of detail, and from noon to evening.
-    for (name, before, after) in [
-        ("view", (100, 1.0, 9.2), (60, 2.0, 9.2)),
-        ("time", (100, 0.0, 12.0), (200, 0.0, 17.5)),
+    for (name, scene, before, after) in [
+        ("view", &meadow, (100, 1.0, 9.2), (60, 2.0, 9.2)),
+        ("time", &meadow, (100, 0.0, 12.0), (200, 0.0, 17.5)),
+        ("time, seed 1", &hollow, (100, 0.0, 12.0), (200, 0.0, 17.5)),
     ] {
-        let switched = show(&[before, after]);
-        let direct = show(&[(160, after.1, after.2)]);
+        let switched = show(scene, &[before, after]);
+        let direct = show(scene, &[(160, after.1, after.2)]);
         let share = clearly_different(&switched, &direct, 24);
         println!("{name}: {share:.2} % of pixels are stuck");
-        // Forests take up to 0.66 % for the time. The one of seed 1 takes 12 %, which is a known
-        // problem, see `PLAN.md`.
+        // Forests take up to 0.66 % for the time.
         assert!(share < 0.7, "{share} % of pixels did not follow the {name}");
     }
 }
