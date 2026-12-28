@@ -168,8 +168,9 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
 
 struct PlantCorner {
     float4 position [[position]];
-    float3 place; // Relative to the camera.
-    float3 voxel; // In the model.
+    // In the model, along the other two axes of the side. What a corner hands on is stored for every
+    // triangle, so less of it draws faster.
+    half2 across;
     uint model [[flat]];
     uint quad [[flat]];
 };
@@ -196,7 +197,7 @@ vertex PlantCorner plant_vertex(uint id [[vertex_id]], uint instance_id [[instan
     at[others.x] = float(quad >> 6 & 63) + (float(quad >> 18 & 15) + 1.0) * corner.x;
     at[others.y] = float(quad >> 12 & 63) + (float(quad >> 22 & 15) + 1.0) * corner.y;
     uint mip = instance.model >> 10 & 3;
-    out.voxel = at;
+    out.across = half2(at[others.x], at[others.y]);
     out.model = instance.model;
     out.quad = quad;
     at.xz -= float(PLANT_WIDTH >> mip) * 0.5;
@@ -204,13 +205,12 @@ vertex PlantCorner plant_vertex(uint id [[vertex_id]], uint instance_id [[instan
     float up = place.y / instance.tiny;
     place.xz += float2(instance.sway) * up * up;
     place += float3(instance.middle);
-    out.place = place;
     out.position = clip_position(frame, place, instance.model >> 16);
     return out;
 }
 
-fragment uint4 plant_fragment(PlantCorner in [[stage_in]],
-                              const device uint *plants [[buffer(2)]]) {
+fragment uint4 plant_fragment(PlantCorner in [[stage_in]], const device uint *plants [[buffer(2)]],
+                              constant Frame &frame [[buffer(3)]]) {
     uint quad = in.quad;
     uint side = quad >> 26 & 7;
     int axis = side >> 1;
@@ -219,10 +219,13 @@ fragment uint4 plant_fragment(PlantCorner in [[stage_in]],
     int2 last = from + int2(quad >> 18 & 15, quad >> 22 & 15);
     int3 voxel;
     voxel[axis] = int(quad & 63);
-    voxel[others.x] = clamp(int(floor(in.voxel[others.x])), from.x, last.x);
-    voxel[others.y] = clamp(int(floor(in.voxel[others.y])), from.y, last.y);
+    voxel[others.x] = clamp(int(floor(float(in.across.x))), from.x, last.x);
+    voxel[others.y] = clamp(int(floor(float(in.across.y))), from.y, last.y);
     uint mip = in.model >> 10 & 3;
     const device uint *header = plant_header(plants, in.model & 255);
     uint2 seen = plant_voxel(plants, header, mip, voxel, in.model >> 12 & 15, axis);
-    return uint4(as_type<uint>(length(in.place)), PLANT_FACE | seen.x << 8 | seen.y << 24, 0, 0);
+    // How far away, from the depth along the view, which the rasterizer has as `1 / position.w`.
+    float3 d = view_ray(frame.camera, pixel_uv(uint2(in.position.xy), frame));
+    float t = 1.0 / (in.position.w * dot(d, frame.camera.forward.xyz));
+    return uint4(as_type<uint>(t), PLANT_FACE | seen.x << 8 | seen.y << 24, 0, 0);
 }
