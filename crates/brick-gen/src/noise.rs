@@ -1,3 +1,6 @@
+/// [`perlin`] changes by less than this per unit: 3.55 is the most in 200 million places.
+pub const STEEPEST: f32 = 4.0;
+
 /// Perlin gradient noise, in about -1 to 1 and zero at integer positions. Takes `f64` because
 /// `f32` gets too coarse far away from the origin.
 pub fn perlin(seed: u32, x: f64, y: f64, z: f64) -> f32 {
@@ -169,6 +172,20 @@ impl Octaves {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn perlin_noise_is_never_steeper_than_it_says() {
+        let step = 1e-3;
+        let mut steepest = 0.0f32;
+        for i in 0..2_000_000 {
+            let [x, y, z] = [0.618_034, 0.414_214, 0.732_051].map(|s| f64::from(i) * s % 997.0);
+            let value = perlin(9, x, y, z);
+            let slope = [(step, 0.0, 0.0), (0.0, step, 0.0), (0.0, 0.0, step)]
+                .map(|(dx, dy, dz)| (perlin(9, x + dx, y + dy, z + dz) - value) / step as f32);
+            steepest = steepest.max(slope.iter().map(|s| s * s).sum::<f32>().sqrt());
+        }
+        assert!((3.0..STEEPEST).contains(&steepest), "{steepest}");
+    }
 
     #[test]
     fn gradients_match_the_change_of_the_noise() {

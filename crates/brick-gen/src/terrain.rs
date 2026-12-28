@@ -11,7 +11,7 @@ use crate::biome::{
 };
 use crate::land::{COOLS_FROM, FROST, Land, Landform, Slow};
 use crate::landmarks::{Landmark, LandmarkKind, layer};
-use crate::noise::{gradient, perlin};
+use crate::noise::{STEEPEST, gradient, perlin};
 use crate::stage::Stage;
 use crate::trees::Tree;
 use brick_core::math::{hash, smoothstep};
@@ -44,6 +44,8 @@ const CAVE_RADIUS: f32 = 0.022;
 const CRYSTAL_REACH: f32 = 1.35;
 /// ...and another noise is above this, for the normal amount of crystals.
 const CRYSTAL_NOISE: f32 = 0.52;
+/// Clusters of crystals are about this wide.
+const CRYSTAL_SIZE: f64 = 22.0;
 /// Trees stand on a jittered grid with cells this wide. No tree reaches past a neighboring cell.
 const TREE_SPACING: i32 = 96;
 /// Trunks of different squares are at least this far apart.
@@ -151,7 +153,7 @@ pub struct Terrain {
     seed: u32,
     settings: WorldSettings,
     biomes: Vec<Biome>,
-    /// Of all biomes, first of those without magic and then of those with it.
+    /// Of all biomes, a list for each group that is chosen apart, see [`group_of`].
     zones: [Vec<Zone>; GROUPS],
     scale: Scale,
     stage: Option<Stage>,
@@ -1876,28 +1878,43 @@ impl Terrain {
                 *material = hollow[i / BRICK_SIZE % BRICK_SIZE];
             }
         }
-        // Crystal noise changes slowly. Where it is low in the middle, it is nowhere high enough.
-        let middle = [column.x, low, column.z].map(|c| c + SIZE / 2 * voxel);
-        if column.level == 0 && self.crystal_noise(middle) < self.crystal_noise - 0.52 {
-            return voxels;
-        }
-        for (i, material) in voxels.iter_mut().enumerate() {
-            let is_wall = (CAVE_RADIUS..CAVE_RADIUS * CRYSTAL_REACH).contains(&cave[i]);
-            let i = i as i32;
-            let at = [
-                column.x + i % SIZE * voxel + voxel / 2,
-                low + i / SIZE % SIZE * voxel + voxel / 2,
-                column.z + i / (SIZE * SIZE) * voxel + voxel / 2,
-            ];
-            if is_wall && self.crystal_noise(at) > self.crystal_noise {
-                *material = CRYSTAL;
+        // The noise takes time and changes slowly. Where it is low in the middle of 2³ voxels, it is
+        // high enough in none of them.
+        let size = CRYSTAL_SIZE * f64::from(self.scale.fine());
+        let away = (0.75f64.sqrt() * f64::from(voxel) / size) as f32;
+        let lowest = self.crystal_noise - away * STEEPEST;
+        let is_wall = |i: &usize| (CAVE_RADIUS..CAVE_RADIUS * CRYSTAL_REACH).contains(&cave[*i]);
+        let corner = [column.x, low, column.z];
+        for block in 0..(BRICK_SIZE / 2).pow(3) {
+            let first = [block % 4, block / 4 % 4, block / 16].map(|c| c * 2);
+            let place = |i: usize| [i & 1, i >> 1 & 1, i >> 2];
+            let index = |i: usize| {
+                let [x, y, z] = place(i);
+                voxel_index(first[0] + x, first[1] + y, first[2] + z)
+            };
+            if !(0..8).any(|i| is_wall(&index(i))) {
+                continue;
+            }
+            // Of the first voxel.
+            let at: [i32; 3] =
+                std::array::from_fn(|a| corner[a] + first[a] as i32 * voxel + voxel / 2);
+            let middle = at.map(|c| f64::from(c) + f64::from(voxel) * 0.5);
+            if self.crystal_noise(middle) < lowest {
+                continue;
+            }
+            for i in (0..8).filter(|i| is_wall(&index(*i))) {
+                let by = place(i);
+                let at = std::array::from_fn(|a| f64::from(at[a] + by[a] as i32 * voxel));
+                if self.crystal_noise(at) > self.crystal_noise {
+                    voxels[index(i)] = CRYSTAL;
+                }
             }
         }
         voxels
     }
 
-    fn crystal_noise(&self, at: [i32; 3]) -> f32 {
-        let [x, y, z] = at.map(|c| f64::from(c) / (22.0 * f64::from(self.scale.fine())));
+    fn crystal_noise(&self, at: [f64; 3]) -> f32 {
+        let [x, y, z] = at.map(|c| c / (CRYSTAL_SIZE * f64::from(self.scale.fine())));
         perlin(self.seed ^ 0xC275, x, y, z)
     }
 
@@ -1964,7 +1981,7 @@ impl Terrain {
             return if y < self.sizes.lava_level { LAVA } else { AIR };
         }
         let is_wall = cave < CAVE_RADIUS * CRYSTAL_REACH && depth > self.sizes.cave_cover;
-        if is_wall && self.crystal_noise([x, y, z]) > self.crystal_noise {
+        if is_wall && self.crystal_noise([x, y, z].map(f64::from)) > self.crystal_noise {
             return CRYSTAL;
         }
         // The topmost voxel shows what is on the surface, however far down its middle is. So does
@@ -2620,6 +2637,44 @@ mod tests {
             }
         }
         assert!(found > 0);
+    }
+
+    /// Large voxels make wide bricks, whose middle says little about their edges.
+    #[test]
+    fn crystals_grow_in_deep_rock_at_every_voxel_size() {
+        for size in [7.5, 20.0] {
+            let (biomes, trees) = included();
+            let settings = WorldSettings {
+                seed: 1,
+                caves: 1.0,
+                scale: Scale::from_centimeters(size),
+                ..WorldSettings::default()
+            };
+            let terrain = Terrain::new(settings, biomes, &trees);
+            let grounds = Grounds::new(&terrain, 0, [-16, -16], 32);
+            let mut found = 0;
+            for (x, z) in (-16..16).flat_map(|x| (-16..16).map(move |z| (x, z))) {
+                let column = terrain.column(&grounds, x, z);
+                let top = (column.bottom - terrain.sizes.cave_cover).div_euclid(SIZE) - 1;
+                for low in (top - 8..=top).map(|y| y * SIZE) {
+                    let Some(corners) = terrain.sample_cave(&column, low) else {
+                        continue;
+                    };
+                    let cave = interpolate(&corners, terrain.settings.caves, 0);
+                    let voxels = terrain.fill_deep(&grounds, &column, low, &cave);
+                    for (i, voxel) in voxels.iter().enumerate() {
+                        let [dx, dy, dz] = [i, i / 8, i / 64].map(|c| c as i32 % SIZE);
+                        let at = [column.x + dx, low + dy, column.z + dz];
+                        let is_wall = (CAVE_RADIUS..CAVE_RADIUS * CRYSTAL_REACH).contains(&cave[i]);
+                        let grows = is_wall
+                            && terrain.crystal_noise(at.map(f64::from)) > terrain.crystal_noise;
+                        assert_eq!(*voxel == CRYSTAL, grows, "{size} cm at {at:?}");
+                        found += usize::from(grows);
+                    }
+                }
+            }
+            assert!(found > 0, "no crystals at {size} cm");
+        }
     }
 
     #[test]
