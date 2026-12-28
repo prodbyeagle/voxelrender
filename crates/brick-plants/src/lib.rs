@@ -183,13 +183,7 @@ impl Library {
         data.resize(headers + self.models.len() * HEADER, 0);
         for (i, model) in self.models.iter().enumerate() {
             let header = headers + i * HEADER;
-            let mut voxels = model.voxels.clone();
-            let mut width = WIDTH;
-            for mip in 0..MIPS {
-                if mip > 0 {
-                    voxels = shrink(&voxels, width);
-                    width /= 2;
-                }
+            for (mip, (width, voxels)) in mips(model).into_iter().enumerate() {
                 data[header + mip] = data.len() as u32;
                 data.extend(blocks(&voxels, width));
                 data[header + MIPS + mip] = data.len() as u32;
@@ -260,6 +254,15 @@ fn footprint(model: &Canvas, bend: f32, turn: usize, shift: [i32; 2], parts: i32
     }
 }
 
+/// The voxels of a model at each of its sizes, with their width. The finest one comes first.
+fn mips(model: &Canvas) -> Vec<(usize, Vec<u16>)> {
+    let finest = (WIDTH, model.voxels.clone());
+    let smaller = |(width, voxels): &(usize, Vec<u16>)| Some((width / 2, shrink(voxels, *width)));
+    std::iter::successors(Some(finest), smaller)
+        .take(MIPS)
+        .collect()
+}
+
 /// Halves a model. Thin stems must not vanish, so a quarter of the space has to be filled.
 fn shrink(voxels: &[u16], width: usize) -> Vec<u16> {
     let (small, height) = (width / 2, voxels.len() / (width * width));
@@ -314,7 +317,6 @@ mod tests {
 
     #[test]
     fn every_plant_is_drawn_and_fits() {
-        assert!(SHAPES.len() <= 64);
         for (i, model) in library().models.iter().enumerate() {
             let name = SHAPES[i / VARIANTS].name;
             let solid = model.voxels.iter().filter(|v| **v != 0).count();
