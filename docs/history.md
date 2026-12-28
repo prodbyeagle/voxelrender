@@ -93,6 +93,7 @@ In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 
 ## 5. Nature
 
 1. **Sky in voxel style: done.** Square sun and moon with big pixels, square stars, and blocky clouds that the wind moves and one can fly above. They cost under 0.1 ms, because their pattern is worked out once.
+   - **Cloud shadows:** the way from a surface to the sun meets the flat layer of clouds at one point, and the four blocks around it dim the direct sun, down to 35 % under a full cloud. `compose` does this in every frame and nothing stores it, so shadows move with the clouds. Light bounced off other surfaces ignores clouds.
 2. **Fog on the ground: done.** Thick at night and in some biomes, almost gone at noon. `fog` in `assets/biomes.cfg`, and a slider.
 3. **Plants: done,** but they cost more than planned. See below.
 4. **Water: done.** Waves that the wind makes, a color for every biome, and a bed one can see. See below.

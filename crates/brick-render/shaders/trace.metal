@@ -102,7 +102,10 @@ trace_light(const device uint *cells [[buffer(0)]], const device Brick *bricks [
     if (mode == MODE_REFERENCE && facing > 0.0 && any(sky_light.sunlight.rgb > 0.0)) {
         bool lit = !frame.shadows ||
                    sees_sun(world, from, n, surface.level, sky_light, 0.0, seed, sways, !is_plant);
-        if (lit) sum += sky_light.sunlight.rgb * facing;
+        if (lit) {
+            sum += sky_light.sunlight.rgb *
+                   (facing * sun_through_clouds(position, frame, cloud_pattern));
+        }
     }
 
     float4 image = 0.0;

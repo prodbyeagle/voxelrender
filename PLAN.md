@@ -77,9 +77,13 @@ Larger plans keep their own files:
 
 In this order. Each item is one branch. Nothing from **Later** starts while one of these is open.
 
+First, the land that is over the budget of 7.2 ms:
+
+0. **Plants get cheaper where they grow thick.** `brick-bench` has shown it since 2026-12-27, when it got views of the flower field, the savanna and the jungle, and of a day that passes. A sunset in the flower field takes 7.5 ms, after 9.4 before, as shadows are now looked at less often while the sun is slow. Of what is left, drawing plants costs more than anything else that sets this land apart.
+
 These two show in every picture:
 
-1. **Clouds cast shadows.** [#6](https://github.com/prodbyeagle/voxelrender/issues/6)
+1. **Dark corners lie on the grid of voxels.** Today they are soft across voxels. [`docs/ideen.md`](docs/ideen.md)
 2. **Distant trees stay solid when the level of detail changes.** [#8](https://github.com/prodbyeagle/voxelrender/issues/8)
 
 Then the far land, which the long view still lacks:
@@ -152,7 +156,6 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 What else is not good enough yet, and ideas that are not planned, are in [`docs/ideen.md`](docs/ideen.md) (in German).
 
 - In fast motion, our own upscaler (TAA) is soft. Less smoothing there would bring back flicker, so this needs a better idea. [#5](https://github.com/prodbyeagle/voxelrender/issues/5)
-- Clouds do not cast shadows yet. [#6](https://github.com/prodbyeagle/voxelrender/issues/6)
 - Distant trees look see-through when the level of detail changes. [#8](https://github.com/prodbyeagle/voxelrender/issues/8)
 - With vsync at 240 Hz, a frame that takes a little over 4.2 ms waits for the next refresh, which halves the frame rate. [#7](https://github.com/prodbyeagle/voxelrender/issues/7)
 - Simple lighting has no bounced light, so caves are too bright and lava does not light them. [#9](https://github.com/prodbyeagle/voxelrender/issues/9)
