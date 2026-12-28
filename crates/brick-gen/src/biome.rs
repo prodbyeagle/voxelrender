@@ -172,6 +172,9 @@ impl Biome {
             "rock" => {
                 // One material, or several in layers.
                 let rocks = list().map(find_material).collect::<Result<Vec<_>, _>>()?;
+                if rocks.len() > self.layers.len() {
+                    return Err(format!("`rock` has at most {} layers", self.layers.len()));
+                }
                 self.rock = rocks[0];
                 self.layers = std::array::from_fn(|i| rocks[i % rocks.len()]);
             }
@@ -330,6 +333,10 @@ mod tests {
                 "line 1: expected a name like [Forest] first",
             ),
             ("[A]\nground = gras", "line 2: unknown material `gras`"),
+            (
+                "[A]\nrock = stone, basalt, sand, dirt, ash",
+                "line 2: `rock` has at most 4 layers",
+            ),
             ("[A]\nkinds = oak, elm", "line 2: unknown tree `elm`"),
             (
                 "[A]\nkinds = oak 3",
