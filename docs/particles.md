@@ -214,7 +214,7 @@ particles.set_air(snow, 0.6);             // weather and biomes
 
 ## 6. How they get on the screen
 
-1. **Write.** Every particle finds its pixel and writes 32 bits with `atomic_max`: 17 for how close it is, 10 for the material, 3 for its shade, 2 for the side. The closest one wins. M1 can do that, too, unlike 64 bits. Every layer brings its colors along, 1024 in all, which is enough for about 120 layers with a gradient of 8. The 66 pure materials will take some of them once sources can pass theirs along. Dust from mixed ground takes the material that there is most of (`main_material`).
+1. **Write.** Every particle finds its pixel and writes 32 bits with `atomic_max`: 17 for how close it is, 10 for the material, 3 for its shade, 2 for the side. The closest one wins. M1 can do that, too, unlike 64 bits. Every layer brings its colors along, 1024 in all, which is enough for about 120 layers with a gradient of 8. The 92 pure materials take some of them, as sources can pass theirs along. Dust from mixed ground takes the material that there is most of (`main_material`).
 2. **Large ones** close to the camera, of more than 48 pixels, go on a list. A second step works on them row by row and finds which of their three sides each pixel sees. With 18 per cubic meter, that is under a thousand.
 3. **Show.** `finish`, the last step of a frame, reads those 32 bits, compares them with the depth of the world, and works out light and fog, only for pixels with a particle. It empties them on the way. If something glows, the first step of bloom looks at them, too.
 

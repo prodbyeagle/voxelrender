@@ -1,6 +1,6 @@
 # Was noch stört, und Ideen
 
-*Stand 26. Dezember 2026. Hier steht, was am Spiel noch nicht zufriedenstellt, und was daraus werden könnte. Was beschlossen und geplant ist, steht in [PLAN.md](../PLAN.md). Was schon gebaut ist, steht in [history.md](history.md).*
+*Stand 28. Dezember 2026. Hier steht, was am Spiel noch nicht zufriedenstellt, und was daraus werden könnte. Was beschlossen und geplant ist, steht in [PLAN.md](../PLAN.md). Was schon gebaut ist, steht in [history.md](history.md).*
 
 ## Der Eindruck
 
@@ -18,7 +18,7 @@ Daran lässt sich jede Kleinigkeit messen: **Liegt es im Raster der Voxel?**
 |---|---|
 | Farben | Ja |
 | Wellen, Lichtlinien am Grund, Wolken, Sonne, Sterne | Ja |
-| Schatten der Sonne | Ja, seit diesem Branch |
+| Schatten der Sonne | Ja |
 | Dunkle Ecken und Licht von anderen Flächen | Ja |
 | Spiegelungen, Nebel | Nein |
 
@@ -29,18 +29,18 @@ Größe: **S** ist eine kleine Änderung an einer Stelle, **M** betrifft mehrere
 | Bereich | Was | Größe | Issue |
 |---|---|---|---|
 | Schatten | Nicht im Raster der Voxel | erledigt | |
-| Schatten | Wolken werfen keine | M | [#6](https://github.com/prodbyeagle/voxelrender/issues/6) |
+| Schatten | Wolken werfen keine | erledigt | [#6](https://github.com/prodbyeagle/voxelrender/issues/6) |
 | Renderer | Dunkle Ecken sind nicht im Raster der Voxel | erledigt | |
-| Renderer | Ferne Bäume wirken beim Wechsel der Detailstufe durchsichtig | M | [#8](https://github.com/prodbyeagle/voxelrender/issues/8) |
-| Renderer | Bild wird bei schneller Bewegung weich | L | [#5](https://github.com/prodbyeagle/voxelrender/issues/5) |
-| Renderer | Einfaches Licht: Höhlen zu hell, Lava leuchtet nicht | M | [#9](https://github.com/prodbyeagle/voxelrender/issues/9) |
-| Fenster | Bild steht, während man das Fenster zieht | M | [#10](https://github.com/prodbyeagle/voxelrender/issues/10) |
+| Renderer | Ferne Bäume wirken beim Wechsel der Detailstufe durchsichtig | erledigt | [#8](https://github.com/prodbyeagle/voxelrender/issues/8) |
+| Renderer | Bild wird bei schneller Bewegung weich. MetalFX ist entfernt, unser TAA bleibt | entschieden | [#5](https://github.com/prodbyeagle/voxelrender/issues/5) |
+| Renderer | Einfaches Licht: Lava beleuchtet nichts um sich herum. Dass Höhlen zu hell waren, ist erledigt | M | [#9](https://github.com/prodbyeagle/voxelrender/issues/9) |
+| Fenster | Bild steht, während man das Fenster zieht | erledigt | [#10](https://github.com/prodbyeagle/voxelrender/issues/10) |
 | Fenster | Mit VSync bei 240 Hz halbiert sich die Bildrate. Mit einer Grenze von 120 FPS kaum wichtig | S | [#7](https://github.com/prodbyeagle/voxelrender/issues/7) |
 | Welt | Die Weltgenerierung überzeugt noch nicht | erledigt | |
 | Bauen | Womit baut man, wenn ein Voxel 7,5 cm hat? | L | [#11](https://github.com/prodbyeagle/voxelrender/issues/11) |
 | Oberfläche | Ist noch eine Debug-Oberfläche, keine fertige | erledigt | |
 
-**Vorschlag für die Reihenfolge:** #6, dann dunkle Ecken im Raster, dann #8. Diese drei sieht man in jedem Bild. #5 und #7 zuletzt.
+Offen sind davon noch das Bauen, das eine Entscheidung braucht, Lava im einfachen Licht und VSync bei 240 Hz.
 
 ## Wie wir daran arbeiten
 

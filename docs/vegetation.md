@@ -11,7 +11,7 @@
 - **Species were mixed evenly.** Chance picked one for each tree. Real forests have groups of a kind, old and young parts, and an edge with bushes.
 - **It was expensive.** Every voxel near a tree asked the formula, with 3D noise.
 - **Every ring made up its own tree.** Coarse voxels asked the formula at one point in their middle.
-- **They end at 1.5 km,** see `world.md`, section 3. That is still so.
+- **They ended at 1.5 km.** Now there are tree tops up to 3 km, see `world.md`, section 3.
 
 Plants close to the ground are fine: 29 kinds, stored once, placed by a number made from the place, drawn as rectangles. That approach was the model for trees.
 
@@ -33,7 +33,7 @@ The measure is `ideen.md`: Minecraft with modern light, and **everything lies on
 - **Each kind is a list of numbers** in `assets/trees.cfg`: height, width, how crooked, how ragged, how far leaves hang, and colors. The running game picks changes up. `like` takes over another kind, so an autumn maple is a few lines.
 - **8 models for each kind,** from the smallest to the largest, each turned four ways and mirrored: 64 looks. They are made when they are first needed, in 1 to 5 ms each, and 25 to 35 ms for a giant.
 - **Leaves have two tones.** The light one lies on top of the balls, where the sun is. The mix of materials costs nothing, as rectangles do not care about them.
-- **Bricks of 8³ voxels** with 4 bits each. All 37 kinds with all their levels take 28 MB, if every one of them is needed.
+- **Bricks of 8³ voxels** with 4 bits each. All 54 kinds with all their levels take 37 MB, if every one of them is needed.
 - **Coarser versions are made from the finer ones** (`model.rs`). A coarse voxel is filled when enough of it was, and how much is enough is chosen for each model and level so that it **hides as much sky as the finest one**. A tree is one line of voxels thick at the trunk, however thin it is. Where voxels are wider than 1.25 m, crowns stand on the ground.
 - **Bushes and young trees are small trees** and need nothing of their own.
 - **Giant trees** are the same, only larger. They still are landmarks.
@@ -63,7 +63,7 @@ They follow the rings, so there is nothing new to blend:
 | to 189 m | 30 cm | Trunk and clumps | As clumps | Color of the ground |
 | to 756 m | 60 cm, 1.2 m | Outline | Color of the ground | – |
 | to 1.5 km | 2.4 m | One to three voxels | – | – |
-| to 3 km | 4.8 m | Color of the ground. One voxel each is step 1 of `world.md` | – | – |
+| to 3 km | 4.8 m | One voxel for each tree top | – | – |
 | beyond | from 9.6 m | Color of the ground | – | – |
 
 ## 5. Where what grows
@@ -108,9 +108,8 @@ Before on the left, now on the right:
 
 ## 7. What is left
 
-1. **Ring 6** gets tree tops of one voxel, see `world.md`.
-2. **Wind** in trees nearby (B), if still wanted. A budget is set then.
-3. **More on the ground:** stumps, dead wood, and plants that prefer shade or light.
+1. **Wind** in trees nearby (B), if still wanted. A budget is set then.
+2. **More on the ground:** stumps, dead wood, and plants that prefer shade or light.
 
 ## 8. What the owner of the world has to decide
 

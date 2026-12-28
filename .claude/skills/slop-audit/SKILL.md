@@ -22,16 +22,16 @@ Report only. Do not change code. File issues only if asked.
 | `<path>` | Every file under that path |
 | `full` | Every file in `crates`, `scripts`, `.githooks`, `.github`, and `assets/*.cfg` |
 
-Last full audit: `b1da1c8`, 2026-12-25, issue #52.
+Last full audit: `074fc2d`, 2026-12-28, issue #90. The one before is #52.
 
-A full audit is about 41,000 lines. Say that it is expensive before starting one. Go crate by crate and
+A full audit is about 56,000 lines. Say that it is expensive before starting one. Go crate by crate and
 write findings to a scratch file after each, so nothing is read twice. Only if the user asks for
 subagents: at most 3, on a cheaper model, one group of crates each.
 
 ## Steps
 
-1. Read issue #52 and the open issues it links. Do not report what is already there, or what it lists
-   as defended and kept, unless the code has changed.
+1. Read issues #90 and #52 and the open issues they link. Do not report what is already there, or what
+   they list as defended and kept, unless the code has changed.
 2. Search the web for real reports of junk that coding agents add, above all newer ones. Do not reread
    the pages under "Sources already read". Use generic queries, without project or personal details.
    A new type needs an example you saw on a page; add it to the catalog and its page to the sources.
