@@ -69,6 +69,8 @@ For two days the world was a hundred planets instead of one without an end. That
 - **Dark lands glow.** `dark` takes away light of the sky, and `glow` makes crystals and plants brighter there, so that they light up the ground around them.
 - **Grass has 16 colors** instead of 8. For that, the voxel of a plant has one bit less for its shape. With 29 of 32 shapes, there is little room left.
 
+**Forests keep their height up to 3 km (2026-12-28).** In the first ring without trees, voxels are about as high as a tree, and one on top of the ground stands for a tree top, with the clearings and edges of the forests closer by. See [`world.md`](world.md), section 3.
+
 ## 3b. Light
 
 In a forest frame at 6.4 ms on average (1440p, path tracing), light costs about 2.1 ms: shadows 1.2 ms (sun fields 0.5 ms of that), light cache 0.5 ms, indirect light 0.3 ms, smoothing 0.1 ms. Measured with the switches: "Einfach" removes the light cache and indirect light (about 0.5 ms saved at 720p) and keeps shadows. Shadows off removes the sun-field search (about 0.2 ms). Both together save about 0.8 ms at 720p.
