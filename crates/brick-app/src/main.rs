@@ -1430,6 +1430,7 @@ impl Session {
         let size = [width, height].map(|side| side as f32 / pixels_per_point);
         let cursor = events.cursor;
         self.ui.look = screens::look(&self.config);
+        self.ui.density = scale;
         self.ui.begin(events, size, pixels_per_point, seconds);
 
         let around = self.around();

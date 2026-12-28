@@ -92,6 +92,8 @@ pub struct Ui {
     pub painter: Painter,
     /// The colors of menus: [`theme::NIGHT`] or [`theme::DAY`].
     pub look: Look,
+    /// Pixels per point of the screen that the window is on.
+    pub density: f32,
     pub(crate) input: Input,
     pub(crate) last: Input,
     /// Of the window, in points.
@@ -152,6 +154,7 @@ impl Ui {
         Ok(Self {
             painter: Painter::new(device, pictures)?,
             look: theme::NIGHT,
+            density: 1.0,
             input: Input::default(),
             last: Input::default(),
             size: [0.0; 2],
