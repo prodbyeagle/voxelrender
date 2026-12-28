@@ -214,7 +214,7 @@ impl Explored {
                 .try_into()
                 .map_err(|_| "a run is too long")?;
             // Far more than anyone can walk, and squares can still be counted.
-            if at.iter().any(|c| c.abs() > 1 << 20) {
+            if at.iter().any(|c| c.unsigned_abs() > 1 << 20) {
                 return Err("a place is too far away".into());
             }
             explored.chunks.insert((0, at), chunk.into());
@@ -294,6 +294,20 @@ mod tests {
             assert!(Explored::from_bytes(broken).is_err());
         }
         assert!(Explored::from_bytes(MAGIC).is_ok());
+    }
+
+    #[test]
+    fn places_too_far_away_are_refused() {
+        // A chunk that is known everywhere: 16 runs of 256 squares.
+        let file = |x: i32| {
+            let place = [x.to_le_bytes(), 0i32.to_le_bytes()].concat();
+            [MAGIC, &place, &[255; 32]].concat()
+        };
+        assert!(Explored::from_bytes(&file(1 << 20)).is_ok());
+        for x in [i32::MIN, i32::MAX, -(1 << 20) - 1] {
+            let error = Explored::from_bytes(&file(x)).err();
+            assert_eq!(error.as_deref(), Some("a place is too far away"), "{x}");
+        }
     }
 
     #[test]
