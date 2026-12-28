@@ -564,6 +564,7 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, place: &str) -> Result<
         "image" => settings(1),
         "sound" => settings(2),
         "controls" => settings(3),
+        "keys" => settings(4),
         "loading" => {
             screens::show_loading(ui, Some(0.6), 1.0);
             return Ok(());

@@ -26,7 +26,7 @@ With any option, it starts from the defaults and saves nothing, unless --saves s
   --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
                            info, ablauf
   --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
-                           controls, hearing, components (all parts of the interface), guide
+                           controls, keys, hearing, components (all parts of the interface), guide
                            (the way to the target of the last world, see --saves), worlds, delete.
                            For the editor, there is --editor
   --map WIDTH              with --screenshot, only draw the map around the camera, with this many

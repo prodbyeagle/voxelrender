@@ -1,10 +1,10 @@
 //! The screens around the game: main menu, pause, the player's settings, and loading.
 
 use crate::menu::{VOLUMES, control, find};
-use brick_core::Config;
+use brick_core::{Config, config::Setting};
 use brick_ui::theme::PX;
 use brick_ui::{
-    Anchor, Badge, Bricks, Button, Card, Choice as Options, Fill, Group, Heading, Item, Key,
+    Anchor, Badge, Bricks, Button, Card, Choice as Options, Fill, Group, Heading, Item, Key, Line,
     Pattern, Rect, Scroll, Size, Space, Text, Ui, View, faded, theme,
 };
 
@@ -48,7 +48,9 @@ pub enum Choice {
     Quit,
 }
 
-const PAGES: [&str; 4] = ["Grafik", "Bild", "Ton", "Steuerung"];
+const PAGES: [&str; 5] = ["Leistung", "Aussehen", "Ton", "Steuerung", "Tasten"];
+const PERFORMANCE: usize = 0;
+const KEYS_PAGE: usize = 4;
 
 /// The settings of each page by key, in groups.
 const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
@@ -67,10 +69,11 @@ const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
         ("Bildrate", &["max_fps", "vsync"]),
     ],
     &[
+        ("Menü und Karte", &["ui_scale", "ui_dark", "map_mode"]),
         ("Farben", &["exposure", "saturation", "warmth", "mood"]),
-        ("Luft", &["haze", "fog", "clouds"]),
+        ("Wetter und Luft", &["haze", "fog", "clouds"]),
         (
-            "Kamera",
+            "Kamera-Effekte",
             &[
                 "sharpness",
                 "motion_blur",
@@ -82,28 +85,91 @@ const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
         ),
     ],
     &[("Lautstärke", VOLUMES)],
-    &[
-        (
-            "Blick",
-            &["mouse_speed", "mouse_inverted", "camera_lag", "fov"],
-        ),
-        ("Anzeige", &["ui_dark", "ui_scale", "map_mode"]),
-    ],
+    &[(
+        "Maus und Blick",
+        &["mouse_speed", "mouse_inverted", "camera_lag", "fov"],
+    )],
+    &[],
 ];
-const KEYS: [(&str, &str); 12] = [
-    ("W A S D", "Laufen"),
-    ("Leertaste", "Springen"),
-    ("Umschalt", "Sprinten"),
-    ("C", "Schleichen"),
-    ("R halten", "Zoomen"),
-    ("G", "Fliegen an und aus"),
-    ("M", "Karte"),
-    ("N", "Wegpunkt, wo du stehst"),
-    ("F", "Vollbild"),
-    ("H", "Anzeige der Bildrate"),
-    ("P", "Bild speichern"),
-    ("Tab", "Debug-Menü"),
+const KEYS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "Bewegen",
+        &[
+            ("W A S D", "Laufen"),
+            ("Leertaste", "Springen"),
+            ("Umschalt", "Sprinten"),
+            ("C", "Schleichen"),
+            ("G", "Fliegen an und aus"),
+        ],
+    ),
+    (
+        "Welt",
+        &[
+            ("R halten", "Zoomen"),
+            ("M", "Karte"),
+            ("N", "Wegpunkt, wo du stehst"),
+        ],
+    ),
+    (
+        "Spiel",
+        &[
+            ("Esc", "Pause und zurück"),
+            ("F", "Vollbild"),
+            ("H", "Anzeige der Bildrate"),
+            ("P", "Bild speichern"),
+            ("Tab", "Debug-Menü"),
+        ],
+    ),
 ];
+
+/// What a setting of these pages does, in words for someone who is new. Two lines at most.
+fn help(key: &str) -> &'static str {
+    match key {
+        "render_scale" => "Wie fein das Bild berechnet wird. Weniger läuft schneller.",
+        "antialiasing" => "Glättet Treppen an Kanten. TAA sieht am ruhigsten aus.",
+        "lighting" => "Path Tracing ist am schönsten, Einfach am schnellsten.",
+        "shadows" => "Ob Dinge Schatten werfen.",
+        "bloom" => "Wie stark helle Stellen überstrahlen.",
+        "view" => "Wie weit du sehen kannst. Weniger läuft schneller.",
+        "lod" => "Wie weit feine Blöcke reichen. Weniger läuft schneller.",
+        "max_fps" => "Höchste Zahl an Bildern pro Sekunde. Weniger spart Strom.",
+        "vsync" => "Passt die Bildrate an den Bildschirm an, damit nichts zerreißt.",
+        "ui_scale" => "Wie groß Menüs und Schrift sind.",
+        "ui_dark" => "Dunkle oder helle Menüs.",
+        "map_mode" => "Survival zeigt nur, wo du schon warst. Creative zeigt alles.",
+        "exposure" => "Wie hell oder dunkel das Bild ist.",
+        "saturation" => "Wie kräftig die Farben sind.",
+        "warmth" => "Links wird das Bild bläulich, rechts gelblich.",
+        "mood" => "Wie stark jede Landschaft Licht und Bild färbt.",
+        "haze" => "Wie schnell die Ferne im Dunst verschwindet.",
+        "fog" => "Nebel am Boden, vor allem nachts.",
+        "clouds" => "Wie viel vom Himmel Wolken bedecken.",
+        "sharpness" => "Zeichnet Kanten nach.",
+        "motion_blur" => "Verwischt das Bild, wenn du dich schnell umsiehst.",
+        "vignette" => "Dunkelt die Ecken des Bildes ab.",
+        "fringes" => "Farbige Ränder zu den Ecken hin, wie bei einer billigen Linse.",
+        "grain" => "Körniges Bild wie im Film.",
+        "grain_still" => "Ob sich das Filmkorn bewegt oder stillsteht.",
+        "volume" => "Lautstärke von allem zusammen.",
+        "volume_world" => "Wind, Tiere und alles um dich herum.",
+        "volume_water" => "Flüsse, Seen und Meer.",
+        "volume_body" => "Deine Schritte, Sprünge und das Schwimmen.",
+        "volume_menu" => "Klicks in den Menüs.",
+        "sound_in_background" => "Ob das Spiel weiter klingt, während du etwas anderes tust.",
+        "mouse_speed" => "Wie schnell sich der Blick mit der Maus dreht.",
+        "mouse_inverted" => "Maus nach vorn schaut nach unten, wie im Flugzeug.",
+        "camera_lag" => "Lässt den Blick der Maus weich folgen. 0 reagiert sofort.",
+        "fov" => "Wie viel du auf einmal siehst. Höher zeigt mehr an den Rändern.",
+        _ => "",
+    }
+}
+
+/// What the line below the settings says.
+#[derive(Default)]
+struct Told {
+    text: &'static str,
+    usual: String,
+}
 
 /// Settings that make up a level of quality.
 const QUALITY: [(&str, &[(&str, f32)]); 4] = [
@@ -343,37 +409,59 @@ fn show_worlds(
 }
 
 fn settings(ui: &mut Ui, page: &mut usize, config: &mut Config) -> Option<Choice> {
+    /// Two lines of what a setting does, and one with its usual value.
+    const TOLD: f32 = 30.0 * PX;
+    /// Windows lower than this, in points, have no room for that next to the settings.
+    const LOW: f32 = 300.0 * PX;
     let [width, height] = ui.size();
     let room = 2.0 * theme::MARGIN;
     let defaults = Config::default();
     let mut choice = None;
     let shown = *page;
     Card::new("Einstellungen")
-        .hint("Rechtsklick: Standardwert")
         .tabs(&PAGES, page)
         .width(SETTINGS.0.min(width - room))
         .height(SETTINGS.1.min(height - room))
         .anchor(Anchor::Left, theme::MARGIN)
         .show(ui, |ui| {
+            let mut told = Told::default();
             Scroll::new().name(PAGES[shown]).show(ui, |ui| {
-                if shown == 0 {
-                    Heading::new("Voreinstellung").show(ui);
+                if shown == PERFORMANCE {
+                    Heading::new("Qualität").show(ui);
+                    ui.take_pointed();
                     choose_quality(ui, config);
+                    if ui.take_pointed() {
+                        told.text = "Stellt alles zur Bildqualität auf einmal ein. \
+                                     Ruckelt es, nimm eine Stufe tiefer.";
+                    }
                 }
                 for (title, keys) in GROUPS[shown] {
                     Group::new(title).show(ui, |ui| {
                         for setting in keys.iter().filter_map(|key| find(key)) {
+                            ui.take_pointed();
                             control(ui, setting, config, setting.get(&defaults));
+                            if ui.take_pointed() {
+                                told.text = help(setting.key);
+                                let usual = setting.display(&defaults);
+                                told.usual = format!("Standard: {usual}  -  Rechtsklick setzt ihn");
+                            }
                         }
                     });
                 }
-                if shown == PAGES.len() - 1 {
+                if shown == KEYS_PAGE {
                     show_keys(ui);
                 }
             });
-            View::grid(2).show(ui, |ui| {
+            if shown != KEYS_PAGE && height >= LOW {
+                show_told(ui, &told, TOLD);
+            }
+            let is_usual = settings_on(shown).all(|s| s.get(config) == s.get(&defaults));
+            View::grid(3).show(ui, |ui| {
                 if Button::new("Vollbild").show(ui) {
                     choice = Some(Choice::ToggleFullScreen);
+                }
+                if Button::new("Zurücksetzen").disabled(is_usual).show(ui) {
+                    reset_page(config, shown);
                 }
                 if Button::new("Fertig").primary().show(ui) {
                     choice = Some(Choice::CloseSettings);
@@ -383,16 +471,50 @@ fn settings(ui: &mut Ui, page: &mut usize, config: &mut Config) -> Option<Choice
     choice
 }
 
-fn show_keys(ui: &mut Ui) {
-    Group::new("Tasten").show(ui, |ui| {
-        for (key, action) in KEYS {
-            View::row().height(theme::ROW).show(ui, |ui| {
-                Text::new(action).show(ui);
-                Space::fill(ui);
-                Key::new(key).show(ui);
-            });
+fn settings_on(page: usize) -> impl Iterator<Item = &'static Setting> {
+    let keys = GROUPS[page].iter().flat_map(|(_, keys)| *keys);
+    keys.filter_map(|key| find(key))
+}
+
+/// Brings back the usual values of one page, and leaves the others alone.
+fn reset_page(config: &mut Config, page: usize) {
+    let defaults = Config::default();
+    for setting in settings_on(page) {
+        setting.set(config, setting.get(&defaults));
+    }
+}
+
+/// Always as high, so that nothing moves when the mouse does.
+fn show_told(ui: &mut Ui, told: &Told, height: f32) {
+    Line::show(ui);
+    View::column().height(height).gap(2.0 * PX).show(ui, |ui| {
+        if told.text.is_empty() {
+            Text::new("Zeig auf eine Einstellung, um zu lesen, was sie macht.")
+                .dim()
+                .wrap()
+                .show(ui);
+            return;
         }
+        Text::new(told.text).wrap().show(ui);
+        Text::new(told.usual.as_str())
+            .size(Size::Small)
+            .dim()
+            .show(ui);
     });
+}
+
+fn show_keys(ui: &mut Ui) {
+    for (title, keys) in KEYS {
+        Group::new(title).show(ui, |ui| {
+            for (key, action) in keys {
+                View::row().height(theme::ROW).show(ui, |ui| {
+                    Text::new(*action).show(ui);
+                    Space::fill(ui);
+                    Key::new(key).show(ui);
+                });
+            }
+        });
+    }
 }
 
 /// Which level of quality the settings are at. There is one more for all that are none of these.
@@ -469,6 +591,27 @@ mod tests {
         for key in shown.chain(changed.map(|(key, _)| key)) {
             assert!(find(key).is_some(), "{key}");
         }
+    }
+
+    #[test]
+    fn every_setting_of_the_pages_is_explained() {
+        for page in 0..PAGES.len() {
+            for setting in settings_on(page) {
+                assert!(!help(setting.key).is_empty(), "{}", setting.key);
+            }
+        }
+    }
+
+    #[test]
+    fn resetting_a_page_leaves_the_others() {
+        let mut config = Config {
+            fov: 90.0,
+            volume: 0.1,
+            ..Config::default()
+        };
+        reset_page(&mut config, 3);
+        assert_eq!(config.fov, Config::default().fov);
+        assert_eq!(config.volume, 0.1);
     }
 
     #[test]
