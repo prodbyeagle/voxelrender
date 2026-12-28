@@ -4,13 +4,13 @@
 use crate::effects;
 use crate::icons;
 use crate::presets::{self, Preset};
-use brick_core::{error, info};
+use brick_core::{error, files, info};
 use brick_gen::{Biome, DEFAULT_BIOMES, parse_biomes};
 use brick_particles::Effect;
 use brick_trees::{DEFAULT_TREES, Kind, parse_trees};
 use brick_world::{DEFAULT_MATERIALS, Material, parse_materials};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -44,6 +44,8 @@ struct File {
     /// Used where the file does not exist, as on another computer.
     included: &'static str,
     seen: Option<SystemTime>,
+    /// The state of the file in which reading it failed, so that this is said only once.
+    failed: Option<Result<SystemTime, ErrorKind>>,
 }
 
 impl File {
@@ -53,19 +55,31 @@ impl File {
             path: assets.join(name),
             included,
             seen: None,
+            failed: None,
         }
     }
 
     /// Reads the file if it changed.
     fn poll<T>(&mut self, parse: impl Fn(&str) -> Result<T, String>) -> Option<T> {
-        let modified = fs::metadata(&self.path).and_then(|m| m.modified()).ok()?;
-        if self.seen == Some(modified) {
+        let modified = fs::metadata(&self.path).and_then(|m| m.modified());
+        let state = modified.as_ref().copied().map_err(io::Error::kind);
+        if state.is_ok() && self.seen == state.ok() {
             return None;
         }
-        // Editors may replace a file in two steps. Try again at the next poll.
-        let text = fs::read_to_string(&self.path).ok()?;
-        self.seen = Some(modified);
         let name = self.path.file_name().unwrap_or_default().to_string_lossy();
+        // Editors may replace a file in two steps. Try again at the next poll.
+        let text = match modified.and_then(|_| fs::read_to_string(&self.path)) {
+            Ok(text) => text,
+            Err(e) => {
+                if e.kind() != ErrorKind::NotFound && self.failed != Some(state) {
+                    error!("{name} was not read: {e}");
+                    self.failed = Some(state);
+                }
+                return None;
+            }
+        };
+        self.seen = state.ok();
+        self.failed = None;
         match parse(&text) {
             Ok(value) => Some(value),
             Err(e) => {
@@ -121,14 +135,9 @@ fn effect_path(name: &str) -> String {
 }
 
 fn write_effect(path: &Path, effect: &Effect) -> Result<(), String> {
-    let old = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(e) if e.kind() == ErrorKind::NotFound => String::new(),
-        // Whatever is in there must not be lost.
-        Err(e) => return Err(e.to_string()),
-    };
-    let text = format!("{}{}", head(&old), effect.write());
-    fs::write(path, text).map_err(|e| e.to_string())
+    // If it cannot be read, whatever is in there must not be lost.
+    let old = files::read_text(path)?.unwrap_or_default();
+    files::write(path, format!("{}{}", head(&old), effect.write()))
 }
 
 /// The comments at the start of a file, before anything else.
@@ -276,6 +285,28 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "[a]\ncolor = snow\n");
         fs::remove_file(&path).unwrap();
         assert!(write_effect(&path.join("nowhere"), &effect).is_err());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_reported_and_tried_again() {
+        let path = std::env::temp_dir().join(format!("brick-latin-{}.cfg", std::process::id()));
+        let mut file = File::new("any.cfg", "");
+        file.path = path.clone();
+        let read = |text: &str| Ok(text.to_string());
+        // A missing one is no mistake.
+        assert_eq!((file.poll(read), file.failed), (None, None));
+        fs::write(&path, b"# f\xFCr\n").unwrap();
+        assert_eq!(file.poll(read), None);
+        let failed = file.failed;
+        assert!(failed.is_some_and(|state| state.is_ok()));
+        assert_eq!(
+            (file.poll(read), file.failed, file.seen),
+            (None, failed, None)
+        );
+        fs::write(&path, "# für\n").unwrap();
+        assert_eq!(file.poll(read), Some("# für\n".into()));
+        assert_eq!((file.poll(read), file.failed), (None, None));
+        fs::remove_file(&path).unwrap();
     }
 
     #[test]

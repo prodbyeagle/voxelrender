@@ -8,7 +8,7 @@ use crate::window::POINTS_PER_LINE;
 use brick_core::math::vec3;
 use brick_core::mood::{from_screen, to_screen};
 use brick_core::trace::{self, Lane};
-use brick_core::{Config, config::Setting, config::Unit};
+use brick_core::{Config, config::Setting, config::Unit, error};
 use brick_particles::{Color, Curve, Effect, Layer, NUMBERS, Numbers};
 use brick_render::{Camera, Renderer, SourceId};
 use brick_ui::theme::PX;
@@ -73,13 +73,6 @@ enum For {
     Air,
     Source,
     Both,
-}
-
-/// What [`Editor::show`] asks for.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Request {
-    /// Write the chosen effect into its file.
-    Save,
 }
 
 /// An effect that may be different from its file.
@@ -280,7 +273,7 @@ impl Editor {
         self.typing.take().is_some()
     }
 
-    /// For after [`Request::Save`].
+    /// For after the effect was written into its file, or was not.
     pub fn saved(&mut self, result: Result<(), String>) {
         let draft = &mut self.drafts[self.chosen];
         self.note = match result {
@@ -288,7 +281,11 @@ impl Editor {
                 draft.saved = Some(draft.effect.clone());
                 "Gespeichert".into()
             }
-            Err(e) => format!("Nicht gespeichert: {e}"),
+            // The panel has no room for the path and the reason.
+            Err(e) => {
+                error!("the effect was not saved: {e}");
+                "Nicht gespeichert".into()
+            }
         };
     }
 
@@ -473,14 +470,15 @@ impl Editor {
         effects
     }
 
-    /// Shows both panels. Everything that is changed shows at once.
+    /// Shows both panels. Everything that is changed shows at once. Returns whether to write the
+    /// chosen effect into its file.
     pub fn show(
         &mut self,
         ui: &mut Ui,
         config: &mut Config,
         world: &[Material],
         renderer: &Renderer,
-    ) -> Option<Request> {
+    ) -> bool {
         self.keep_in_range();
         let [width, height] = ui.size();
         let high = height - 2.0 * MARGIN;
@@ -494,11 +492,11 @@ impl Editor {
         self.show_list(ui, config, world, renderer);
         // The panel on the right is about what was chosen until now.
         if which != self.chosen {
-            return None;
+            return false;
         }
-        let request = self.show_layer(ui, world);
+        let saves = self.show_layer(ui, world);
         self.note_change(old, ui.is_pressed());
-        request
+        saves
     }
 
     /// Remembers what an effect was before a change. A drag with the mouse is one change.
@@ -703,9 +701,9 @@ impl Editor {
         self.hidden[self.layer] = !is_visible;
     }
 
-    /// Everything about the chosen layer.
-    fn show_layer(&mut self, ui: &mut Ui, world: &[Material]) -> Option<Request> {
-        let mut request = None;
+    /// Everything about the chosen layer. Returns whether to save the effect.
+    fn show_layer(&mut self, ui: &mut Ui, world: &[Material]) -> bool {
+        let mut saves = false;
         let area = self.panels[1];
         let title = self.effect().name.clone();
         let draft = &self.drafts[self.chosen];
@@ -721,7 +719,7 @@ impl Editor {
             View::grid(2).show(ui, |ui| {
                 if Button::new("Speichern").primary().show(ui) {
                     self.step_back();
-                    request = Some(Request::Save);
+                    saves = true;
                 }
                 if Button::new("Würfeln").show(ui) {
                     self.roll_dice();
@@ -742,7 +740,7 @@ impl Editor {
                 }
             });
         });
-        request
+        saves
     }
 
     fn change_layer(&mut self, ui: &mut Ui, world: &[Material]) {
@@ -1121,7 +1119,6 @@ mod tests {
         renderer: Renderer,
         world: Vec<Material>,
         config: Config,
-        request: Option<Request>,
     }
 
     impl Desk {
@@ -1136,7 +1133,6 @@ mod tests {
                 renderer,
                 world: parse_materials(DEFAULT_MATERIALS).unwrap(),
                 config: Config::default(),
-                request: None,
             }
         }
 
@@ -1147,10 +1143,8 @@ mod tests {
                 ..brick_ui::Input::default()
             };
             self.ui.begin(input, SIZE, 1.0, 0.02);
-            let request =
-                self.editor
-                    .show(&mut self.ui, &mut self.config, &self.world, &self.renderer);
-            self.request = request.or(self.request);
+            self.editor
+                .show(&mut self.ui, &mut self.config, &self.world, &self.renderer);
             let view = (&self.config, Scale::default());
             self.editor.play(&mut self.renderer, view, 0.02);
         }

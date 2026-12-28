@@ -14,7 +14,7 @@ With any option, it starts from the defaults and saves nothing, unless --saves s
   --editor                 the same, with the editor for particles open. --effect chooses one
   --film FOLDER            with --screenshot, also save every frame there, as 0000.png and so on
   --screenshot FILE        render --frames frames (default 64) without a window, save a PNG
-  --size WxH               screenshot size (default 1280x720)
+  --size WxH               with --screenshot, its size (default 1280x720)
   --camera X,Y,Z,YAW,PITCH starting view, in voxels and degrees
   --biome NAME             start in a biome, by the start of its name
   --above N                start this many voxels higher
@@ -22,10 +22,10 @@ With any option, it starts from the defaults and saves nothing, unless --saves s
   --walk SPEED             walk over the ground and look around by itself, in meters per second
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting
-  --menu                   draw the debug menu into the screenshot
+  --menu                   with --screenshot, draw the debug menu into it
   --menu-page NAME         the same, open at a page: welt, land, biome, himmel, bild, spieler, ton,
                            info, ablauf
-  --screen NAME            draw a screen into it: title, pause, loading, graphics, image, sound,
+  --screen NAME            with --screenshot, draw a screen into it: title, pause, loading, graphics, image, sound,
                            controls, keys, hearing, components (all parts of the interface), guide
                            (the way to the target of the last world, see --saves), worlds, delete.
                            For the editor, there is --editor
@@ -35,6 +35,18 @@ With any option, it starts from the defaults and saves nothing, unless --saves s
   --profile                with --screenshot, measure each step of a frame
   --gpu-steps              measure each step of a frame on the GPU while playing, as the
                            timeline can, and with --frames print the mean of each";
+
+/// Options that are only about a picture. The game would ignore them in a window.
+const FOR_PICTURES: &[&str] = &[
+    "--film",
+    "--size",
+    "--menu",
+    "--menu-page",
+    "--screen",
+    "--map",
+    "--holes",
+    "--profile",
+];
 
 #[derive(Debug)]
 pub struct Args {
@@ -101,8 +113,10 @@ impl Args {
             reference: false,
             settings: Vec::new(),
         };
+        let mut for_picture = None;
         while let Some(arg) = args.next() {
             parsed.has_options = true;
+            for_picture = for_picture.or(FOR_PICTURES.iter().find(|option| **option == arg));
             let mut value = || args.next().ok_or(format!("{arg} needs a value"));
             match arg.as_str() {
                 "--fullscreen" => parsed.fullscreen = true,
@@ -158,7 +172,12 @@ impl Args {
                 _ => return Err(format!("unknown argument `{arg}`")),
             }
         }
-        Ok(parsed)
+        match for_picture {
+            Some(option) if parsed.screenshot.is_none() => {
+                Err(format!("{option} needs --screenshot"))
+            }
+            _ => Ok(parsed),
+        }
     }
 }
 
@@ -193,6 +212,22 @@ mod tests {
         let args = parse("--screenshot a.png --size 64x32 --camera 1,2,3,90,0").unwrap();
         assert_eq!(args.size, (64, 32));
         assert_eq!(args.camera.unwrap().position, [1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn options_for_pictures_need_one() {
+        for option in FOR_PICTURES {
+            let value = match *option {
+                "--size" => "64x32",
+                "--menu-page" => "welt",
+                "--map" => "700",
+                "--film" | "--screen" => "title",
+                _ => "",
+            };
+            let error = parse(&format!("--frames 9 {option} {value}")).unwrap_err();
+            assert_eq!(error, format!("{option} needs --screenshot"));
+            assert!(parse(&format!("{option} {value} --screenshot a.png")).is_ok());
+        }
     }
 
     #[test]

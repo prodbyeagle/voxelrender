@@ -357,7 +357,7 @@ pub fn suggest_unknown(at: [f64; 2], others: &[Waypoint]) -> Waypoint {
 
 fn named(kind: usize, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
     let names = NAMES.iter().find(|(known, _)| *known == kind);
-    let names = names.map_or(&NAMES[0].1, |(_, names)| names);
+    let (_, names) = names.expect("every kind that is suggested has names");
     // The same place always gets the same name first.
     let start = at.map(|c| (c / 4.0) as i64);
     let start = (start[0] * 7 + start[1] * 13).rem_euclid(names.len() as i64) as usize;
@@ -367,11 +367,9 @@ fn named(kind: usize, at: [f64; 2], others: &[Waypoint]) -> Waypoint {
         .find(|name| is_free(name));
     let name = free.map_or_else(
         || {
-            let numbered = (2..).map(|i| format!("{} {i}", names[start]));
-            numbered
-                .into_iter()
-                .find(|name| is_free(name))
-                .unwrap_or_default()
+            let mut numbered = (2..).map(|i| format!("{} {i}", names[start]));
+            let free = numbered.find(|name| is_free(name));
+            free.expect("numbers never end")
         },
         String::from,
     );

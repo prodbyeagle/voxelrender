@@ -27,28 +27,33 @@ impl Effect {
             let explain = |e: String| format!("line {line}: {e}");
             match entry.map_err(explain)? {
                 Entry::Name(name) => layers.push(Layer::new(name)),
-                Entry::Value("then", next) => wishes.push((line, layers.len(), next)),
                 Entry::Value(key, value) => {
+                    let place = layers.len();
                     let layer = layers.last_mut();
                     let layer = layer
                         .ok_or_else(|| explain("expected a name like [flakes] first".into()))?;
-                    layer.set(key, value).map_err(explain)?;
+                    if key == "then" {
+                        wishes.push((line, place - 1, value));
+                    } else {
+                        layer.set(key, value).map_err(explain)?;
+                    }
                 }
             }
         }
-        for (line, place, next) in wishes {
+        for (line, layer, next) in wishes {
             let explain = |e: &str| format!("line {line}: {e}");
-            let after = layers.iter().skip(place);
-            let found = after.clone().position(|layer| layer.name == next);
+            let mut after = layers.iter().skip(layer + 1);
+            let found = after.position(|layer| layer.name == next);
             let found = found
                 .ok_or_else(|| explain(&format!("there is no layer `{next}` further down")))?;
-            let Some(layer) = place.checked_sub(1).filter(|i| !layers[*i].is_air()) else {
+            let found = layer + 1 + found;
+            if layers[layer].is_air() {
                 return Err(explain("`then` needs a source, see `from`"));
-            };
-            if layers[place + found].is_air() {
+            }
+            if layers[found].is_air() {
                 return Err(explain(&format!("`{next}` needs a source, see `from`")));
             }
-            layers[layer].then = Some(place + found);
+            layers[layer].then = Some(found);
         }
         if layers.is_empty() {
             return Err("there are no layers".into());
@@ -210,6 +215,10 @@ mod tests {
     fn mistakes_are_explained() {
         for (text, message) in [
             ("fall = 2", "line 1: expected a name like [flakes] first"),
+            (
+                "then = b\n[b]\nfrom = ball",
+                "line 1: expected a name like [flakes] first",
+            ),
             ("[a]\nfal = 2", "line 2: unknown key `fal`"),
             (
                 "[a]\nfall = 1 99",

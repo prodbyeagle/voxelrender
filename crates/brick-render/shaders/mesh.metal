@@ -338,7 +338,8 @@ constant float NEAR = 0.05; // Closer things are not drawn, in voxels.
 // How near something counts that is not further than `NEAR`, in the buffer of depths. Where one level
 // takes over from the next, both draw the same cells, and much of what they draw lies in the same
 // plane, like water. So each level counts as a little further away than the finer one: by about a
-// voxel where they meet. The finer one is then in front, instead of now one and now the other.
+// voxel where they meet. The finer one is then in front, instead of now one and now the other. 630 is
+// `LOD_DISTANCE` in `src/lib.rs`.
 static float level_depth(constant Frame &frame, uint level) {
     return NEAR * (1.0 - float(level) * 2.0 / min(frame.lod_distance, 630.0));
 }

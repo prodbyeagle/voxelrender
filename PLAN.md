@@ -13,7 +13,7 @@ It becomes a survival game in an open world without an end, decided on 2026-12-2
 1. **Performance comes first.** Every change is measured before it is committed. See below.
 2. **Zero crates**, dev-dependencies included. Only `std` and the system frameworks of macOS.
 3. **Code that is not about the game stays out of the game.** It goes into its own crate, like `brick-ui`.
-4. **Every crate has its own version** `YY.M.N`: the year without the century, the month, and a running number, for example `26.12.13`. It only helps with debugging. Raising it is optional, and nothing checks it.
+4. **Every crate has its own version** `YY.M.N`: the year without the century, the month, and a running number, for example `26.12.13`. It helps with debugging, and `world.cfg` keeps the one of `brick-app`, see [Saving worlds](#saving-worlds). Raising it is optional, and nothing checks it.
 5. Each step ends in something to see or to measure, with `scripts/check.sh` passing.
 6. **One branch, one thing.** A second feature does not start while the first is unfinished. Ideas that are not this step go into [`docs/ideen.md`](docs/ideen.md).
 
@@ -136,7 +136,7 @@ Not planned: Windows, Linux, Intel Macs, multiplayer.
 
 ## Bugs
 
-What else is not good enough yet, and ideas that are not planned, are in [`docs/ideen.md`](docs/ideen.md) (in German). Smaller bugs found by reading the code are collected in [#42](https://github.com/prodbyeagle/voxelrender/issues/42) (app, input, map, menus), [#43](https://github.com/prodbyeagle/voxelrender/issues/43) (world generation, trees, plants) and [#45](https://github.com/prodbyeagle/voxelrender/issues/45) (map, audio).
+What else is not good enough yet, and ideas that are not planned, are in [`docs/ideen.md`](docs/ideen.md) (in German). Smaller bugs are in the [issues](https://github.com/prodbyeagle/voxelrender/issues).
 
 - **In the effect editor, sunlight can stay where it was** when the time is set in small steps and `time_speed` is above 0. The renderer goes by the setting, not by whether time passes, so it takes each step for the passing day.
 - **The innermost ring is rebuilt often:** 76 times in a 10-second flight, with a mean of 40 ms and a worst case of 420 ms per ring (CPU, background threads). Rings are stored whole, so that a part they share with the finer ring is built twice.

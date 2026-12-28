@@ -829,8 +829,8 @@ impl Land {
     }
 
     /// Asks for the squares of a grid around a place. `add` gets how far away the thing in a square is,
-    /// in meters, and four numbers from 0 to 1 that make it different from others.
-    fn things(&self, salt: u32, cell: f64, [x, z]: [f64; 2], mut add: impl FnMut(f32, [f32; 4])) {
+    /// in meters, and three numbers from 0 to 1 that make it different from others.
+    fn things(&self, salt: u32, cell: f64, [x, z]: [f64; 2], mut add: impl FnMut(f32, [f32; 3])) {
         let [cell_x, cell_z] = [x, z].map(|c| (c / cell).floor() as i32);
         for i in 0..9 {
             let [column, row] = [cell_x + i % 3 - 1, cell_z + i / 3 - 1];
@@ -839,7 +839,7 @@ impl Land {
             let part = |h: u32, shift: u32| (h >> shift & 0xFF) as f32 / 255.0;
             let middle = |c: i32, at: f32| (f64::from(c) + 0.2 + 0.6 * f64::from(at)) * cell;
             let away = (x - middle(column, part(place, 0))).hypot(z - middle(row, part(place, 8)));
-            add(away as f32, [0, 8, 16, 24].map(|shift| part(h, shift)));
+            add(away as f32, [0, 8, 16].map(|shift| part(h, shift)));
         }
     }
 
@@ -853,7 +853,7 @@ impl Land {
         let top = self.hills.sum(x * 2.0, z * 2.0, detail)[0];
         let mut height = 0.0f32;
         for (salt, cell) in (0x70E2..).zip(size::TOWERS) {
-            self.things(salt, cell, [x, z], |away, [is_there, wide, high, _]| {
+            self.things(salt, cell, [x, z], |away, [is_there, wide, high]| {
                 if is_there > 0.40 + group * 0.9 {
                     return;
                 }
@@ -882,7 +882,7 @@ impl Land {
             if cell * 0.4 < detail {
                 break;
             }
-            self.things(salt, cell, [x, z], |away, [is_there, wide, high, _]| {
+            self.things(salt, cell, [x, z], |away, [is_there, wide, high]| {
                 let radius = cell as f32 * (0.28 + 0.26 * wide);
                 let share = away / radius + uneven;
                 if is_there < 0.75 && share < 1.0 {
@@ -897,7 +897,7 @@ impl Land {
     /// The height of the column that a place belongs to: the one whose middle is the closest.
     fn columns(&self, x: f64, z: f64) -> f32 {
         let (mut closest, mut height) = (f32::INFINITY, 0.0);
-        self.things(0xBA5A, size::COLUMN, [x, z], |away, [_, _, high, _]| {
+        self.things(0xBA5A, size::COLUMN, [x, z], |away, [_, _, high]| {
             if away < closest {
                 (closest, height) = (away, high);
             }

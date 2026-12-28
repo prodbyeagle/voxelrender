@@ -48,8 +48,9 @@ pub struct Cell {
     pub biome: usize,
     pub trees: f32,
     pub is_water: bool,
-    /// At the edge of water that is not the sea, or of the sea.
+    /// On land at the edge of a river or a lake.
     pub shore: bool,
+    /// On land at the edge of the sea.
     pub coast: bool,
 }
 

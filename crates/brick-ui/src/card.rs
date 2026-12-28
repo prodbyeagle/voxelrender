@@ -5,7 +5,7 @@ use crate::layout::{Anchor, At, High, Shape};
 use crate::painter::{Align, Picture, Rect};
 use crate::text::Size;
 use crate::theme::{self, PADDING, PX};
-use crate::ui::{Feedback, Ui};
+use crate::ui::Ui;
 use std::borrow::Cow;
 
 /// A window with a title. What is in it goes from top to bottom.
@@ -179,9 +179,7 @@ fn show_tabs(ui: &mut Ui, area: Rect, pages: &[&str], chosen: &mut usize) {
     }
     let step = response.change.signum() as isize;
     *chosen = chosen.saturating_add_signed(step).min(pages.len() - 1);
-    if *chosen != before {
-        ui.answer(Feedback::Pressed);
-    }
+    ui.pressed(*chosen != before);
     let surface = ui.surface();
     for (i, (name, tab)) in pages.iter().zip(&tabs).enumerate() {
         let is_lit = response.is_hovered && is_over(tab);

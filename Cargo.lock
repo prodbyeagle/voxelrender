@@ -12,7 +12,6 @@ dependencies = [
  "brick-gpu",
  "brick-map",
  "brick-particles",
- "brick-plants",
  "brick-render",
  "brick-sys",
  "brick-trees",

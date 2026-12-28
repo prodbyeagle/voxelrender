@@ -1,7 +1,6 @@
 //! Models of plants as rectangles, for the GPU's rasterizer.
 
-use crate::canvas::WIDTH;
-use crate::{Library, MIPS, shrink};
+use crate::{Library, MIPS, mips};
 
 /// Sides of voxels: towards positive x, negative x, positive y and so on.
 const SIDES: usize = 6;
@@ -14,13 +13,7 @@ impl Library {
     pub fn mesh_data(&self) -> Vec<u32> {
         let mut data = vec![0; self.models.len() * MIPS * (SIDES + 2)];
         for (i, model) in self.models.iter().enumerate() {
-            let mut voxels = model.voxels.clone();
-            let mut width = WIDTH;
-            for mip in 0..MIPS {
-                if mip > 0 {
-                    voxels = shrink(&voxels, width);
-                    width /= 2;
-                }
+            for (mip, (width, voxels)) in mips(model).into_iter().enumerate() {
                 let header = (i * MIPS + mip) * (SIDES + 2);
                 for side in 0..SIDES {
                     data[header + side] = data.len() as u32;
@@ -93,30 +86,16 @@ fn add_side(voxels: &[u16], width: usize, side: usize, data: &mut Vec<u32>) {
 #[cfg(test)]
 mod tests {
     use super::SIDES;
-    use crate::canvas::WIDTH;
-    use crate::{MIPS, library, shrink};
+    use crate::{MIPS, library, mips};
     use std::collections::HashSet;
 
     /// Rectangles of one side may overlap, so only holes and what lies outside of a model count.
     #[test]
     fn rectangles_cover_every_open_side() {
         let data = library().mesh_data();
-        let sizes = library()
-            .models
-            .iter()
-            .enumerate()
-            .flat_map(|(number, model)| {
-                let mut voxels = model.voxels.clone();
-                let mut width = WIDTH;
-                (0..MIPS).map(move |mip| {
-                    if mip > 0 {
-                        voxels = shrink(&voxels, width);
-                        width /= 2;
-                    }
-                    (number, mip, width, voxels.clone())
-                })
-            });
-        for (number, mip, width, voxels) in sizes {
+        let models = library().models.iter().flat_map(mips);
+        for (number, (width, voxels)) in models.enumerate() {
+            let (number, mip) = (number / MIPS, number % MIPS);
             let size = [width, voxels.len() / (width * width), width].map(|s| s as i32);
             let solid = |[x, y, z]: [i32; 3]| {
                 let inside = [x, y, z].iter().zip(size).all(|(c, s)| (0..s).contains(c));

@@ -65,7 +65,8 @@ const BASE_STEP: i32 = 256;
 const WATER_MAP_SIDE: usize = 768;
 /// Tops of waves are packed in blocks of this many columns squared. As in `shaders/water.metal`.
 const TOP_BLOCK: usize = 4;
-/// How far the finest voxels reach at full quality, in voxels. Rings must be filled this far.
+/// How far the finest voxels reach at full quality, in voxels. Rings must be filled this far. Same as
+/// in `level_depth` in `shaders/mesh.metal`.
 const LOD_DISTANCE: f32 = 630.0;
 /// Voxels per pixel of the screen, up to which the finest ones are shown.
 const FINEST_VOXELS: f32 = 0.95;

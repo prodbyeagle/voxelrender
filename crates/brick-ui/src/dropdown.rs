@@ -4,7 +4,7 @@ use crate::controls::SHARE;
 use crate::painter::{Align, Picture, Rect};
 use crate::text::Size;
 use crate::theme::{self, PX};
-use crate::ui::{Feedback, Id, Popup, Ui};
+use crate::ui::{Id, Popup, Ui};
 
 /// One of several options, in a list that opens with a click.
 ///
@@ -71,9 +71,7 @@ impl<'a> Dropdown<'a> {
         if ui.popup.is_none_or(|open| open.owner == response.id) {
             ui.popup = popup;
         }
-        if *self.chosen != before {
-            ui.answer(Feedback::Pressed);
-        }
+        ui.pressed(*self.chosen != before);
 
         let paint = ui.look.button;
         let glow = if popup.is_some() { 1.0 } else { response.glow };

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 
 const USAGE: &str = "usage: cargo run --release -p brick-bench -- [options] [-- GAME OPTIONS]
-  --generation  measure CPU world generation instead of GPU rendering
+  --generation  measure CPU world generation instead of GPU rendering, for the working tree only
   --flights     fly fast in real time and count pixels that miss land, for the working tree only
   --base REF    commit to compare with (default HEAD)
   --against KEY=VALUE  compare the working tree with itself, with this setting changed, to see what
@@ -120,46 +120,77 @@ const FLIGHT_FRAMES: &str = "1200";
 /// leaves and trunks differ between levels of detail, so it is never exactly none.
 const MOST_MISSING: (f64, f64) = (50.0, 300.0);
 
+/// How often both versions render each view, if nothing else is asked for.
+const ROUNDS: usize = 5;
+
 struct Args {
     generation: bool,
     flights: bool,
-    base: String,
+    /// `HEAD` if not given.
+    base: Option<String>,
     against: Option<String>,
-    rounds: usize,
+    /// [`ROUNDS`] if not given.
+    rounds: Option<usize>,
     view: Option<String>,
     /// Passed on to both versions of the game.
     game: Vec<String>,
 }
 
-fn parse_args() -> Result<Args, String> {
+fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         generation: false,
         flights: false,
-        base: "HEAD".into(),
+        base: None,
         against: None,
-        rounds: 5,
+        rounds: None,
         view: None,
         game: Vec::new(),
     };
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         let mut value = || args.next().ok_or(format!("{arg} needs a value"));
         match arg.as_str() {
             "--generation" => parsed.generation = true,
             "--flights" => parsed.flights = true,
-            "--base" => parsed.base = value()?,
+            "--base" => parsed.base = Some(value()?),
             "--against" => parsed.against = Some(value()?),
             "--rounds" => {
                 let rounds = value()?.parse().ok().filter(|n| *n > 0);
-                parsed.rounds = rounds.ok_or("--rounds needs a number above 0")?;
+                parsed.rounds = Some(rounds.ok_or("--rounds needs a number above 0")?);
             }
             "--view" => parsed.view = Some(value()?),
             "--" => parsed.game.extend(args.by_ref()),
             _ => return Err(format!("unknown argument `{arg}`")),
         }
     }
-    check_view(&parsed)?;
+    check(&parsed)?;
     Ok(parsed)
+}
+
+/// Whether this kind of run uses everything that was asked for. Otherwise its numbers would be taken
+/// for something else.
+fn check(args: &Args) -> Result<(), String> {
+    let (kind, unused): (_, &[_]) = match (args.generation, args.flights, &args.against) {
+        (true, ..) => (
+            "--generation",
+            &["--flights", "--base", "--against", "--view", "game options"],
+        ),
+        (_, true, _) => ("--flights", &["--base", "--against", "--rounds"]),
+        (_, _, Some(_)) => ("--against", &["--base"]),
+        _ => return check_view(args),
+    };
+    let given = [
+        ("--flights", args.flights),
+        ("--base", args.base.is_some()),
+        ("--against", args.against.is_some()),
+        ("--rounds", args.rounds.is_some()),
+        ("--view", args.view.is_some()),
+        ("game options", !args.game.is_empty()),
+    ];
+    let mut given = given.iter().filter(|(_, is_given)| *is_given);
+    match given.find(|(option, _)| unused.contains(option)) {
+        Some((option, _)) => Err(format!("{kind} does not work with {option}")),
+        None => check_view(args),
+    }
 }
 
 /// Whether `--view` names something that this run measures. Otherwise it would measure nothing.
@@ -167,10 +198,9 @@ fn check_view(args: &Args) -> Result<(), String> {
     let Some(view) = &args.view else {
         return Ok(());
     };
-    let lists: &[_] = match (args.generation, args.flights, &args.against) {
-        (true, ..) => return Err("--view does not work with --generation".into()),
-        (_, true, _) => &[FLIGHTS],
-        (_, _, Some(_)) => &[VIEWS, WEATHER],
+    let lists: &[_] = match (args.flights, &args.against) {
+        (true, _) => &[FLIGHTS],
+        (_, Some(_)) => &[VIEWS, WEATHER],
         _ => &[VIEWS],
     };
     if !lists
@@ -185,7 +215,7 @@ fn check_view(args: &Args) -> Result<(), String> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse_args() {
+    let args = match parse_args(std::env::args().skip(1)) {
         Ok(args) => args,
         Err(e) => {
             eprintln!("{e}\n{USAGE}");
@@ -193,7 +223,7 @@ fn main() -> ExitCode {
         }
     };
     let result = if args.generation {
-        compare_generation(args.rounds).map(|()| true)
+        compare_generation(args.rounds.unwrap_or(ROUNDS)).map(|()| true)
     } else if args.flights {
         fly(&args)
     } else {
@@ -339,8 +369,9 @@ fn compare(args: &Args) -> Result<bool, String> {
     let (old, weather) = match &args.against {
         Some(_) => (new.clone(), WEATHER),
         None => {
-            status(&format!("building {}", args.base));
-            (build_commit(&root, &scratch, &args.base)?, &[][..])
+            let base = args.base.as_deref().unwrap_or("HEAD");
+            status(&format!("building {base}"));
+            (build_commit(&root, &scratch, base)?, &[][..])
         }
     };
     status("");
@@ -353,7 +384,8 @@ fn compare(args: &Args) -> Result<bool, String> {
     // An empty directory, so that nobody's settings apply.
     let empty = scratch.join("run");
     std::fs::create_dir_all(&empty).map_err(|e| format!("{}: {e}", empty.display()))?;
-    println!("GPU time per frame in ms, best of {} rounds", args.rounds);
+    let rounds = args.rounds.unwrap_or(ROUNDS);
+    println!("GPU time per frame in ms, best of {rounds} rounds");
     println!("{:<22} {:>8} {:>8} {:>8}", "view", "old", "new", "change");
     let mut fast_enough = true;
     let chosen = |name: &str| args.view.as_ref().is_none_or(|view| view == name);
@@ -361,13 +393,12 @@ fn compare(args: &Args) -> Result<bool, String> {
     let views: Vec<_> = views.filter(|(name, _)| chosen(name)).collect();
     for (number, (name, view)) in views.iter().enumerate() {
         let (mut a, mut b) = (f64::INFINITY, f64::INFINITY);
-        for round in 0..args.rounds {
+        for round in 0..rounds {
             status(&format!(
-                "[{}/{}] {name}, round {}/{}",
+                "[{}/{}] {name}, round {}/{rounds}",
                 number + 1,
                 views.len(),
                 round + 1,
-                args.rounds
             ));
             // Take turns in going first, too.
             let measure = |game, extra: &[String]| measure(game, &empty, view, extra);
@@ -478,12 +509,12 @@ mod tests {
     #[test]
     fn a_view_must_be_one_that_is_measured() {
         let check = |view: &str, generation, flights, against: Option<&str>| {
-            check_view(&Args {
+            check(&Args {
                 generation,
                 flights,
-                base: "HEAD".into(),
+                base: None,
                 against: against.map(Into::into),
-                rounds: 1,
+                rounds: None,
                 view: Some(view.into()),
                 game: Vec::new(),
             })
@@ -495,5 +526,47 @@ mod tests {
         assert!(!check("long view", false, false, None));
         assert!(!check("lake", false, true, None));
         assert!(!check("meadow", true, false, None));
+    }
+
+    #[test]
+    fn options_that_a_run_would_ignore_are_refused() {
+        let parse = |text: &str| parse_args(text.split_whitespace().map(String::from));
+        for text in [
+            "",
+            "--base HEAD~1 --rounds 3 -- --set trees=0",
+            "--against particles=0 --view snow",
+            "--generation --rounds 15",
+            "--flights --view meadow -- --set trees=0",
+        ] {
+            assert!(parse(text).is_ok(), "{text}");
+        }
+        for (text, message) in [
+            (
+                "--generation --base HEAD~1",
+                "--generation does not work with --base",
+            ),
+            (
+                "--generation -- --set caves=1",
+                "--generation does not work with game options",
+            ),
+            (
+                "--flights --generation",
+                "--generation does not work with --flights",
+            ),
+            (
+                "--flights --against trees=0",
+                "--flights does not work with --against",
+            ),
+            (
+                "--flights --rounds 2",
+                "--flights does not work with --rounds",
+            ),
+            (
+                "--against trees=0 --base HEAD",
+                "--against does not work with --base",
+            ),
+        ] {
+            assert_eq!(parse(text).err().as_deref(), Some(message));
+        }
     }
 }

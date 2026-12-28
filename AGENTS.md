@@ -18,7 +18,7 @@ These rules apply to every thread and every chat. `CLAUDE.md` points here.
 
 ## Versions
 
-Each crate has a version `YY.M.N`: year, month, and a running number, for example `26.12.13`. It only helps with debugging. Raising it is optional, and nothing checks it.
+Each crate has a version `YY.M.N`: year, month, and a running number, for example `26.12.13`. It helps with debugging. Raising it is optional, and nothing checks it. The one of `brick-app` also goes into `world.cfg`: the game warns when it opens a world from another version, so a change to the land should raise it.
 
 ## Pull requests
 
@@ -32,7 +32,7 @@ Each crate has a version `YY.M.N`: year, month, and a running number, for exampl
 - Zero crates, including dev-dependencies. Only `std` and the system frameworks of macOS. `scripts/lint.sh` fails if `Cargo.lock` lists anything else.
 - Code that is not about the game stays out of the game. It goes into its own crate, like `brick-ui`.
 - Apple silicon and macOS only.
-- Keep `unsafe` at the FFI boundary in `brick-sys` and `brick-gpu`. Document why a block is safe to call.
+- Keep `unsafe` at the boundary to macOS: in `brick-sys`, `brick-gpu` and `window.rs` of `brick-app`. Elsewhere there is only `Pod`, for what goes to the GPU as bytes. New `unsafe` says in a `SAFETY` comment why it is sound. Much of the older code does not.
 - Do not leave `dbg!`, `todo!`, or `unimplemented!` in the tree.
 - Commit messages are English [Conventional Commits](https://www.conventionalcommits.org): `type(scope): subject`, such as `fix(gen): keep lakes without mountains`. Types: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`. The scope is a crate without `brick-`, and optional. One short line, no body: details go into the pull request description. Pull request titles follow the same form.
 
