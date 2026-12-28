@@ -117,6 +117,30 @@ impl Voice {
         (ears, one_pole(self.params.cutoff))
     }
 
+    /// After something went wrong: forgets all it remembers, and fades in again. Numbers that
+    /// cannot be played make way for silence until the game sends others.
+    fn start_over(&mut self, scene: &Scene) {
+        if !self.position.is_finite() {
+            self.position = 0.0;
+        }
+        let (ears, dull) = self.goal(scene);
+        let is_finite = ears.iter().flatten().all(|x| x.is_finite())
+            && [dull, self.params.pitch, self.params.echo]
+                .iter()
+                .all(|x| x.is_finite());
+        if !is_finite {
+            self.params = Params {
+                gain: 0.0,
+                bus: self.params.bus,
+                direct: self.params.direct,
+                ..Params::default()
+            };
+        }
+        (self.ears, self.dull) = self.goal(scene);
+        self.ears.iter_mut().for_each(|ear| ear[0] = 0.0);
+        (self.low, self.shaded, self.line) = ([0.0; 2], [0.0; 2], [0.0; LINE]);
+    }
+
     /// Adds up to [`CHUNK`] samples. Returns whether there is more to come.
     fn mix(&mut self, scene: &Scene, world: &mut [Frame], direct: &mut [Frame]) -> bool {
         let frames = world.len();
@@ -348,7 +372,11 @@ impl Mixer {
             out.fill([0.0; 2]);
             self.filters = Default::default();
             self.reverb.clear();
-            self.voices.clear();
+            // Whoever plays a loop still holds its key, and only tells it how to sound.
+            self.voices.retain(|voice| voice.clip.looped);
+            for voice in &mut self.voices {
+                voice.start_over(&self.scene);
+            }
             let start = Scene::default();
             (self.cutoff, self.echo, self.volume) = (start.cutoff, start.echo, start.volume);
             self.limit = 1.0;
