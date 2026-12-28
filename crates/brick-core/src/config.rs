@@ -107,9 +107,9 @@ settings! {
     sun = 1.0, "Sonne und Mond", 0.0..3.0 / 0.05, Percent;
     sky = 1.0, "Himmelslicht", 0.0..3.0 / 0.05, Percent;
     glow = 1.0, "Lava und Kristalle", 0.0..4.0 / 0.05, Percent;
-    exposure = 0.4, "Belichtung", 0.05..2.0 / 0.01, None;
+    exposure = 0.4, "Helligkeit", 0.05..2.0 / 0.01, None;
     /// How strongly biomes color the light and the image.
-    mood = 1.0, "Biom-Stimmung", 0.0..1.0 / 0.05, Percent;
+    mood = 1.0, "Farben je Landschaft", 0.0..1.0 / 0.05, Percent;
     /// What the world is made of. Changing any of these builds it anew.
     /// Width of a voxel. Plants always have the finest one.
     /// Plants only grow on multiples of 2.5 cm from 5 cm on. Small voxels also see less far.

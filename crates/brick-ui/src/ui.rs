@@ -92,6 +92,8 @@ pub struct Ui {
     pub painter: Painter,
     /// The colors of menus: [`theme::NIGHT`] or [`theme::DAY`].
     pub look: Look,
+    /// Pixels per point of the screen that the window is on.
+    pub density: f32,
     pub(crate) input: Input,
     pub(crate) last: Input,
     /// Of the window, in points.
@@ -101,6 +103,8 @@ pub struct Ui {
     pub(crate) clock: f32,
     frame: u64,
     memory: HashMap<Id, Memory>,
+    /// Whether the mouse or the keyboard was at a control since [`Ui::take_pointed`].
+    pointed: bool,
     /// What can be reached with the keyboard, from top to bottom.
     order: Vec<Id>,
     /// The control that the mouse went down on.
@@ -150,6 +154,7 @@ impl Ui {
         Ok(Self {
             painter: Painter::new(device, pictures)?,
             look: theme::NIGHT,
+            density: 1.0,
             input: Input::default(),
             last: Input::default(),
             size: [0.0; 2],
@@ -158,6 +163,7 @@ impl Ui {
             // Nothing was shown in the frame before.
             frame: 1,
             memory: HashMap::new(),
+            pointed: false,
             order: Vec::new(),
             active: None,
             focus: None,
@@ -190,6 +196,7 @@ impl Ui {
         self.seconds = seconds;
         self.clock += seconds;
         self.tip = None;
+        self.pointed = false;
         self.is_unknown = false;
         self.since_move += seconds;
         if !self.input.pressed && std::mem::take(&mut self.has_moved) {
@@ -254,6 +261,12 @@ impl Ui {
     /// What the user did since the last call.
     pub fn take_feedback(&mut self) -> Option<Feedback> {
         self.feedback.take()
+    }
+
+    /// Whether the mouse or the keyboard was at one of the controls that were shown since the
+    /// last call. For saying what it does.
+    pub fn take_pointed(&mut self) -> bool {
+        std::mem::take(&mut self.pointed)
     }
 
     pub(crate) fn answer(&mut self, feedback: Feedback) {
@@ -352,6 +365,7 @@ impl Ui {
             response.change = self.input.change;
             response.is_activated = self.input.activate;
         }
+        self.pointed |= response.is_hovered || response.is_held || response.is_focused;
         response
     }
 

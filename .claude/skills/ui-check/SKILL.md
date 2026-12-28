@@ -21,7 +21,7 @@ cargo build --release --bin brickstorm
 out=$(mktemp -d) && cd "$out"
 game="$root/target/release/brickstorm"
 for biome in wiese schnee wüste zauber; do
-    for screen in title worlds delete pause loading graphics image sound controls hearing components; do
+    for screen in title worlds delete pause loading graphics image sound controls keys hearing components; do
         "$game" --biome "$biome" --screen "$screen" --size 1280x720 --frames 8 \
             --screenshot "$biome-$screen.png"
     done

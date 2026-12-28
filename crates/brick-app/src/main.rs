@@ -564,6 +564,7 @@ fn show_screen(ui: &mut Ui, name: &str, config: &Config, place: &str) -> Result<
         "image" => settings(1),
         "sound" => settings(2),
         "controls" => settings(3),
+        "keys" => settings(4),
         "loading" => {
             screens::show_loading(ui, Some(0.6), 1.0);
             return Ok(());
@@ -1429,6 +1430,7 @@ impl Session {
         let size = [width, height].map(|side| side as f32 / pixels_per_point);
         let cursor = events.cursor;
         self.ui.look = screens::look(&self.config);
+        self.ui.density = scale;
         self.ui.begin(events, size, pixels_per_point, seconds);
 
         let around = self.around();
