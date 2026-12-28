@@ -34,7 +34,7 @@ use heaven::{Heaven, ORBS, OrbView};
 use mesh::Meshes;
 use particles::{Particles, Starting};
 use shaders::{Pipelines, Watcher};
-use sky::{Air, Light};
+use sky::{Air, CachedSun, Light};
 use waves::{LAYERS, Waves};
 
 /// Frames until the GPU is certainly done with something. At most three are in flight.
@@ -403,6 +403,7 @@ pub struct Renderer {
     /// The same for the sun alone, and the frames since it last moved.
     previous_sun: Option<Light>,
     sun_rests: u32,
+    cached_sun: CachedSun,
     /// See `Frame::light_since`.
     light_since: u32,
     /// The frame in which the sun last began to move, and the number of past frames in which it was
@@ -466,6 +467,7 @@ impl Renderer {
             previous_light: None,
             previous_sun: None,
             sun_rests: SUN_FRAMES,
+            cached_sun: CachedSun::default(),
             light_since: 0,
             sun_began: 0,
             sun_stays: 0,
@@ -725,12 +727,9 @@ impl Renderer {
             self.settled = 0;
         }
         // Paths end at patches that they trust, and never look at those again. Out of view, such a
-        // patch would hand on the light from before a jump until it expires. The next frame is the
-        // first whose samples are all new, as half of the patches have some from the last one.
-        if self
-            .previous_light
-            .is_some_and(|old| light.sun_jumped(&old))
-        {
+        // patch would hand on the light of another sun until it expires. The next frame is the first
+        // whose samples are all new, as half of the patches have some from the last one.
+        if self.cached_sun.is_outdated(config, &light) {
             self.light_since = self.index.wrapping_add(1);
         }
         self.previous_light = Some(light);
