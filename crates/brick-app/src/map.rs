@@ -145,6 +145,8 @@ pub struct MapScreen {
     goal: View,
     /// What the player added to the usual slope.
     tilt: f32,
+    /// What the tilt was before flying down to a place, to be restored.
+    kept_tilt: Option<f32>,
     is_open: bool,
     /// How much the background covers the world, how far the land has risen, and how far fog has
     /// cleared up over new land. All from 0 to 1.
@@ -196,6 +198,7 @@ impl MapScreen {
             view,
             goal: view,
             tilt: 0.0,
+            kept_tilt: None,
             is_open: false,
             cover: 0.0,
             risen: 0.0,
@@ -294,6 +297,7 @@ impl MapScreen {
         self.is_naming = false;
         self.selected = None;
         self.goal.width = self.kept_width;
+        self.tilt = self.kept_tilt.take().unwrap_or(self.tilt);
         // Comes from where the player is and looks, so that nobody has to search.
         self.goal.focus = around.player();
         self.goal.yaw = around.camera.yaw;
@@ -391,6 +395,13 @@ impl MapScreen {
         }
     }
 
+    /// Saves the waypoints if a name was typed since they were saved.
+    pub fn save_names(&mut self, points: &Waypoints) {
+        if std::mem::take(&mut self.is_unsaved) {
+            points.save();
+        }
+    }
+
     /// Lets time pass, and moves the view. `size` is that of the window in points of the
     /// interface, and `cursor` the mouse in them.
     pub fn update(
@@ -403,9 +414,8 @@ impl MapScreen {
     ) -> Option<Request> {
         self.size = size;
         self.seconds += seconds;
-        if self.is_unsaved && !self.is_naming {
-            self.is_unsaved = false;
-            points.save();
+        if !self.is_naming {
+            self.save_names(points);
         }
         self.map.set_fog(!around.is_creative);
         if !self.is_visible() {
@@ -575,7 +585,8 @@ impl MapScreen {
                 at,
             });
         }
-        if has_pressed && self.compass().contains(cursor) {
+        let compass = self.compass();
+        if has_pressed && self.covered.contains(&compass) && compass.contains(cursor) {
             self.goal.yaw = 0.0;
         }
         if is_turning && is_free && self.hold.is_none() {
@@ -735,6 +746,7 @@ impl MapScreen {
     /// Flies down to a place, before the player is taken there.
     fn dive_to(&mut self, place: [f64; 2]) {
         self.kept_width = self.goal.width;
+        self.kept_tilt = Some(self.tilt);
         self.dive = Some((place, self.seconds));
         self.goal.focus = place;
         self.goal.width = WIDTHS.0;
@@ -1374,6 +1386,8 @@ impl MapScreen {
     /// Goes on until the map looks as it will stay, for images without a window. Shows this many
     /// meters of land, and the waypoint that the player is on the way to.
     pub fn settle(&mut self, width: f64, size: (f32, f32), points: &Waypoints) {
+        // The view never goes further, so it would not get there.
+        let width = width.clamp(WIDTHS.0, WIDTHS.1);
         self.size = size;
         self.goal.width = width;
         self.selected = points.target_index();
@@ -1654,6 +1668,7 @@ mod tests {
         let _pool = AutoreleasePool::new();
         let mut player = Player::new();
         let place = [250.0, -300.0];
+        player.screen.tilt = 0.1;
         player.screen.dive_to(place);
         let mut arrived = None;
         for _ in 0..100 {
@@ -1665,6 +1680,20 @@ mod tests {
         // The next time, there is as much land as before.
         player.screen.open(&player.around);
         assert_eq!(player.screen.goal.width, FIRST_WIDTH);
+        assert_eq!(player.screen.tilt, 0.1, "and it is seen as before");
+    }
+
+    #[test]
+    fn the_compass_takes_clicks_only_while_it_is_drawn() {
+        let _pool = AutoreleasePool::new();
+        let mut player = Player::new();
+        let compass = player.screen.compass();
+        player.screen.goal.yaw = 1.0;
+        player.click(compass.middle());
+        assert_eq!(player.screen.goal.yaw, 1.0);
+        player.screen.covered.push(compass);
+        player.click(compass.middle());
+        assert_eq!(player.screen.goal.yaw, 0.0);
     }
 
     #[test]

@@ -90,11 +90,12 @@ const GROUPS: [&[(&str, &[&str])]; PAGES.len()] = [
         ("Anzeige", &["ui_dark", "ui_scale", "map_mode"]),
     ],
 ];
-const KEYS: [(&str, &str); 11] = [
+const KEYS: [(&str, &str); 12] = [
     ("W A S D", "Laufen"),
     ("Leertaste", "Springen"),
     ("Umschalt", "Sprinten"),
     ("C", "Schleichen"),
+    ("R halten", "Zoomen"),
     ("G", "Fliegen an und aus"),
     ("M", "Karte"),
     ("N", "Wegpunkt, wo du stehst"),

@@ -265,6 +265,15 @@ fn waypoints_of(world: Option<&World>) -> Waypoints {
     world.map_or_else(Waypoints::default, |world| Waypoints::load(world.folder()))
 }
 
+/// How light is found, by the settings or by brute force for `--reference`.
+fn lighting(is_reference: bool, config: &Config) -> Lighting {
+    if is_reference {
+        Lighting::Reference
+    } else {
+        Lighting::from_config(config)
+    }
+}
+
 /// What there is to render without a window.
 type Scene<'a> = (&'a mut Renderer, &'a Streamer, &'a Arc<Terrain>, Camera);
 
@@ -284,11 +293,7 @@ fn render_to_file(
         std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
     }
     let start = Instant::now();
-    let lighting = if args.reference {
-        Lighting::Reference
-    } else {
-        Lighting::from_config(config)
-    };
+    let lighting = lighting(args.reference, config);
     while let Some(update) = streamer.wait() {
         streamer.release(renderer.apply_now(update));
     }
@@ -641,6 +646,8 @@ struct Session {
     look: Look,
     /// The body on the ground. `None` while flying.
     player: Option<Player>,
+    /// Whether `--reference` asks to find light by brute force.
+    is_reference: bool,
     input: Input,
     /// Of the camera, in voxels per second.
     velocity: Vec3,
@@ -743,6 +750,7 @@ impl Session {
             camera,
             input: Input::default(),
             player: None,
+            is_reference: false,
             velocity: Vec3::default(),
             in_flight: VecDeque::new(),
             timer: Timer::new(device),
@@ -786,13 +794,15 @@ impl Session {
 
     fn run(mut self, args: &Args) -> Result<(), String> {
         self.show = Show::new(args.effect.clone(), self.renderer.effects())?;
+        self.is_reference = args.reference;
         // Options that place or move the camera are about the view.
         if args.camera.is_none() && args.fly == 0.0 && args.walk == 0.0 {
             self.player = Some(self.new_player());
         }
         // Whoever asks for a certain view wants to see it right away.
         let is_automatic = args.is_automatic();
-        if is_automatic || args.camera.is_some() || args.biome.is_some() || args.fly > 0.0 {
+        let is_moving = args.fly > 0.0 || args.walk > 0.0;
+        if is_automatic || args.camera.is_some() || args.biome.is_some() || is_moving {
             self.screen = Screen::Game;
         }
         if is_automatic {
@@ -840,6 +850,7 @@ impl Session {
             ..
         } = running;
         self.map.save_explored();
+        self.map.save_names(&self.waypoints);
         self.save_player();
         if let Some(e) = failed {
             return Err(e);
@@ -1960,7 +1971,7 @@ impl Session {
         self.look
             .follow(&self.camera, seconds, self.config.camera_lag);
         let view = self.view();
-        let lighting = Lighting::from_config(&self.config);
+        let lighting = lighting(self.is_reference, &self.config);
         if !is_hidden && !self.is_filling() {
             self.warm_up(lighting, &view, &drawable.texture())?;
         }
