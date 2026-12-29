@@ -15,9 +15,10 @@ const WATER_TEXELS: usize = WATER_SIDE * WATER_SIDE;
 /// Room for new versions of rings while the GPU still reads the old ones.
 pub const SPARE_SLOTS: usize = 3;
 /// Bytes copied per frame while the game runs. A whole ring at once would make a frame late.
-const COPY_BYTES: usize = 5 << 20;
-/// Layers of cells that get their rectangles per frame.
-const MESH_LAYERS: usize = 12;
+const COPY_BYTES: usize = 20 << 20;
+/// New bricks that get their rectangles per frame, in whole layers of cells. Only these take the GPU
+/// time: layers without any, and what is taken over from the last version, cost next to nothing.
+const MESH_BRICKS: usize = 5000;
 /// How many frames before there is room for another ring it should be built. Building takes about
 /// that long. Rings built earlier are centered on where the viewer was, and are late when it is fast.
 const PREPARE_FRAMES: usize = 8;
@@ -69,6 +70,25 @@ impl Incoming {
     fn can_mesh(&self, end: usize) -> bool {
         let layers = (end + 1).min(RING_CELLS);
         self.bricks == self.update.bricks.len() && self.cells >= layers * RING_CELLS * RING_CELLS
+    }
+
+    /// How many of the next layers get their rectangles in one frame. At least one, if any are left.
+    fn next_layers(&self) -> usize {
+        let mut bricks = 0;
+        let left = self.update.bricks_in_layers[self.layer..].iter();
+        let fits = left.take_while(|count| {
+            bricks += **count;
+            bricks <= MESH_BRICKS
+        });
+        fits.count().max(1).min(RING_CELLS - self.layer)
+    }
+
+    /// About how many more frames it takes until the ring is in use.
+    fn frames_left(&self) -> usize {
+        let copies = (self.update.bricks.len() - self.bricks) * size_of::<Brick>()
+            + (CELLS - self.cells) * size_of::<Cell>();
+        let bricks: usize = self.update.bricks_in_layers[self.layer..].iter().sum();
+        copies / COPY_BYTES + bricks / MESH_BRICKS
     }
 }
 
@@ -125,6 +145,8 @@ struct Loaded {
     origin: [i32; 3],
     filled: CellBox,
     slot: usize,
+    /// The frame that made the last of its rectangles.
+    frame: u32,
 }
 
 struct Retired {
@@ -158,7 +180,7 @@ impl Rings {
 
     /// Whether there will be room in a few frames, so that the next ring should be built now.
     pub fn will_have_room(&self) -> bool {
-        let is_nearly_done = |i: &Incoming| i.layer + PREPARE_FRAMES * MESH_LAYERS >= RING_CELLS;
+        let is_nearly_done = |i: &Incoming| i.frames_left() <= PREPARE_FRAMES;
         self.incoming.as_ref().is_none_or(is_nearly_done)
     }
 
@@ -206,15 +228,23 @@ impl Rings {
         steps
     }
 
-    /// The next part of the ring that is being copied. Starts before all of it is there, which gets
-    /// the ring into view several frames earlier.
+    /// Copies the next part of the ring that was applied last, and returns the layers that get their
+    /// rectangles in this frame. Starts before all of it is there, which gets the ring into view
+    /// earlier.
     pub fn next_mesh(&mut self) -> Option<MeshStep> {
+        let copying = Instant::now();
+        self.copy(COPY_BYTES);
+        trace::since(Lane::Main, "Ringe kopieren", None, copying);
         let incoming = self.incoming.as_mut()?;
-        let layers = MESH_LAYERS.min(RING_CELLS - incoming.layer);
+        let layers = incoming.next_layers();
         if layers == 0 || !incoming.can_mesh(incoming.layer + layers) {
             return None;
         }
         let old = self.loaded[incoming.update.level].as_ref();
+        // What it has can only be taken over once the GPU has made all of it.
+        if old.is_some_and(|old| self.frame.wrapping_sub(old.frame) < RETIRE_FRAMES as u32) {
+            return None;
+        }
         let layer = incoming.layer;
         incoming.layer += layers;
         Some(mesh_step(
@@ -233,6 +263,7 @@ impl Rings {
             origin: update.origin,
             filled: update.filled,
             slot,
+            frame: self.frame,
         };
         let old = self.loaded[update.level].replace(new);
         self.retired.push(Retired {
@@ -244,9 +275,6 @@ impl Rings {
 
     /// Call once per frame. Returns brick slots that nothing uses anymore.
     pub fn advance(&mut self) -> Vec<u32> {
-        let copying = Instant::now();
-        self.copy(COPY_BYTES);
-        trace::since(Lane::Main, "Ringe kopieren", None, copying);
         if self
             .incoming
             .as_ref()
@@ -361,3 +389,7 @@ impl Rings {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "rings.tests.rs"]
+mod tests;

@@ -98,11 +98,12 @@ cull_plants(const device uint *maps [[buffer(0)]], const device uint *models [[b
     float away = length(middle);
     float limit = frame.lod_distance * float(1 << level);
     if (away > limit) return;
+    float3 cell = (middle + eye - ring.low.xyz) / float(8 << level);
+    if (ring.low.w != 2.0 && !shows_cells(ring, cell, 0.0, 0.0)) return;
     if (level > 0 && away < limit * 0.5 && frame.rings[level - 1].low.w != 0.0) {
         constant Ring &finer = frame.rings[level - 1];
-        float3 from = finer.low.xyz + float3(finer.first.xyz * 8) * float(1 << (level - 1));
-        float3 to = finer.low.xyz + float3(finer.end.xyz * 8) * float(1 << (level - 1));
-        if (all(middle + eye >= from) && all(middle + eye <= to)) return;
+        if (shows_cells(finer, (middle + eye - finer.low.xyz) / float(4 << level), 0.0, 0.0))
+            return;
     }
 
     uint model = plant_model(entry >> 21 & 31, look);

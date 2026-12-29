@@ -20,6 +20,8 @@ With any option, it starts from the defaults and saves nothing, unless --saves s
   --above N                start this many voxels higher
   --fly SPEED              fly forward at this many meters per second
   --walk SPEED             walk over the ground and look around by itself, in meters per second
+  --stop N                 with --holes, stop after N frames, and tell how long the world took to be
+                           complete and sharp from there
   --reference              find light by brute force, to compare with
   --set KEY=VALUE          override a setting
   --menu                   with --screenshot, draw the debug menu into it
@@ -45,6 +47,7 @@ const FOR_PICTURES: &[&str] = &[
     "--screen",
     "--map",
     "--holes",
+    "--stop",
     "--profile",
 ];
 
@@ -67,6 +70,8 @@ pub struct Args {
     pub above: f32,
     pub fly: f32,
     pub walk: f32,
+    /// The frame in which `fly` and `walk` end.
+    pub stop: Option<u64>,
     pub profile: bool,
     pub holes: bool,
     pub gpu_steps: bool,
@@ -103,6 +108,7 @@ impl Args {
             above: 0.0,
             fly: 0.0,
             walk: 0.0,
+            stop: None,
             profile: false,
             holes: false,
             gpu_steps: false,
@@ -156,6 +162,10 @@ impl Args {
                 "--fly" => parsed.fly = value()?.parse().map_err(|_| "--fly needs a number")?,
                 "--walk" => {
                     parsed.walk = value()?.parse().map_err(|_| "--walk needs a number")?;
+                }
+                "--stop" => {
+                    let frame = value()?.parse().map_err(|_| "--stop needs a number")?;
+                    parsed.stop = Some(frame);
                 }
                 "--screenshot" => parsed.screenshot = Some(value()?.into()),
                 "--frames" => {
@@ -221,6 +231,7 @@ mod tests {
                 "--size" => "64x32",
                 "--menu-page" => "welt",
                 "--map" => "700",
+                "--stop" => "5",
                 "--film" | "--screen" => "title",
                 _ => "",
             };

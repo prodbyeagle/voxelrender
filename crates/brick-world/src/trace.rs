@@ -144,6 +144,8 @@ mod tests {
         let mut cells = vec![Cell::EMPTY; RING_CELLS.pow(3)];
         cells[cell_index(local.map(|v| v / 8))] = Cell::brick(level);
         measure_empty_space(&mut cells);
+        let mut bricks_in_layers = vec![0; RING_CELLS];
+        bricks_in_layers[local[2] / 8] = 1;
         RingUpdate {
             level,
             origin,
@@ -151,6 +153,7 @@ mod tests {
             cells: cells.into(),
             water: Vec::new(),
             bricks: vec![(level as u32, Brick::pack(&voxels).unwrap())],
+            bricks_in_layers,
             freed: Vec::new(),
         }
     }

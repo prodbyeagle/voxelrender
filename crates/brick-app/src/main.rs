@@ -149,11 +149,9 @@ fn run(args: &Args) -> Result<(), String> {
     camera.move_by(vec3(0.0, args.above, 0.0));
     camera.fov = config.fov.to_radians();
     // `--fly` looks straight ahead, while the standing view looks a little down.
-    if args.fly > 0.0 {
+    if args.fly > 0.0 && args.camera.is_none() {
         camera.pitch = 0.0;
-        if args.camera.is_none() {
-            camera.position[1] += 700.0;
-        }
+        camera.position[1] += 700.0;
     }
     if let (Some(width), Some(path)) = (args.map, &args.screenshot) {
         let mut map = MapScreen::new(&device)?;
@@ -332,7 +330,7 @@ fn render_to_file(
     let start_yaw = camera.yaw;
     let mut config = config.clone();
     let mut pace = Pace::new();
-    let mut report = Report::default();
+    let mut report = Report::new(args.stop);
     renderer.count_holes(args.holes.then_some(4));
     for frame in 0..args.frames.unwrap_or(64).max(1) {
         let began = Instant::now();
@@ -345,7 +343,8 @@ fn render_to_file(
         config.time = (config.time + config.time_speed / rate) % 24.0;
         let config = &config;
         let scale = terrain.settings().scale;
-        if args.walk > 0.0 {
+        let moves = args.stop.is_none_or(|stop| frame < stop);
+        if args.walk > 0.0 && moves {
             walk(
                 &mut camera,
                 terrain,
@@ -354,7 +353,8 @@ fn render_to_file(
                 (frame as f32 / rate, 1.0 / rate),
             );
         }
-        let velocity = level_forward(&camera) * ((args.fly + args.walk) / scale.meters());
+        let speed = if moves { args.fly + args.walk } else { 0.0 };
+        let velocity = level_forward(&camera) * (speed / scale.meters());
         stream(
             renderer,
             streamer,
@@ -455,6 +455,8 @@ fn render_to_file(
         }
         gpu.push(ms);
         report.add_frame(frame as usize, began.elapsed());
+        let levels = rings_for(config, scale);
+        report.add_coverage(frame as usize, renderer.coverage(camera.voxel(), levels));
         stats.push_gpu(ms);
         stats.push_frame(ms);
         camera.move_by(velocity * (1.0 / rate));

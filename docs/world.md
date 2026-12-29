@@ -27,13 +27,13 @@ Together, that is about 240 MB of bricks and 255 MB of cells. From ring 1 on, a 
 **The way of a ring:**
 
 1. The renderer asks for one (`Streamer::request`) with the camera's place and speed.
-2. `Builder::advance` picks the most urgent: first rings the camera has left, from coarse to fine, then the one that is furthest off center or not full. It aims 0.35 s ahead, by at most 8 cells.
+2. `Builder::advance` picks the most urgent: first rings the camera has left, from coarse to fine, then the one that lacks the most cells on any side, whether it is off center or not full. It aims 0.35 s ahead, by at most 8 cells. A new ring starts as a tower of full height around the camera and grows sideways, so that no column of land is worked out twice.
 3. Eight threads build what is new. The rest is taken from the last version.
-4. The main thread copies 5 MB per frame to the GPU (`Rings::copy`).
-5. The GPU makes rectangles for 12 layers of cells per frame (`build_mesh`) and takes over those that are known (`copy_mesh`).
+4. The main thread copies 20 MB per frame to the GPU (`Rings::copy`), which takes it about 1 ms.
+5. The GPU makes rectangles for up to 5000 new bricks per frame (`build_mesh`) and takes over those that are known (`copy_mesh`). Layers of cells without new bricks cost next to nothing, so most rings are done in 1 to 4 frames.
 6. Once all layers are done, the new version replaces the old one between two frames. Until then, the old one is shown, so a ring never flickers.
 
-**Which ring shows what** is decided for each cell in `cull`: ring *k* shows cells between half its reach and its reach. Cells on the line are drawn by both rings. The finer one is in front there, as every ring counts as about a voxel further away than the finer one before it (`level_depth`). Water and level ground lie in the same plane in both, and flickered between them before. Where the finer ring has nothing, the coarser one is not left out. That is the fallback the whole design rests on.
+**Which ring shows what** is decided for each cell in `cull`: ring *k* shows cells between half its reach and its reach. Cells on the line are drawn by both rings. The finer one is in front there, as every ring counts as about a voxel further away than the finer one before it (`level_depth`). Water and level ground lie in the same plane in both, and flickered between them before. Where the finer ring has nothing, the coarser one is not left out. That is the fallback the whole design rests on. A ring that is not complete yet is filled as a box, but only shows the ellipse that fits in (`shows_cells`), so that no straight edge catches the eye.
 
 ### Keep, improve, reconsider
 
@@ -82,6 +82,15 @@ The same moment of a flight at 40 m/s, before on the left and now on the right. 
 
 Limits that would leave holes again, and are watched in the debug menu: the room for clusters and rectangles in each ring. The fullest is at 29 %, in a forest with twice the trees.
 
+**Arriving after a fast flight (2026-12-29).** Every new version of a ring took 16 to 20 frames to get into view, however little was new in it, as the GPU got 12 layers of cells per frame. After a flight with shift, about 20 versions are needed, one after the other. Now the work per frame is counted in new bricks, and the ring that lacks the most comes first. 5 s at 480 m/s above a forest, then a stop, until less than 0.1 % of the image is too coarse:
+
+| | Before | Now |
+|---|---|---|
+| At 120 frames per second | 3.1 s | 1.1 to 1.3 s |
+| Pixels that are too coarse in a flight at 60 m/s, worst frame | 2.9 % | below 0.2 % |
+
+What is left is the time to generate the land, on eight threads.
+
 ## 3. How far, and with what
 
 The reach is there: ring 8 ends at 14.7 km. These are the gaps, in the order in which they should be closed.
@@ -110,7 +119,7 @@ Each is a branch of its own, small enough to throw away.
 3. **Shares instead of single points.** A coarse voxel looks at one point in its middle. For ground that is fine, for sparse things it makes them flicker in and out from ring to ring. Tree models that are made smaller step by step solve this for vegetation, see its plan. For cliffs and landmarks, wait until it is seen to be a problem.
 4. **Higher land far away,** only if wanted after steps 1 and 2.
 
-**Budgets:** nothing here may cost GPU time in the views of `brick-bench` beyond its 3 %. Streaming keeps to one ring at a time, 5 MB per frame and 0.5 ms of rectangles. Memory may grow by 100 MB for all steps together.
+**Budgets:** nothing here may cost GPU time in the views of `brick-bench` beyond its 3 %. Streaming keeps to one ring at a time, 20 MB and 5000 new bricks per frame. Memory may grow by 100 MB for all steps together.
 
 **Large distances from the origin** work: places are whole numbers, and shaders count from a base near the camera. The limit is 32 bits, 160 000 km in voxels.
 
@@ -120,6 +129,7 @@ Each is a branch of its own, small enough to throw away.
 |---|---|
 | Six fast flights, long view and dense forest apart and together | `cargo run --release -p brick-bench -- --flights`. Fails above 50 pixels in a million on average or 300 in one frame |
 | One flight of your own | `brickstorm --screenshot out.png --size 2560x1440 --frames 1200 --holes --walk 30 --biome wald` |
+| How long the world takes after a fast flight | The same with `--fly 480 --above 200 --stop 600`: it stops after 600 frames, and the line `arrival` says when everything was sharp |
 | Seeing it | Debug menu, page "Bild", view "Löcher": a calm color for each ring, white stripes where a coarser one stands in, **magenta** for missing land, **yellow** for cracks |
 | The state of each ring | Debug menu, page "Info": filled, cells off center, room used, whether a new version is on its way |
 | What takes how long | Debug menu, page "Ablauf": the timeline of generation, copying and GPU |
