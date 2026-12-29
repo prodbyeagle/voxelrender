@@ -10,6 +10,8 @@ pub const RATE: f32 = 120.0;
 
 /// Frames at the start that are not timed. The first one makes the rectangles of all rings at once.
 const WARM_UP: usize = 10;
+/// Pixels in a million that may be coarser than they should be in an image that counts as sharp.
+const SHARP: f64 = 1000.0;
 
 /// Holds a run to real time. The world is loaded in the background, and a run that is slower than
 /// the game would leave it more time than it has there.
@@ -70,9 +72,45 @@ pub struct Report {
     levels: [u64; brick_world::RING_LEVELS],
     /// From the start of a frame until the GPU was done with it.
     times: FrameStats,
+    arrival: Option<Arrival>,
+}
+
+/// What happens after a flight has stopped, see `--stop`.
+struct Arrival {
+    stop: usize,
+    /// The last frames in which the image was too coarse, and in which rings were not complete.
+    blurry: usize,
+    incomplete: usize,
+    /// The share of pixels that were too coarse, added up over all frames.
+    blur: f64,
 }
 
 impl Report {
+    pub fn new(stop: Option<u64>) -> Self {
+        let arrival = stop.map(|stop| {
+            let stop = stop as usize;
+            Arrival {
+                stop,
+                blurry: stop,
+                incomplete: stop,
+                blur: 0.0,
+            }
+        });
+        Self {
+            arrival,
+            ..Self::default()
+        }
+    }
+
+    /// `coverage` is the share of the world that is loaded, from 0 to 1.
+    pub fn add_coverage(&mut self, frame: usize, coverage: f32) {
+        if let Some(arrival) = &mut self.arrival
+            && coverage < 1.0
+        {
+            arrival.incomplete = arrival.incomplete.max(frame);
+        }
+    }
+
     pub fn add_frame(&mut self, frame: usize, time: Duration) {
         if frame >= WARM_UP {
             self.times.push(time.as_secs_f64() * 1000.0);
@@ -84,6 +122,13 @@ impl Report {
         self.missing.add(frame, holes.missing, holes.looked);
         self.cracks.add(frame, holes.cracks, holes.looked);
         self.coarser.add(frame, holes.coarser, holes.looked);
+        if let Some(arrival) = self.arrival.as_mut().filter(|a| frame >= a.stop) {
+            let coarser = f64::from(holes.coarser) / f64::from(holes.looked.max(1));
+            arrival.blur += coarser;
+            if coarser * 1e6 > SHARP {
+                arrival.blurry = frame;
+            }
+        }
         for (sum, count) in self.levels.iter_mut().zip(holes.levels) {
             *sum += u64::from(count);
         }
@@ -111,6 +156,15 @@ impl Report {
             info!("frame: {times}");
         }
         info!("late: {} frames", pace.late);
+        if let Some(arrival) = &self.arrival {
+            let ms = |frame: usize| (frame - arrival.stop) as f32 / RATE * 1000.0;
+            info!(
+                "arrival: sharp {:.0} ms, complete {:.0} ms, like {:.0} ms with all of it too coarse",
+                ms(arrival.blurry),
+                ms(arrival.incomplete),
+                arrival.blur / f64::from(RATE) * 1000.0,
+            );
+        }
         for ring in rings {
             info!(
                 "ring {}: {:.0} % filled, {:.0} cells off center, {:.0} % of its room used",

@@ -37,6 +37,8 @@ pub struct RingUpdate {
     pub water: Vec<WaterTexel>,
     /// Bricks to store in the pool before using the cells.
     pub bricks: Vec<(u32, Brick)>,
+    /// How many of those are in each layer of cells along z.
+    pub bricks_in_layers: Vec<usize>,
     /// Pool slots the previous version used and this one does not.
     pub freed: Vec<u32>,
 }
@@ -162,16 +164,23 @@ fn merge(a: &mut Row, b: Row) {
 /// the ring are not known and not considered.
 pub fn measure_empty_space(cells: &mut [Cell]) {
     const N: usize = RING_CELLS;
+    const ROWS: usize = N * N / 8;
     let mut solid = vec![Row::default(); N * N];
-    for (row, cells) in solid.iter_mut().zip(cells.chunks_mut(N)) {
-        for (x, cell) in cells.iter_mut().enumerate() {
-            if cell.is_empty() {
-                *cell = Cell::EMPTY;
-            } else {
-                row[x / 64] |= 1 << (x % 64);
-            }
+    thread::scope(|scope| {
+        for (rows, cells) in solid.chunks_mut(ROWS).zip(cells.chunks_mut(ROWS * N)) {
+            scope.spawn(move || {
+                for (row, cells) in rows.iter_mut().zip(cells.chunks_mut(N)) {
+                    for (x, cell) in cells.iter_mut().enumerate() {
+                        if cell.is_empty() {
+                            *cell = Cell::EMPTY;
+                        } else {
+                            row[x / 64] |= 1 << (x % 64);
+                        }
+                    }
+                }
+            });
         }
-    }
+    });
     let digits: Vec<[Vec<Row>; 3]> = thread::scope(|scope| {
         let solid = &solid;
         let workers: Vec<_> = (0..8)
@@ -182,14 +191,17 @@ pub fn measure_empty_space(cells: &mut [Cell]) {
             .map(|w| w.join().expect("measuring empty space panicked"))
             .collect()
     });
-    const ROWS: usize = N * N / 8;
     thread::scope(|scope| {
         for (chunk, cells) in cells.chunks_mut(ROWS * N).enumerate() {
-            let digits = &digits;
+            let (digits, solid) = (&digits, &solid);
             scope.spawn(move || {
                 for (i, cells) in cells.chunks_mut(N).enumerate() {
                     let row = chunk * ROWS + i;
                     for (part, cells) in cells.chunks_mut(32).enumerate() {
+                        // Half of a ring lies deep in the ground.
+                        if (solid[row][part / 2] >> (32 * (part % 2))) as u32 == u32::MAX {
+                            continue;
+                        }
                         // Bit `x` of number `i` becomes bit `i` of cell `x`.
                         let planes: [u32; 24] = std::array::from_fn(|i| {
                             (digits[i / 3][i % 3][row][part / 2] >> (32 * (part % 2))) as u32

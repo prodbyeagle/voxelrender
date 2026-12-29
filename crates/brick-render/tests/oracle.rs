@@ -457,6 +457,7 @@ fn dark_room() -> Scene {
         cells: cells.into(),
         water: vec![WaterTexel::default(); WATER_SIDE * WATER_SIDE],
         bricks: Vec::new(),
+        bricks_in_layers: vec![0; N],
         freed: Vec::new(),
     };
     let camera = Camera {
@@ -912,6 +913,69 @@ fn a_ring_left_behind_leaves_no_hole() {
     }
     // Otherwise, nothing was left out, and this test shows nothing.
     assert!(coarser[0] == 0 && coarser[3] > 1000, "{coarser:?}");
+}
+
+/// Level ground of a single material up to the middle of a ring.
+fn slab(level: usize, material: u16) -> RingUpdate {
+    const N: usize = RING_CELLS;
+    let ground = |i: usize| {
+        let is_ground = i / N % N < N / 2;
+        Cell::uniform(if is_ground { material } else { materials::AIR })
+    };
+    let mut cells: Vec<Cell> = (0..N.pow(3)).map(ground).collect();
+    measure_empty_space(&mut cells);
+    RingUpdate {
+        level,
+        origin: [-(((N * BRICK_SIZE / 2) as i32) << level); 3],
+        filled: [[0; 3], [N as i32; 3]],
+        cells: cells.into(),
+        water: vec![WaterTexel::default(); WATER_SIDE * WATER_SIDE],
+        bricks: Vec::new(),
+        bricks_in_layers: vec![0; N],
+        freed: Vec::new(),
+    }
+}
+
+/// Rings are filled as boxes. While one is not complete, nobody should see that.
+#[test]
+fn incomplete_rings_look_round() {
+    const SIDE: usize = 1600;
+    let _pool = AutoreleasePool::new();
+    let mut fine = slab(0, materials::STONE);
+    let (low, high) = (RING_CELLS as i32 / 2 - 20, RING_CELLS as i32 / 2 + 20);
+    fine.filled = [[low, 0, low], [high, RING_CELLS as i32, high]];
+    let camera = Camera {
+        position: [0.0, 250.0, 0.0],
+        yaw: 0.0,
+        pitch: -1.57,
+        fov: 1.2,
+    };
+    let mut scene = Scene::new(vec![fine, slab(1, materials::WOOD)], camera);
+    scene.output = scene.device.new_readable_texture(SIDE, SIDE);
+    let mut renderer = scene.renderer();
+    renderer.count_holes(Some(1));
+    let config = Config {
+        debug_view: 4.0,
+        ..native()
+    };
+    for _ in 0..6 {
+        scene.frame(&mut renderer, &config, Lighting::Simple, &camera);
+    }
+    let holes = renderer.holes().expect("holes are counted");
+    assert_eq!((holes.missing, holes.cracks), (0, 0), "{holes:?}");
+
+    let image = scene.output.read();
+    // Stone is gray, and wood is not.
+    let is_fine = |i: &usize| image[*i][0].abs_diff(image[*i][2]) < 20;
+    let across = (0..SIDE).map(|x| x + SIDE / 2 * SIDE).filter(is_fine);
+    let diagonal = (0..SIDE).map(|x| x * (SIDE + 1)).filter(is_fine);
+    let (across, diagonal) = (across.count() as f64, diagonal.count() as f64 * 2f64.sqrt());
+    println!("{across} pixels across, {diagonal:.0} along the diagonal");
+    // As wide as the box, which is 320 of the 342 voxels in view.
+    assert!((1400.0..1600.0).contains(&across), "{across}");
+    // A square would have 1.41.
+    let ratio = diagonal / across;
+    assert!((0.9..1.1).contains(&ratio), "{ratio}");
 }
 
 /// Flies at 30 m/s for two seconds, with rings arriving like in the game: each takes a few frames to

@@ -127,6 +127,87 @@ static ulong layer(thread const ulong *layers, int axis, int i) {
     return result;
 }
 
+// What a cell shows to its neighbor: one of its layers, ordered as `layer` has them. x is what cannot
+// be seen through, and y is water. Much less work than all of its `Solids`.
+static ulong2 face_of(const device uint *cells, const device Brick *bricks, uint at, int axis,
+                      int i) {
+    uint contents = cells[at];
+    if (contents & UNIFORM) {
+        uint material = contents >> 30 == 3 ? 0 : contents & 0xFFFF;
+        return ulong2(material != 0 && material != WATER ? ~0ul : 0, material == WATER ? ~0ul : 0);
+    }
+    const device Brick &brick = bricks[contents];
+    ulong mask = 0;
+    if (axis == 2) {
+        mask = ulong(brick.mask[2 * i]) | ulong(brick.mask[2 * i + 1]) << 32;
+    } else {
+        for (int z = 0; z < 8; z++) {
+            uint2 half_layers = uint2(brick.mask[2 * z], brick.mask[2 * z + 1]);
+            uint row;
+            if (axis == 1) {
+                row = half_layers[i >> 2] >> (8 * (i & 3)) & 0xFF;
+            } else {
+                // Gathers one bit of every byte.
+                uint2 bits = ((half_layers >> i & 0x01010101u) * 0x01020408u) >> 24 & 15;
+                row = bits.x | bits.y << 4;
+            }
+            mask |= ulong(row) << (8 * z);
+        }
+    }
+    uint special = 0;
+    uint wet = 0;
+    for (uint k = 0; k < 16; k++) {
+        uint material = brick.palette[k];
+        special |= uint(material == WATER || (material & PLANT)) << k;
+        wet |= uint(material == WATER) << k;
+    }
+    if (special == 0) return ulong2(mask, 0);
+    ulong2 result = ulong2(mask, 0);
+    for (ulong left = mask; left != 0; left &= left - 1) {
+        int bit = int(ctz(left));
+        int3 voxel = axis == 0   ? int3(i, bit & 7, bit >> 3)
+                     : axis == 1 ? int3(bit & 7, i, bit >> 3)
+                                 : int3(bit & 7, bit >> 3, i);
+        uint slot = brick.indices[voxel.y + 8 * voxel.z] >> (4 * voxel.x) & 15;
+        if (!(special >> slot & 1)) continue;
+        result.x &= ~(1ul << bit);
+        if (wet >> slot & 1) result.y |= 1ul << bit;
+    }
+    return result;
+}
+
+// One bit for each layer along an axis that may show something in a direction, going by the voxels in
+// front of it in the same brick. Most layers of most bricks show nothing.
+static uint shown_layers(thread const Solids &solids, bool is_water, int axis, bool negative) {
+    ulong all = 0;
+    uint result = 0;
+    for (int z = 0; z < 8; z++) {
+        ulong own = is_water ? solids.water[z] : solids.opaque[z];
+        if (own == 0) continue;
+        int from = axis == 2 ? (negative ? z - 1 : z + 1) : z;
+        ulong front = 0;
+        if (from >= 0 && from < 8) {
+            front = solids.opaque[from];
+            if (is_water) front |= solids.water[from];
+        }
+        if (axis == 0) {
+            front =
+                negative ? front << 1 & 0xFEFEFEFEFEFEFEFEul : front >> 1 & 0x7F7F7F7F7F7F7F7Ful;
+        } else if (axis == 1) {
+            front = negative ? front << 8 : front >> 8;
+        }
+        ulong shown = own & ~front;
+        all |= shown;
+        result |= uint(shown != 0) << z;
+    }
+    if (axis == 2) return result;
+    uint half_bits = uint(all) | uint(all >> 32);
+    if (axis == 0) return (half_bits | half_bits >> 8 | half_bits >> 16 | half_bits >> 24) & 0xFF;
+    result = 0;
+    for (int y = 0; y < 8; y++) result |= uint((all >> (8 * y) & 0xFF) != 0) << y;
+    return result;
+}
+
 // Covers everything in `must` with rectangles, which may also cover what is in `may`. Each takes 15
 // bits: the layer, the first corner along both axes, and the sizes minus one.
 static uint cover(ulong must, ulong may, uint slice, thread ushort *quads, uint count) {
@@ -198,20 +279,21 @@ kernel void build_mesh(const device uint *cells [[buffer(0)]],
         bool is_water = side == WATER_SIDE_INDEX;
         int axis = is_water ? 1 : int(side >> 1);
         bool negative = !is_water && side & 1;
+        uint shown = shown_layers(solids, is_water, axis, negative);
         int next = cell[axis] + (negative ? -1 : 1);
         // What lies beyond the ring is unknown. There is nothing to see there.
         ulong beyond = ~0ul;
-        if (next >= step.first[axis] && next < step.end[axis]) {
-            Solids other =
-                solids_of(cells, bricks, index + (negative ? -strides[axis] : strides[axis]));
-            beyond = layer(other.opaque, axis, negative ? 7 : 0);
-            if (is_water) beyond |= layer(other.water, axis, 0);
+        bool asks_neighbor = shown >> (negative ? 0 : 7) & 1;
+        if (asks_neighbor && next >= step.first[axis] && next < step.end[axis]) {
+            uint other = index + (negative ? -strides[axis] : strides[axis]);
+            ulong2 face = face_of(cells, bricks, other, axis, negative ? 7 : 0);
+            beyond = is_water ? face.x | face.y : face.x;
         }
         thread ushort found[256];
         uint count = 0;
-        for (int i = 0; i < 8; i++) {
+        for (; shown != 0; shown &= shown - 1) {
+            int i = int(ctz(shown));
             ulong own = layer(is_water ? solids.water : solids.opaque, axis, i);
-            if (own == 0) continue;
             int j = negative ? i - 1 : i + 1;
             ulong front = beyond;
             if (j >= 0 && j < 8) {
@@ -416,6 +498,20 @@ kernel void prepare_cull(const device uint2 *counts [[buffer(0)]],
 
 // Collects the rectangles that may be seen. The first round leaves out clusters that were hidden in
 // the last image. The second one looks at those again, now that most of this image is known.
+// Whether a ring shows all cells of a cube, given by its middle and half its width in cells of the ring.
+// Rings are filled as boxes, but one that is not complete yet only shows the ellipse that fits in seen
+// from above: straight edges would catch the eye. `more` makes it that many cells wider.
+static bool shows_cells(constant Ring &ring, float3 middle, float half_width, float more) {
+    float3 first = float3(ring.first.xyz);
+    float3 end = float3(ring.end.xyz);
+    if (any(middle - half_width < first) || any(middle + half_width > end)) return false;
+    // To the middle of the outermost cells.
+    float beyond = half_width - 0.5;
+    if (length(abs(middle - float(RING_CELLS / 2)) + beyond) > MESH_REACH) return false;
+    float2 away = abs(middle.xz - (first.xz + end.xz) * 0.5) + beyond;
+    return length(away / ((end.xz - first.xz) * 0.5 + more)) <= 1.0;
+}
+
 kernel void cull(const device Cluster *clusters [[buffer(0)]],
                  const device ushort *quads [[buffer(1)]], device CullGroups *groups [[buffer(2)]],
                  device uint2 *visible [[buffer(3)]], device DrawArguments *draws [[buffer(4)]],
@@ -453,11 +549,11 @@ kernel void cull(const device Cluster *clusters [[buffer(0)]],
             // lags behind a fast camera, and this is too far from its middle.
             constant Ring &finer = frame.rings[level - 1];
             float3 corner = (low - finer.low.xyz) / (4.0 * scale);
-            bool is_filled = all(corner >= float3(finer.first.xyz)) &&
-                             all(corner + 2.0 <= float3(finer.end.xyz));
-            float3 outermost = abs(corner + 1.0 - float(RING_CELLS / 2)) + 0.5;
-            if (is_filled && length(outermost) <= MESH_REACH) return;
+            if (shows_cells(finer, corner + 1.0, 1.0, 0.0)) return;
         }
+        // Reaches a little under the coarser ring, which stands in for the rest.
+        if (!all_levels && ring.low.w != 2.0 && !shows_cells(ring, float3(cell) + 0.5, 0.5, 1.0))
+            return;
         if (is_out_of_view(frame.camera, middle, 6.93 * scale)) return;
         if (frame.history > 0 &&
             is_hidden(tiles, frame.previous, frame.size, low - frame.previous.position.xyz,

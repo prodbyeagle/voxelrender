@@ -23,8 +23,10 @@ const SHIFT_CELLS: i32 = 8;
 /// How far the viewer may be from a ring's center before it moves, in cells. More than half a
 /// step, so that walking back and forth across a line does not move the ring every time.
 const SLACK_CELLS: i32 = 6;
-/// A ring starts as a box of this many cells around the viewer, and then grows to its full size in
-/// steps. The first box takes a fraction of the time, and holds what matters most.
+/// A ring starts as a tower this many cells wide around the viewer, and then grows to its full size
+/// in steps. The first one takes a fraction of the time, and holds what matters most. It has the full
+/// height, as most of the time goes into columns of land, and each would be worked out once more for
+/// every step upwards.
 const CORE_CELLS: i32 = 56;
 const GROW_CELLS: i32 = 48;
 /// A ring is no use once the viewer is this close to the end of what is filled, in cells.
@@ -135,19 +137,19 @@ impl Builder {
             }
             return Some(self.start(level, focus));
         }
-        // Then the one that needs it most: rings that are off center, or not full yet.
-        let (level, _) = (0..focus.rings)
-            .filter(|level| self.surrounds(*level, focus.position))
-            .map(|level| (level, self.urgency(level, focus)))
-            .filter(|(_, urgency)| *urgency >= 1.0)
-            .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        // Then the one that lacks the most: rings that are off center, or not full yet. Of several
+        // that lack the same, the finest, as detail close to the viewer is easier to notice.
+        let (_, Reverse(level)) = (0..focus.rings)
+            .filter_map(|level| Some((self.missing(level, focus)?, Reverse(level))))
+            .max()?;
         Some(self.improve(level, focus))
     }
 
     /// Builds the core of a ring from nothing.
     fn start(&mut self, level: usize, focus: Focus) -> RingUpdate {
         let half = CORE_CELLS / 2;
-        let core = [[CELLS / 2 - half; 3], [CELLS / 2 + half; 3]];
+        let (low, high) = (CELLS / 2 - half, CELLS / 2 + half);
+        let core = [[low, 0, low], [high, CELLS, high]];
         let filled = if focus.at_once { FULL } else { core };
         self.build(level, centered(level, focus.target(level)), filled)
     }
@@ -208,17 +210,18 @@ impl Builder {
         distance.unwrap_or(0)
     }
 
-    /// Work with an urgency of less than 1 can wait.
-    fn urgency(&self, level: usize, focus: Focus) -> f32 {
+    /// How many cells are missing between what is filled of a ring and where it should end, on the
+    /// side where it is the most. A coarser ring stands in for them. All rings take up about as much
+    /// of the image, so this says how much of it is too coarse. `None` if the ring can wait.
+    fn missing(&self, level: usize, focus: Focus) -> Option<i32> {
         let ring = self.rings[level].as_ref().expect("the ring is loaded");
-        let shift = self.off_center(level, focus) as f32 / (SLACK_CELLS + 1) as f32;
-        // Detail close to the viewer is easier to notice.
-        let growth = 1.4 - 0.04 * level as f32;
-        if ring.is_full() {
-            shift
-        } else {
-            shift.max(growth)
+        if ring.is_full() && self.off_center(level, focus) <= SLACK_CELLS {
+            return None;
         }
+        let at = ring.cell_at(level, focus.target(level));
+        let [low, high] = ring.filled;
+        let reach = (0..3).map(|a| (at[a] - low[a]).min(high[a] - at[a])).min();
+        reach.map(|reach| CELLS / 2 - reach)
     }
 
     /// Builds a ring so that the given box is filled.
@@ -272,6 +275,7 @@ impl Builder {
         trace::since(Lane::Generation, "Füllen", Some(level as u8), phase);
 
         let phase = Instant::now();
+        let bricks_in_layers = new_bricks.iter().map(Vec::len).collect();
         let mut bricks = Vec::new();
         let mut dropped = 0;
         for (index, brick) in new_bricks.into_iter().flatten() {
@@ -341,6 +345,7 @@ impl Builder {
             cells,
             water,
             bricks,
+            bricks_in_layers,
             freed,
         }
     }
@@ -636,6 +641,30 @@ mod tests {
             assert_eq!(builder.advance(at(100)).unwrap().level, level);
             assert!(builder.surrounds(level, [0, 100, 0]));
         }
+    }
+
+    /// A ring that is a little off center can wait for those of which there is only the core.
+    #[test]
+    fn the_ring_that_lacks_the_most_comes_first() {
+        const COARSEST: usize = 5;
+        let mut builder = Builder::new(world(), 8);
+        let at = |x| Focus {
+            position: [x, 100, 0],
+            velocity: [0; 3],
+            at_once: false,
+            rings: COARSEST + 1,
+        };
+        settle(&mut builder, at(0));
+        // Two steps of the coarsest ring. The finest ones are far behind then.
+        let there = at((2 * SHIFT_CELLS * BRICK_SIZE as i32) << COARSEST);
+        while !(0..=COARSEST).all(|level| builder.surrounds(level, there.position)) {
+            builder.advance(there);
+        }
+        assert!(!builder.rings[0].as_ref().unwrap().is_full());
+        assert!(builder.off_center(COARSEST, there) > SLACK_CELLS);
+        let order: Vec<_> = std::iter::from_fn(|| Some(builder.advance(there)?.level)).collect();
+        assert_eq!(order.last(), Some(&COARSEST), "{order:?}");
+        assert!(order.len() > 4, "{order:?}");
     }
 
     #[test]
