@@ -18,6 +18,8 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
     <key>CFBundleExecutable</key><string>brickstorm</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleIconName</key><string>AppIcon</string>
     <key>CFBundleIdentifier</key><string>io.github.prodbyeagle.brickstorm</string>
     <key>CFBundleName</key><string>Brickstorm</string>
     <key>CFBundlePackageType</key><string>APPL</string>
@@ -29,6 +31,12 @@ cat >"$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint -s "$app/Contents/Info.plist"
+
+# The icon is an Icon Composer file. actool writes nothing and says nothing if it cannot find it.
+xcrun actool assets/AppIcon.icon --compile "$app/Contents/Resources" --app-icon AppIcon \
+    --platform macosx --minimum-deployment-target 26.0 \
+    --output-partial-info-plist target/AppIcon.plist --errors --warnings >/dev/null
+test -f "$app/Contents/Resources/Assets.car"
 
 # Signed for nobody, which Apple silicon needs to run it at all. It is not notarized.
 codesign --force --sign - "$app"
