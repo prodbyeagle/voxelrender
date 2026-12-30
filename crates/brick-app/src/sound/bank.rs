@@ -129,9 +129,18 @@ fn belongs(path: &Path, name: &str) -> bool {
     })
 }
 
+/// Where the sounds are: in the app, if the game runs from one, and else in the repository.
+fn folder() -> PathBuf {
+    let exe = std::env::current_exe().ok();
+    let bundled = exe.and_then(|exe| Some(exe.parent()?.parent()?.join("Resources/sounds")));
+    bundled
+        .filter(|folder| folder.is_dir())
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds"))
+}
+
 /// Everything in `assets/sounds`, in order.
 pub fn files() -> Vec<PathBuf> {
-    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sounds");
+    let directory = folder();
     let entries = match fs::read_dir(&directory) {
         Ok(entries) => entries,
         Err(e) => {

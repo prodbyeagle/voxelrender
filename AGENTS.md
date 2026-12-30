@@ -24,6 +24,7 @@ Each crate has a version `YY.M.N`: year, month, and a running number, for exampl
 
 - Open a pull request against `main`. Do not push commits onto `main`.
 - GitHub Actions runs `scripts/lint.sh` on Linux, on every pull request and on every push to `main`: format, Clippy and zero crates. It runs no tests and builds no game, as its Macs are often not available.
+- Every push to `main` also builds `Brickstorm.app` on a Mac and publishes it as a release, see `.github/workflows/release.yml`. It checks nothing.
 - Say in the pull request that `scripts/check.sh` passed on the Mac, and for which commit.
 - Merge only when both are green: `scripts/lint.sh` on GitHub, and `scripts/check.sh` on the Mac.
 
@@ -57,4 +58,5 @@ cannot load skills read the `SKILL.md` instead.
 | `scripts/check.sh` | `scripts/lint.sh`, tests, release build. Needs a Mac |
 | `scripts/lint.sh` | Format, Clippy, zero crates. Runs anywhere |
 | `scripts/format.sh` | `cargo fmt` and `clang-format` for `*.metal` |
+| `scripts/bundle.sh` | Release build as `target/Brickstorm.app`, zipped. Needs a Mac |
 | `crates/` | Workspace members |

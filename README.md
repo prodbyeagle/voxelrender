@@ -8,6 +8,8 @@ Brickstorm, a path-traced voxel renderer in Rust for Macs with Apple silicon. It
 cargo run --release
 ```
 
+Or download `Brickstorm.app` from the [latest release](https://github.com/prodbyeagle/voxelrender/releases/latest), for macOS 26 or later. It is not notarized, so macOS blocks it at first: allow it in System Settings under Privacy & Security.
+
 | Input | Action |
 |---|---|
 | Mouse | Look around |
