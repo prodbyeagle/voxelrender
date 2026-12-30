@@ -77,7 +77,7 @@ Larger plans keep their own files:
 
 In this order. Each item is one branch. Nothing from **Later** starts while one of these is open.
 
-1. Measure generation and rendering with `brick-bench` on a quiet Mac, with everything merged.
+1. Grass and flowers get new models, in `brick-plants`. It needs a frame time budget first, as the first plants cost more than planned. Today they cost 0.8 to 1.1 ms.
 
 ## Saving worlds
 
@@ -105,21 +105,19 @@ Built on 2026-12-27, in `crates/brick-app/src/saves.rs`. Every world has a folde
 - **Options stay away from all this.** With any option, as `brick-bench` uses them, the game starts from the defaults and saves nothing. `--saves FOLDER` keeps everything in another folder, for tests.
 - **Files from before** were in the folder that the game was started from. On the first start, when `Brickstorm` does not exist yet, they are copied from there, with one world for each seed. The old ones stay. If one of them cannot be read, the game says which and does not start, so that nothing is left behind.
 
-There is no file for changes to the land and none for an inventory, as building and digging are not decided. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
+There is no file for changes to the land and none for an inventory, as building and digging are not planned for now. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
 
 ## Open decisions
 
 These block later work. No code until each is decided.
 
-1. **How does one build and dig?** The game is a survival game, see **Goal**, and gold comes from mines. A voxel is 7.5 cm, too small to place or break one by one. One idea is bricks of 8³ voxels, 60 cm wide. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
-2. **Do grass and flowers get new models?** Plants work and cost 0.8 to 1.1 ms. A remake needs a budget before it starts, as the first plants cost more than planned.
-3. **When does life come in?** Animals, monsters, a visible hand, inventory and fighting need that decision, and a way to draw things that move. They also need frame time that the current views still have to spare.
+1. **When does life come in?** Animals, monsters, a visible hand, inventory and fighting need that decision, and a way to draw things that move. They also need frame time that the current views still have to spare.
 
 ## Later
 
 Only after **Now** and the decisions above.
 
-- **Grass and flowers**, if the remake is chosen. Same crate as today, `brick-plants`.
+- **Building and digging**, not now. A voxel is 7.5 cm, too small to place or break one by one. One idea is bricks of 8³ voxels, 60 cm wide. [#11](https://github.com/prodbyeagle/voxelrender/issues/11)
 - **Weather:** rain, snow, thunderstorms. Rain already exists as a particle file. [`docs/particles.md`](docs/particles.md)
 - **Wind** in leaves of trees, and rain that the wind moves.
 - **A hand**, and what it holds. The hand is visible and moves. Nine slots at the bottom, inventory on E.
