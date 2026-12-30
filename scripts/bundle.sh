@@ -1,7 +1,7 @@
 #!/bin/sh
 # Builds the app and zips it into target/. Needs a Mac.
 #   scripts/bundle.sh [release|nightly|dev]
-# Each has its own name and icon color, so that all three can be installed. They share the saves.
+# Each has its own name and icon, so that all three can be installed. They share the saves.
 # `dev` keeps the debug assertions.
 set -eu
 cd "$(dirname "$0")/.."
@@ -9,11 +9,9 @@ cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/brick-app/Cargo.toml)
 channel=${1:-release}
 case $channel in
-release) name="Brickstorm" file="Brickstorm" id="" color="" profile=release ;;
-nightly) name="Brickstorm Nightly" file="Brickstorm-Nightly" id=.nightly profile=release
-    color="srgb:0.17000,0.11000,0.30000,1.00000" ;;
-dev) name="Brickstorm Dev" file="Brickstorm-Dev" id=.dev profile=dev
-    color="srgb:0.34000,0.09000,0.08000,1.00000" ;;
+release) name="Brickstorm" file="Brickstorm" id="" profile=release ;;
+nightly) name="Brickstorm Nightly" file="Brickstorm-Nightly" id=.nightly profile=release ;;
+dev) name="Brickstorm Dev" file="Brickstorm-Dev" id=.dev profile=dev ;;
 *)
     echo "usage: scripts/bundle.sh [release|nightly|dev]" >&2
     exit 1
@@ -52,8 +50,9 @@ plutil -lint -s "$app/Contents/Info.plist"
 # The icon is an Icon Composer file. actool writes nothing and says nothing if it cannot find it.
 mkdir -p target/icon
 cp -R assets/AppIcon.icon target/icon/
-if [ -n "$color" ]; then
-    sed -i '' "s/\"automatic-gradient\" : \"[^\"]*\"/\"automatic-gradient\" : \"$color\"/" target/icon/AppIcon.icon/icon.json
+# Nightly and dev have the same block before their own background.
+if [ "$channel" != release ]; then
+    cp "assets/AppIcon.$channel.json" target/icon/AppIcon.icon/icon.json
 fi
 xcrun actool target/icon/AppIcon.icon --compile "$app/Contents/Resources" --app-icon AppIcon \
     --platform macosx --minimum-deployment-target 26.0 \
