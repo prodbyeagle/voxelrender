@@ -1,6 +1,7 @@
 name: Release
 
-# Every merged pull request is a push to main. Nothing is tested here, see `scripts/check.sh`.
+# Every merged pull request is a push to main, and gives a nightly with a debug build. A release is
+# started by hand, under Actions. Nothing is tested here, see `scripts/check.sh`.
 on:
   push:
     branches: [main]
@@ -15,26 +16,43 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  publish:
     if: github.ref == 'refs/heads/main'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
+    env:
+      NIGHTLY: ${{ github.event_name == 'push' }}
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
         run: rustup toolchain install
 
-      - name: Build the app
-        run: scripts/bundle.sh
+      - name: Build the apps
+        run: |
+          if [ "$NIGHTLY" = true ]; then
+            scripts/bundle.sh nightly
+            scripts/bundle.sh dev
+          else
+            scripts/bundle.sh release
+          fi
 
-      - name: Publish the release
+      - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/brick-app/Cargo.toml)
-          tag="v$version-$GITHUB_RUN_NUMBER"
-          gh release create "$tag" target/Brickstorm.zip \
-            --target "$GITHUB_SHA" \
-            --title "Brickstorm $version ($GITHUB_RUN_NUMBER)" \
-            --generate-notes --latest
+          if [ "$NIGHTLY" = true ]; then
+            tag="nightly-$version-$GITHUB_RUN_NUMBER"
+            title="Brickstorm Nightly $version ($GITHUB_RUN_NUMBER)"
+            kind=--prerelease
+          else
+            tag="v$version-$GITHUB_RUN_NUMBER"
+            title="Brickstorm $version ($GITHUB_RUN_NUMBER)"
+            kind=--latest
+          fi
+          # The changelog starts at the last one of the same kind.
+          last=$(gh release list --limit 100 --json tagName,isPrerelease \
+            --jq "map(select(.isPrerelease == $NIGHTLY))[0].tagName // empty")
+          gh release create "$tag" target/*.zip --target "$GITHUB_SHA" --title "$title" $kind \
+            --generate-notes ${last:+--notes-start-tag "$last"}
