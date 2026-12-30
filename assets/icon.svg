@@ -1,4 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#0284c7"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">V</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <rect width="1024" height="1024" rx="224" fill="#16262d"/>
+  <path d="M512.0 188.0 L792.6 350.0 L652.3 431.0 L512.0 350.0 L371.7 431.0 L231.4 350.0 Z" fill="#e8ecea"/>
+  <path d="M512.0 512.0 L652.3 593.0 L512.0 674.0 L371.7 593.0 Z" fill="#e8ecea"/>
+  <path d="M231.4 674.0 L512.0 836.0 L512.0 674.0 L371.7 593.0 L371.7 431.0 L231.4 350.0 Z" fill="#aab6b5"/>
+  <path d="M512.0 512.0 L652.3 593.0 L652.3 431.0 L512.0 350.0 Z" fill="#aab6b5"/>
+  <path d="M792.6 674.0 L512.0 836.0 L512.0 674.0 L652.3 593.0 L652.3 431.0 L792.6 350.0 Z" fill="#7b898b"/>
+  <path d="M512.0 512.0 L371.7 593.0 L371.7 431.0 L512.0 350.0 Z" fill="#7b898b"/>
+  <path d="M512.0 392.1 L618.6 453.7 L512.0 515.2 L405.4 453.7 Z" fill="#f6d89a"/>
+  <path d="M405.4 576.8 L512.0 638.4 L512.0 515.2 L405.4 453.7 Z" fill="#dfae58"/>
+  <path d="M618.6 576.8 L512.0 638.4 L512.0 515.2 L618.6 453.7 Z" fill="#b9873a"/>
 </svg>
