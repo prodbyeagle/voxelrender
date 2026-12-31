@@ -75,7 +75,7 @@ pub struct Biome {
     pub dunes: f32,
     /// Share of the steps that mountains are cut into, from 0 to 1.
     pub terraces: f32,
-    /// How high cliffs and mesas are, 1 for normal.
+    /// How high cliffs are, 1 for normal, and how common mesas are, from 0 to 1.
     pub cliffs: f32,
     pub mesas: f32,
     /// Land that only weird biomes have, 1 for normal: pillars of rock, gorges, round hills, and

@@ -307,11 +307,13 @@ fn meadow() -> Scene {
 fn forest(seed: u32, plants: f32) -> (Arc<Terrain>, [i32; 2]) {
     let (mut biomes, trees) = brick_gen::included();
     biomes.retain(|biome| biome.name == "Wald");
-    let settings = WorldSettings {
+    let mut settings = WorldSettings {
         seed,
         plants,
         ..WorldSettings::default()
     };
+    // The land of these forests has cliffs, whatever new worlds have.
+    settings.shape.cliffs = 1.0;
     let terrain = Terrain::new(settings, biomes, &trees);
     let spot = terrain.find_spot([0, 0], None).unwrap();
     (Arc::new(terrain), spot)
