@@ -699,8 +699,8 @@ impl Terrain {
         // Dunes have sharp crests. Low ones beyond deserts would run across the land as lines.
         slow.dunes *= dunes * smoothstep(0.25, 0.6, dunes);
         slow.cliffs *= cliffs;
-        // Low ones would be single steps in the ground.
-        slow.mesas *= mesas * smoothstep(0.2, 0.5, mesas);
+        // At the edge of their biome there are fewer, not lower ones.
+        slow.mesa_share *= smoothstep(0.35, 0.6, mesas);
         slow.terraces = terraces;
         slow
     }
@@ -2574,7 +2574,15 @@ mod tests {
     /// biome, and coarse ones the surface on top.
     #[test]
     fn bared_bricks_below_the_soil_show_their_rock() {
-        let terrain = Terrain::with_seed(1);
+        // Steps in the ground, which the land of a new world has few of.
+        let (biomes, trees) = included();
+        let mut settings = WorldSettings {
+            seed: 1,
+            ..WorldSettings::default()
+        };
+        settings.shape.cliffs = 1.0;
+        settings.shape.mesas = 1.0;
+        let terrain = Terrain::new(settings, biomes, &trees);
         let biomes = terrain.biomes();
         let desert = biomes.iter().position(|b| b.name == "Wüste").unwrap();
         let spot = terrain.find_spot([0, 0], Some(desert)).unwrap();

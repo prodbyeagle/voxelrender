@@ -181,7 +181,7 @@ mod size {
     pub const BUMPS: f32 = 0.14;
     pub const DUNES: f32 = 1.8;
     pub const CLIFFS: f32 = 4.8;
-    pub const MESAS: f32 = 10.5;
+    pub const MESAS: f32 = 7.4;
     /// Between the ledges in walls of rock, and between the walls themselves, as a share of the height
     /// of the mountains.
     pub const LEDGE: f32 = 4.2;
@@ -197,6 +197,8 @@ mod size {
     /// Rivers: half the width of the water, and the depth.
     pub const RIVER: f32 = 2.6;
     pub const RIVER_DEPTH: f32 = 1.2;
+    /// Further away than the sides of any valley reach.
+    pub const RIVER_END: f32 = 60.0;
     /// Banks rise this steeply from the water to this height, and the sides of the valley from
     /// there.
     pub const BANK_SLOPE: f32 = 0.4;
@@ -221,6 +223,8 @@ pub struct Slow {
     pub tilt: [f32; 2],
     /// Rivers run where this noise is 0. It comes with how fast it changes along x and z, per meter.
     pub river: [f32; 3],
+    /// So many meters are added to the distance to rivers, where they end.
+    pub river_end: f32,
     /// How wide a river here would be, from 0 to 1.
     pub stream: f32,
     /// From 0 on land to 1 in a lake.
@@ -231,6 +235,9 @@ pub struct Slow {
     /// Height of cliffs, and of mesas, in meters.
     pub cliffs: f32,
     pub mesas: f32,
+    /// How much of the land can have mesas, from 0 to 1. Where it is less, there are fewer and smaller
+    /// ones, but not lower ones: those would be steps in the ground without a reason.
+    pub mesa_share: f32,
     /// As in [`Landform`].
     pub towers: f32,
     pub canyons: f32,
@@ -257,12 +264,14 @@ impl Slow {
             mountains: mix(a.mountains, b.mountains),
             tilt: std::array::from_fn(|i| mix(a.tilt[i], b.tilt[i])),
             river: std::array::from_fn(|i| mix(a.river[i], b.river[i])),
+            river_end: mix(a.river_end, b.river_end),
             stream: mix(a.stream, b.stream),
             lake: mix(a.lake, b.lake),
             hills: mix(a.hills, b.hills),
             dunes: mix(a.dunes, b.dunes),
             cliffs: mix(a.cliffs, b.cliffs),
             mesas: mix(a.mesas, b.mesas),
+            mesa_share: mix(a.mesa_share, b.mesa_share),
             towers: mix(a.towers, b.towers),
             canyons: mix(a.canyons, b.canyons),
             domes: mix(a.domes, b.domes),
@@ -280,7 +289,7 @@ impl Slow {
     /// Distance to the middle of the nearest river, in meters, if there are rivers.
     pub fn river_distance(&self) -> f32 {
         let [value, dx, dz] = self.river;
-        value.abs() / dx.hypot(dz).max(1e-7)
+        value.abs() / dx.hypot(dz).max(1e-7) + self.river_end
     }
 }
 
@@ -494,9 +503,11 @@ impl Land {
     fn mountain_map(&self, x: f64, z: f64) -> [f32; 3] {
         let chain = self.chains.sum(x, z, 0.0);
         let range = self.ranges.sum(x, z, 0.0);
-        let away = -chain[0].signum() * 1.6 * 0.55;
+        // The crest is round: √(n² + k²) instead of |n|. A sharp one was a straight line in the land.
+        let length = (chain[0] * chain[0] + 0.06 * 0.06).sqrt();
+        let away = -chain[0] / length * 1.6 * 0.55;
         [
-            0.55 + chain[0] * away + range[0] * 0.8,
+            0.55 - length * 1.6 * 0.55 + range[0] * 0.8,
             chain[1] * away + range[1] * 0.8,
             chain[2] * away + range[2] * 0.8,
         ]
@@ -528,18 +539,21 @@ impl Land {
         );
         // Hills gather at the foot of mountains, too.
         let foothills = smoothstep(0.0, 0.5, rise);
-        let hills = hilly.max(foothills) * (1.0 - 0.7 * rise);
+        // Together, without the edge that the larger of both has where they change places.
+        let hills = (hilly + foothills - hilly * foothills) * (1.0 - 0.7 * rise);
         let hills = size::HILLS * shape.hill_height.max(0.0) * hills;
 
         let mut river = [0.0, 0.0, 1.0];
+        let mut river_end = 0.0;
         let mut stream = 0.0;
         if let Some(rivers) = &self.rivers {
             let place = self.bend(warped);
             let [value, dx, dz] = rivers.sum(place.at[0], place.at[1], 0.0);
             // Where the moves fold the land over itself, a river would show up several times, as
-            // pieces of rings. It fades out there instead, by seeming further away.
-            let fade = smoothstep(0.08, 0.3, place.squeeze());
-            let [dx, dz] = place.slope([dx, dz]).map(|d| d * fade);
+            // pieces of rings. It ends there instead, by seeming further away. That has to be added to
+            // the distance: a factor makes rivers narrow, until they are cracks as deep as before.
+            river_end = size::RIVER_END * smoothstep(0.3, 0.08, place.squeeze());
+            let [dx, dz] = place.slope([dx, dz]);
             river = [value, dx, dz];
             stream = 0.5 + 0.5 * self.streams.sum(wx, wz, 0.0)[0] * 1.4;
             // Rivers run in valleys between mountains, instead of cutting through them.
@@ -563,7 +577,8 @@ impl Land {
             let threshold = 0.6 - 0.13 * shape.lakes;
             // Land sinks towards lakes, or their banks would be walls where the land is high.
             let basin = smoothstep(threshold - 0.4, threshold - 0.02, map);
-            ground += (0.16 - inland).min(0.0) * basin;
+            let above = inland - 0.16;
+            ground -= 0.5 * (above + (above * above + 0.0016).sqrt()) * basin;
             smoothstep(threshold, threshold + 0.16, map)
                 * smoothstep(0.02, 0.12, inland)
                 * smoothstep(14.0, 4.0, mountains)
@@ -581,13 +596,15 @@ impl Land {
             mountains,
             tilt,
             river,
+            river_end,
             stream: stream.clamp(0.0, 1.0),
             lake,
             hills,
             dunes: size::DUNES * shape.dunes.max(0.0),
             // Not where the land sinks into the sea, or beaches would end at walls.
             cliffs: size::CLIFFS * shape.cliffs.max(0.0) * smoothstep(0.03, 0.14, inland),
-            mesas: size::MESAS * shape.mesas.max(0.0) * smoothstep(0.03, 0.14, inland),
+            mesas: size::MESAS * shape.mesas.max(0.0),
+            mesa_share: smoothstep(0.03, 0.14, inland),
             towers: shape.towers.max(0.0),
             canyons: shape.canyons.max(0.0),
             domes: shape.domes.max(0.0),
@@ -653,7 +670,11 @@ impl Land {
         let [low, high] = self.mountain_range;
         let [sum, dx, dz] = self.ridge_sum(x, z, detail);
         let size = high - low;
-        [((sum - low) / size).clamp(0.0, 1.0), dx / size, dz / size]
+        // Bent into the range instead of cut off, or flat spots would have a sharp edge.
+        let (above_low, bend_low) = above_zero((sum - low) / size);
+        let (below_high, bend_high) = above_zero(1.0 - above_low);
+        let bend = bend_low * bend_high / size;
+        [1.0 - below_high, dx * bend, dz * bend]
     }
 
     /// Octaves of noise with a crest where each of them is 0. Finer ones only show near the crests of
@@ -699,14 +720,17 @@ impl Land {
         let [ridge, dx, dz] = self.ridges(x, z, detail);
         // Ridges reach further out into the plain than the valleys between them. The foot is
         // rounded off.
-        let above = rise - 0.95 * (1.0 - ridge);
-        let above = 0.5 * (above + (above * above + 0.006).sqrt());
+        let foot = |above: f32| 0.5 * (above + (above * above + 0.006).sqrt());
+        let valley = -0.95 * (1.0 - ridge);
+        // Without what the rounding leaves where mountains begin, or they would begin with a step.
+        let above = foot(rise + valley) - foot(valley);
         let along = |ridge: f32, tilt: f32| ridge * 0.95 * highest + tilt;
         let slope = along(dx, slow.tilt[0]).hypot(along(dz, slow.tilt[1]));
         let mut height = above * highest;
 
-        let steepness = shape.steepness.clamp(0.0, 1.0);
-        if steepness > 0.01 && height > 0.5 {
+        // Rock grows out of the foot, which is as smooth as the land around it.
+        let steepness = shape.steepness.clamp(0.0, 1.0) * smoothstep(0.5, 3.0, height);
+        if steepness > 0.0 {
             // Rock breaks into blocks with corners. Moving them sideways makes ribs and clefts, which
             // show more the steeper it is.
             let clefts = self.clefts.sum(x, z, detail)[0];
@@ -753,15 +777,15 @@ impl Land {
         let shape = &self.shape;
         let [x, z, detail] = [x, z, detail].map(|c| c / f64::from(self.scale));
         let mut raised = 0.0;
-        if slow.mountains > 0.05 {
+        if slow.mountains > 0.0 {
             raised += self.mountain(slow, x, z, detail);
         }
         let mut rolling = 0.0;
-        if slow.hills > 0.02 || slow.cliffs > 0.05 {
+        if slow.hills > 0.0 || slow.cliffs > 0.0 {
             rolling = smoothstep(-0.55, 0.55, self.hills.sum(x, z, detail)[0]);
             raised += slow.hills * rolling;
         }
-        if slow.cliffs > 0.05 {
+        if slow.cliffs > 0.0 {
             // Steep where the noise gets above 0, and gently down again further on. Hills decide
             // where along the line the cliff is high, so that it starts and ends somewhere.
             let line = self.cliffs.sum(x, z, detail)[0];
@@ -769,9 +793,9 @@ impl Land {
             let cliff = ledges * smoothstep(0.5, 0.05, line);
             raised += slow.cliffs * cliff * smoothstep(0.5, 0.66, rolling);
         }
-        if slow.mesas > 0.05 {
+        if slow.mesas > 0.0 && slow.mesa_share > 0.0 {
             // Two storeys with flat tops.
-            let mesa = self.mesas.sum(x, z, detail)[0];
+            let mesa = self.mesas.sum(x, z, detail)[0] - 0.9 * (1.0 - slow.mesa_share);
             let storeys = smoothstep(0.16, 0.185, mesa) * 0.6 + smoothstep(0.31, 0.335, mesa) * 0.4;
             raised += slow.mesas * storeys;
         }
@@ -988,6 +1012,12 @@ impl Land {
 fn smooth_rise(from: f32, to: f32, x: f32) -> (f32, f32) {
     let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
     (t * t * (3.0 - 2.0 * t), 6.0 * t * (1.0 - t) / (to - from))
+}
+
+/// The larger of 0 and `x`, but round where the two meet, and how fast it changes.
+fn above_zero(x: f32) -> (f32, f32) {
+    let length = (x * x + 0.004).sqrt();
+    (0.5 * (x + length), 0.5 * (1.0 + x / length))
 }
 
 /// Steps of some height, level for the given share of their width and rising in the rest. On average,
@@ -1267,5 +1297,57 @@ mod tests {
         assert!(weird[3] > 0.1 && weird[3] < 0.25, "{weird:?}");
         // Far out, there is some of every kind.
         assert!(shares[3][1..].iter().all(|s| *s > 0.02), "{shares:?}");
+    }
+
+    /// Where a part of the land begins, it must begin at nothing. Mountains once started with a step of
+    /// up to a meter, which ran through meadows as a line that looked like a crack.
+    #[test]
+    fn the_land_has_no_cracks() {
+        const STEP: f64 = 0.02;
+        for (name, steepness, mountain_height) in [("gentle", 0.0, 30.0), ("usual", 0.8, 80.0)] {
+            let shape = Landform {
+                steepness,
+                mountain_height,
+                mountain_share: 0.35,
+                hill_height: 1.4,
+                ..Landform::default()
+            };
+            let (mut worst, mut cracks, mut meters) = ((0.0f32, 0.0, 0.0), 0, 0.0);
+            for seed in 0..2 {
+                let land = Land::new(seed, shape, 1.0);
+                let height = |x, z| land.surface(&land.slow(x, z), x, z, 0.0);
+                // Walks of 400 m, looking closer only where the ground changes a lot.
+                for walk in 0..40 {
+                    let z = f64::from(walk) * 97.3 - 1900.0;
+                    let mut last = height(-200.0, z);
+                    for i in 1..1000 {
+                        let x = -200.0 + f64::from(i) * 0.4;
+                        let here = height(x, z);
+                        meters += 0.4;
+                        if (here - last).abs() > 0.05 {
+                            let mut before = last;
+                            for k in 1..=20 {
+                                let at = x - 0.4 + f64::from(k) * STEP;
+                                let now = height(at, z);
+                                let jump = (now - before).abs();
+                                // Higher up, walls of rock are meant to be steep.
+                                if land.slow(at, z).mountains > 2.0 {
+                                    before = now;
+                                    continue;
+                                }
+                                cracks += usize::from(jump > 0.05);
+                                if jump > worst.0 {
+                                    worst = (jump, at, z);
+                                }
+                                before = now;
+                            }
+                        }
+                        last = here;
+                    }
+                }
+            }
+            println!("{name}: {cracks} cracks in {meters:.0} m, worst {worst:?}");
+            assert_eq!(cracks, 0, "{name}: worst {worst:?}");
+        }
     }
 }

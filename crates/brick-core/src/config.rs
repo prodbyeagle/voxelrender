@@ -140,9 +140,9 @@ settings! {
     /// Share of the lowland without hills.
     plains = 0.25, "Ebenen", 0.0..1.0 / 0.01, Percent;
     /// Steep steps in the lowland.
-    cliffs = 1.0, "Klippen", 0.0..3.0 / 0.05, Percent;
+    cliffs = 0.0, "Klippen", 0.0..3.0 / 0.05, Percent;
     /// In deserts and savannas.
-    mesas = 1.0, "Tafelberge", 0.0..3.0 / 0.05, Percent;
+    mesas = 0.0, "Tafelberge", 0.0..3.0 / 0.05, Percent;
     valleys = 1.0, "Talbreite", 0.2..3.0 / 0.05, Percent;
     bumps = 1.0, "Unebenheit", 0.0..4.0 / 0.05, Percent;
     rivers = 1.0, "Flüsse", 0.0..3.0 / 0.05, Percent;
